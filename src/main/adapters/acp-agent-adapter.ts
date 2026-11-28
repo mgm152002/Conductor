@@ -184,6 +184,73 @@ export function acpQuestions(toolCall: Json): { id: string; question: string; op
   }).filter((q) => q.question.trim() !== '');
 }
 
+type ElicitationQuestion = { id: string; question: string; header?: string; options?: { id: string; label: string; description?: string }[]; multiSelect?: boolean };
+
+/** Choice entries of a form-elicitation property (single: oneOf/enum; multi: items.anyOf/oneOf/enum). */
+function elicitationChoices(prop: Json): { id: string; label: string; description?: string }[] {
+  const items = obj(prop['items']);
+  const list = Array.isArray(prop['oneOf']) ? prop['oneOf'] : Array.isArray(prop['anyOf']) ? prop['anyOf']
+    : items !== null && Array.isArray(items['anyOf']) ? items['anyOf'] : items !== null && Array.isArray(items['oneOf']) ? items['oneOf']
+      : Array.isArray(prop['enum']) ? prop['enum'] : items !== null && Array.isArray(items['enum']) ? items['enum'] : [];
+  return (list as unknown[]).flatMap((entry) => {
+    if (typeof entry === 'string') return [{ id: entry, label: entry }];
+    const o = obj(entry);
+    const value = o !== null ? (typeof o['const'] === 'string' ? o['const'] : undefined) : undefined;
+    if (value === undefined) return [];
+    const description = str(o!['description']);
+    return [{ id: value, label: str(o!['title']) ?? value, ...(description !== undefined ? { description } : {}) }];
+  });
+}
+
+/**
+ * OpenCode 2.4+ asks the user over ACP with `elicitation/create` in form mode
+ * (one property per question, `<key>_custom` for a typed answer). Turn it into
+ * question-panel questions; anything but a form elicitation yields none.
+ */
+export function elicitationQuestions(params: Json): ElicitationQuestion[] {
+  if (params['mode'] !== undefined && params['mode'] !== 'form') return [];
+  const schema = obj(params['requestedSchema']);
+  const properties = obj(schema?.['properties']) ?? {};
+  return Object.entries(properties).flatMap(([key, raw]): ElicitationQuestion[] => {
+    const prop = obj(raw);
+    if (prop === null) return [];
+    // A `<key>_custom` field is the typed-answer companion of `<key>`.
+    if (key.endsWith('_custom') && key.slice(0, -'_custom'.length) in properties) return [];
+    const header = str(prop['title']);
+    const question = str(prop['description']) ?? header ?? str(params['message']);
+    if (question === undefined) return [];
+    const options = elicitationChoices(prop);
+    return [{
+      id: key,
+      question,
+      ...(header !== undefined && header !== question ? { header } : {}),
+      ...(options.length > 0 ? { options } : {}),
+      ...(prop['type'] === 'array' ? { multiSelect: true } : {}),
+    }];
+  });
+}
+
+/** The elicitation result content for the user's answers (labels or typed text). */
+export function elicitationContent(params: Json, questions: readonly ElicitationQuestion[], answers: Record<string, string[]>): Json {
+  const properties = obj(obj(params['requestedSchema'])?.['properties']) ?? {};
+  const content: Json = {};
+  for (const q of questions) {
+    const given = (answers[q.id] ?? []).map((a) => a.trim()).filter((a) => a !== '');
+    if (given.length === 0) continue;
+    const toValue = (answer: string): string | undefined => q.options?.find((o) => o.label === answer || o.id === answer)?.id;
+    const values = given.map(toValue).filter((v): v is string => v !== undefined);
+    const typed = given.filter((a) => toValue(a) === undefined);
+    if (q.multiSelect === true) { if (values.length > 0) content[q.id] = values; }
+    else if (values[0] !== undefined) content[q.id] = values[0];
+    if (typed.length > 0) {
+      const custom = `${q.id}_custom`;
+      if (custom in properties) content[custom] = typed.join(', ');
+      else if (!(q.id in content) && (q.options === undefined || q.options.length === 0)) content[q.id] = typed.join(', ');
+    }
+  }
+  return content;
+}
+
 /** The ACP outcome for a gate decision, using only options the agent offered. */
 export function acpOutcome(options: unknown, decision: ToolApprovalDecision): Json {
   const list = Array.isArray(options) ? options.map(obj).filter((o): o is Json => o !== null) : [];
@@ -457,6 +524,22 @@ export class AcpAgentAdapter extends GatedAgentAdapter {
       send({ id, result: acpOutcome(params['options'], decision) });
     };
 
+    // A question asked through ACP elicitation: show it in the thread's
+    // question panel and answer with the form content; no thread or no
+    // answer declines, so the agent continues without one.
+    const onElicitation = async (id: unknown, params: Json): Promise<void> => {
+      const questions = elicitationQuestions(params);
+      if (questions.length === 0 || this.questioner === undefined || data.taskId === undefined) {
+        send({ id, result: { action: 'decline' } });
+        return;
+      }
+      const controller = new AbortController();
+      const abort = (): void => { controller.abort(); };
+      live.cleanup.push(abort);
+      const answers = await this.questioner({ taskId: data.taskId, ...(data.stepId ? { stepId: data.stepId } : {}), agent: name, questions }, controller.signal).catch(() => null);
+      send({ id, result: answers === null ? { action: 'cancel' } : { action: 'accept', content: elicitationContent(params, questions, answers) } });
+    };
+
     const onUpdate = (params: Json): void => {
       const update = obj(params['update']) ?? {};
       switch (update['sessionUpdate']) {
@@ -514,6 +597,7 @@ export class AcpAgentAdapter extends GatedAgentAdapter {
       const params = obj(msg['params']) ?? {};
       if (id !== undefined && id !== null) {
         if (method === 'session/request_permission') void onPermission(id, params);
+        else if (method === 'elicitation/create') void onElicitation(id, params);
         else send({ id, error: { code: -32601, message: `Conductor does not provide ${method}` } });
         return;
       }
@@ -543,7 +627,9 @@ export class AcpAgentAdapter extends GatedAgentAdapter {
     const run = async (): Promise<void> => {
       const initialized = obj(await request('initialize', {
         protocolVersion: PROTOCOL_VERSION,
-        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+        // Form elicitation lets agents (OpenCode 2.4+) ask the user questions,
+        // shown in Conductor's question panel; without it OpenCode refuses.
+        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, ...(this.questioner !== undefined ? { elicitation: { form: {} } } : {}) },
         // Kiro decides how to treat a client from this name: under "conductor" (and most
         // other names) its model is never offered the MCP servers we pass in, so the sandbox
         // tools vanish. The generic ACP client name gets them (checked against a live sandbox).

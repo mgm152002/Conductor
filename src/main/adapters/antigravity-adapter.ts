@@ -7,7 +7,8 @@ import { sharedApprovalBridge, type ApprovalBridge } from './approval-bridge';
 import { GatedAgentAdapter, pinnedModel, promptParts, type GatedAdapterConfig, type GatedLive, type Launch } from './gated-agent-adapter';
 import type { CliEnvironment } from './local-cli-adapter';
 import { argvPrompt } from './objective-cli-adapter';
-import { isAccept, type GateRequest, type ToolApprover } from './tool-gate';
+import { isAccept, type GateRequest, type QuestionAsker, type ToolApprover } from './tool-gate';
+import { AGY_QUESTION_TOOL, askThroughTool } from './question-tools';
 
 // Antigravity CLI (`agy -p`) asking Conductor before each tool call.
 //
@@ -204,7 +205,7 @@ export class AntigravityAdapter extends GatedAgentAdapter {
   private readonly models = new Map<string, string>();
 
   constructor(config: GatedAdapterConfig, approver: ToolApprover, env?: CliEnvironment, beforeStart?: (id: string) => void,
-    private readonly bridge: ApprovalBridge = sharedApprovalBridge()) {
+    private readonly bridge: ApprovalBridge = sharedApprovalBridge(), private readonly questioner?: QuestionAsker) {
     super(config, approver, env, beforeStart, 'pre-tool-hook');
   }
 
@@ -225,6 +226,14 @@ export class AntigravityAdapter extends GatedAgentAdapter {
           if (typeof payload['modelName'] === 'string') this.models.set(live.handle.sessionId, payload['modelName']);
           const call = obj(payload['toolCall']) ?? {};
           const name = str(call['name']) ?? 'unknown_tool';
+          // ask_question has no UI in print mode: ask in the thread's question
+          // panel, then hand the answer back as the hook's deny reason, which
+          // Antigravity passes to the model as the tool's result.
+          if (name === AGY_QUESTION_TOOL) {
+            const result = await askThroughTool(this.questioner, { taskId: data.taskId, stepId: data.stepId, agent: this.config.name }, obj(call['args']) ?? {}, signal);
+            live.events.push('log', { message: result.answered ? 'Antigravity asked a question: answered' : 'Antigravity asked a question: no answer', kind: 'tool', source: 'Antigravity', ...(result.questions[0] !== undefined ? { detail: result.questions.map((q) => q.question).join('\n') } : {}) });
+            return { decision: 'deny', reason: result.text };
+          }
           // With "auto-approve everything" on, a read-only run still lets the
           // gate accept a non-read tool instead of classifying it as blocked.
           const autoApprove = this.config.autoApprove?.() === true;

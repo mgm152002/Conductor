@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { ToolGate, type GateRequest } from '@main/adapters/tool-gate';
 import { ClaudeCodeAdapter } from '@main/adapters/claude-code-adapter';
 import { ACP_AGENTS } from '@main/adapters/acp-agent-adapter';
+import { ApprovalBridge } from '@main/adapters/approval-bridge';
+import type { GatedLive } from '@main/adapters/gated-agent-adapter';
 
 // A sandbox agent's work must happen in its sandbox. Its CLI's own shell,
 // file edits and web tools are switched off (Claude Code, OpenCode) or
@@ -54,5 +56,24 @@ describe('sandbox-only CLI launches', () => {
     const permission = (JSON.parse(env!['OPENCODE_CONFIG_CONTENT']!) as { permission: Record<string, unknown> }).permission;
     for (const tool of ['bash', 'edit', 'write', 'webfetch', 'websearch']) expect(permission[tool]).toBe('deny');
     expect(ACP_AGENTS['opencode']!.env!('trusted_automation', false)).toBeUndefined();
+  });
+
+  it.each(['read_only', 'assisted_execution'] as const)('lets an interactive Claude sandbox ask questions in %s', async (mode) => {
+    class TestAdapter extends ClaudeCodeAdapter {
+      launch(live: GatedLive) { return this.prepare(live); }
+    }
+    const bridge = new ApprovalBridge();
+    try {
+      const adapter = new TestAdapter({ id: 'claude-code', name: 'Claude Code', command: 'claude', capabilities: [] },
+        approveEverything, undefined, undefined, bridge, async () => null);
+      const launch = await adapter.launch({
+        data: { ...input, mode, sandboxOnly: true, sandboxQuestions: true }, cleanup: [],
+      } as unknown as GatedLive);
+      expect(launch.args[launch.args.indexOf('--tools') + 1]).toBe('Read,Glob,Grep,AskUserQuestion');
+      expect(launch.args).toContain('mcp__sandbox__*');
+      expect(launch.args).toContain('--permission-prompt-tool');
+    } finally {
+      bridge.close();
+    }
   });
 });

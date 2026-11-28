@@ -10,6 +10,7 @@ import { relativeTime } from '../../lib/time';
 import { MessagesTimeline } from '../chat/MessagesTimeline';
 import { DeliveredFiles } from '../workspace/ArtifactsRegion';
 import { PendingApprovalPanel } from '../chat/PendingApprovalPanel';
+import { PendingQuestionPanel } from '../chat/PendingQuestionPanel';
 import { AgentAvatar, type AgentMood } from '../ui/AgentAvatar';
 import { Alert } from '../ui/primitives';
 import { WorkingIndicator } from '../chat/WorkingIndicator';
@@ -84,6 +85,7 @@ export function AgentReply({ agent, task, onText, previousRun, onRun, onFork, na
         ) : null}
         {!live && visible.length === 0 && capacity === undefined && details !== null && !details.artifacts.some((artifact) => artifact.delivered === true) ? <p className="text-xs text-muted-foreground">No reply.</p> : null}
         <div className="mt-2 empty:hidden"><PendingApprovalPanel task={task} /></div>
+        <PendingQuestionPanel scopeId={task.id} />
         {!live ? <MessageActions className="mt-1" text={reply} at={task.updatedAt} onFork={onFork} forkLabel="Fork into a new chat" /> : null}
       </div>
     </div>

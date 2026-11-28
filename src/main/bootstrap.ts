@@ -540,7 +540,7 @@ export async function bootstrap(): Promise<AppServices> {
               ...(sandboxRun !== undefined ? [sandboxRun.server] : []),
             ],
           } : {}),
-          ...(sandboxRun !== undefined ? { sandboxOnly: true } : {}),
+          ...(sandboxRun !== undefined ? { sandboxOnly: true, sandboxQuestions: sandboxRun.interactive && base['mode'] !== 'trusted_automation' } : {}),
           contextData: prepared.contextData,
           ...(prepared.guidance || sandboxRun !== undefined
             ? { guidance: [sandboxRun?.guidance, prepared.guidance].filter((part) => part !== undefined && part !== '').join('\n\n') }

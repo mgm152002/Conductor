@@ -4,7 +4,8 @@ import { PERMISSION_TOOL, sharedApprovalBridge, type ApprovalBridge } from './ap
 import { GatedAgentAdapter, objectivePrompt, pinnedEffort, pinnedModel, type GatedAdapterConfig, type GatedLive, type Launch } from './gated-agent-adapter';
 import type { CliEnvironment } from './local-cli-adapter';
 import { quotaSampleFromClaudeRateLimit } from '../usage/quota';
-import { isAccept, isSensitivePath, type GateRequest, type ToolApprover } from './tool-gate';
+import { isAccept, isSensitivePath, type GateRequest, type QuestionAsker, type ToolApprover } from './tool-gate';
+import { CLAUDE_QUESTION_TOOL, askThroughTool } from './question-tools';
 import { SANDBOX_MCP_KEY, SANDBOX_ONLY_NOTICE } from '@shared/sandbox-agents';
 
 // Claude Code in print mode (`claude -p`), asking Conductor before each tool
@@ -73,12 +74,27 @@ export function claudeGateRequest(toolName: string, input: Json): GateRequest {
 
 export class ClaudeCodeAdapter extends GatedAgentAdapter {
   constructor(config: GatedAdapterConfig, approver: ToolApprover, env?: CliEnvironment, beforeStart?: (id: string) => void,
-    private readonly bridge: ApprovalBridge = sharedApprovalBridge()) {
+    private readonly bridge: ApprovalBridge = sharedApprovalBridge(), private readonly questioner?: QuestionAsker) {
     super(config, approver, env, beforeStart, 'permission-prompt-tool');
+  }
+
+  /**
+   * Claude's AskUserQuestion reaches the permission prompt like any tool.
+   * The question goes to the thread's question panel; the answer comes back
+   * as the tool result (a deny carrying the answer, which Claude reads as the
+   * tool's output), so print mode never needs a UI of its own.
+   */
+  private async answerQuestion(live: GatedLive, input: Record<string, unknown>, signal: AbortSignal): Promise<Record<string, unknown>> {
+    const { data } = live;
+    const result = await askThroughTool(this.questioner, { taskId: data.taskId, stepId: data.stepId, agent: this.config.name }, input, signal);
+    live.events.push('log', { message: result.answered ? 'Claude Code asked a question: answered' : 'Claude Code asked a question: no answer', kind: 'tool', source: 'Claude Code', ...(result.questions[0] !== undefined ? { detail: result.questions.map((q) => q.question).join('\n') } : {}) });
+    return { behavior: 'deny', message: result.text };
   }
 
   protected async prepare(live: GatedLive): Promise<Launch> {
     const { data } = live;
+    const canAsk = this.questioner !== undefined && data.taskId !== undefined
+      && (data.sandboxOnly !== true || data.sandboxQuestions === true);
     const model = pinnedModel(data, 'claude-code');
     const effort = pinnedEffort(data, 'claude-code');
     const modelArgs = [...(model !== undefined ? ['--model', model] : []), ...(effort !== undefined ? ['--effort', effort] : [])];
@@ -94,9 +110,41 @@ export class ClaudeCodeAdapter extends GatedAgentAdapter {
       // A run with web access (casual chat) also gets Claude's own web search
       // and fetch, pre-allowed: they read the web, never this Mac.
       const web = data.webAccess === true && data.sandboxOnly !== true;
-      const tools = web ? 'Read,Glob,Grep,WebSearch,WebFetch' : 'Read,Glob,Grep';
       const webAllowed = web ? ['WebSearch', 'WebFetch'] : [];
       const mcpServers = data.mcpServers ?? [];
+      // A read-only run with a thread to ask in (casual chat, a read-only
+      // task) may ask the user questions: AskUserQuestion is added, and a
+      // prompt bridge answers it and declines everything else, exactly what
+      // dontAsk would have done. Without a thread it stays plain dontAsk.
+      if (canAsk) {
+        const session = await this.bridge.open({
+          permissionPrompt: async (args, signal) => {
+            const toolName = str(args['tool_name']) ?? 'a tool';
+            if (toolName === CLAUDE_QUESTION_TOOL) return this.answerQuestion(live, obj(args['input']) ?? {}, signal);
+            return { behavior: 'deny', message: 'This conversation is read-only in Conductor; that tool is not available.' };
+          },
+        });
+        live.cleanup.push(() => { session.dispose(); });
+        const config: Record<string, unknown> = { [CLAUDE_APPROVAL_SERVER]: { type: 'http', url: `${session.baseUrl}/mcp`, timeout: APPROVAL_TIMEOUT_MS } };
+        const mcpEnv: Record<string, string> = {};
+        for (const server of mcpServers) {
+          const auth = claudeMcpAuth(server);
+          Object.assign(mcpEnv, auth.env);
+          config[server.key] = server.url !== undefined
+            ? { type: 'http', url: server.url, timeout: APPROVAL_TIMEOUT_MS, ...(auth.headers !== undefined ? { headers: auth.headers } : {}) }
+            : { command: server.command ?? '', args: server.args ?? [], ...(server.env !== undefined ? { env: server.env } : {}) };
+        }
+        const allowed = [...mcpServers.flatMap((server) => [`mcp__${server.key}__*`, `mcp__${server.key}`]), ...webAllowed];
+        const tools = `${web ? 'Read,Glob,Grep,WebSearch,WebFetch' : 'Read,Glob,Grep'},${CLAUDE_QUESTION_TOOL}`;
+        return {
+          args: ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'default', '--tools', tools,
+            '--mcp-config', JSON.stringify({ mcpServers: config }),
+            '--permission-prompt-tool', `mcp__${CLAUDE_APPROVAL_SERVER}__${PERMISSION_TOOL}`,
+            ...(allowed.length > 0 ? ['--allowedTools', ...allowed] : []), ...modelArgs],
+          cwd: data.rootPath, stdin, env: mcpEnv,
+        };
+      }
+      const tools = web ? 'Read,Glob,Grep,WebSearch,WebFetch' : 'Read,Glob,Grep';
       if (mcpServers.length === 0) {
         return { args: ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'dontAsk', '--tools', tools, ...(web ? ['--allowedTools', ...webAllowed] : []), ...modelArgs], cwd: data.rootPath, stdin };
       }
@@ -120,6 +168,7 @@ export class ClaudeCodeAdapter extends GatedAgentAdapter {
       permissionPrompt: async (args, signal) => {
         const toolName = str(args['tool_name']) ?? 'a tool';
         const input = obj(args['input']) ?? {};
+        if (toolName === CLAUDE_QUESTION_TOOL) return this.answerQuestion(live, input, signal);
         const request = { ...claudeGateRequest(toolName, input), cwd: data.rootPath };
         const decision = await live.gate.decide(request, signal);
         live.events.push('log', { message: `${request.summary}: ${isAccept(decision) ? 'approved' : 'declined'}`, detail: request.detail });
@@ -146,12 +195,11 @@ export class ClaudeCodeAdapter extends GatedAgentAdapter {
         : { command: server.command ?? '', args: server.args ?? [], ...(server.env !== undefined ? { env: server.env } : {}) };
     }
     const mcpConfig = { mcpServers: { [CLAUDE_APPROVAL_SERVER]: { type: 'http', url: `${session.baseUrl}/mcp`, timeout: APPROVAL_TIMEOUT_MS }, ...approved } };
-    // A sandbox agent has no Bash, web or file-editing tools of its own at all
-    // (not merely declined): `--tools` limits the built-ins to reading, and the
-    // sandbox MCP server is pre-allowed because its gateway already asks the
-    // user before risky calls, so Claude must not ask a second time.
+    // A sandbox agent's built-ins are limited to reading and chat questions.
+    // The sandbox gateway already asks before risky calls, so pre-allow its
+    // MCP tools to avoid asking twice.
     const sandboxOnly = data.sandboxOnly === true
-      ? ['--tools', 'Read,Glob,Grep', '--allowedTools', `mcp__${SANDBOX_MCP_KEY}`, `mcp__${SANDBOX_MCP_KEY}__*`]
+      ? ['--tools', canAsk ? `Read,Glob,Grep,${CLAUDE_QUESTION_TOOL}` : 'Read,Glob,Grep', '--allowedTools', `mcp__${SANDBOX_MCP_KEY}`, `mcp__${SANDBOX_MCP_KEY}__*`]
       : [];
     return {
       args: ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'default',

@@ -61,6 +61,8 @@ export interface ObjectiveInput {
    */
   sandboxOnly?: boolean;
   /** Model per agent (agent id → model slug): composer, Settings or Auto routing. */
+  /** The sandbox run has a chat where the user can answer questions. */
+  sandboxQuestions?: boolean;
   models?: Record<string, string>;
   /** Reasoning effort per agent (agent id → level). */
   efforts?: Record<string, string>;
@@ -124,6 +126,9 @@ function tomlString(value: string): string {
 
 /** `-c` overrides that register approved MCP servers for one Codex run. */
 export function codexMcpOverrides(servers: readonly CodexMcpServer[] | undefined): string[] {
+/** MCP server key for Conductor's own `ask_user` question tool. */
+export const QUESTION_MCP_KEY = 'conductor_questions';
+
   const args: string[] = [];
   for (const server of servers ?? []) {
     if (!MCP_KEY.test(server.key)) continue;
@@ -132,7 +137,8 @@ export function codexMcpOverrides(servers: readonly CodexMcpServer[] | undefined
       // Codex runs non-interactively with approvals off, which refuses every
       // MCP tool call ("requires approval, but approval policy is never").
       // The sandbox gateway asks the user itself, so Codex must not.
-      if (server.key === SANDBOX_MCP_KEY) args.push('-c', `mcp_servers.${server.key}.default_tools_approval_mode="approve"`);
+      // Conductor's question server only asks the user, so it needs no approval either.
+      if (server.key === SANDBOX_MCP_KEY || server.key === QUESTION_MCP_KEY) args.push('-c', `mcp_servers.${server.key}.default_tools_approval_mode="approve"`);
       if (server.headers?.['Authorization']?.startsWith('Bearer ')) {
         args.push('-c', `mcp_servers.${server.key}.bearer_token_env_var=${tomlString(mcpTokenEnvName(server.key))}`);
       }

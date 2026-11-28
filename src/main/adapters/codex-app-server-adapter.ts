@@ -8,7 +8,9 @@ import { assertNoRawSecret } from '../secrets/secrets-proxy';
 import { quotaSampleFromCodexRateLimits } from '../usage/quota';
 import { CliNotFoundError, defaultCliEnvironment, discoverOnPath, type CliEnvironment } from './local-cli-adapter';
 import type { ObjectiveInput } from './objective-cli-adapter';
-import { VISUAL_OUTPUT_INSTRUCTION, attachmentPromptFields, codexMcpEnvironment, codexMcpOverrides, effortFor, mcpInstruction } from './objective-cli-adapter';
+import { QUESTION_MCP_KEY, VISUAL_OUTPUT_INSTRUCTION, attachmentPromptFields, codexMcpEnvironment, codexMcpOverrides, effortFor, mcpInstruction } from './objective-cli-adapter';
+import { ASK_USER_TOOL, sharedApprovalBridge, type ApprovalBridge } from './approval-bridge';
+import { MCP_ELICITATION_QUESTION_ID, askThroughTool } from './question-tools';
 import { ARTIFACT_OUTPUT_INSTRUCTION } from '@shared/generated-artifacts';
 
 // Codex driven through `codex app-server` (JSON-RPC over stdio) instead of
@@ -58,6 +60,8 @@ interface Live {
   cancelled: boolean;
   /** Fires decline/cancel for outstanding approvals when the session ends. */
   abortApprovals: Set<() => void>;
+  /** Closes this run's question-tool session, if it has one. */
+  closeQuestions?: (() => void) | undefined;
 }
 
 /** Config overrides for a Codex thread: live web search when the run has web access (casual chat). */
@@ -144,6 +148,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     private readonly env: CliEnvironment = defaultCliEnvironment(),
     private readonly beforeStart?: (id: string) => void,
     private readonly questioner?: QuestionAsker,
+    private readonly bridge: ApprovalBridge = sharedApprovalBridge(),
   ) {
     this.record = {
       id: config.id, class: 'local_cli_agent', name: config.name, version: '2.0.0', capabilities: config.capabilities,
@@ -162,12 +167,36 @@ export class CodexAppServerAdapter implements AgentAdapter {
   async start(input: unknown): Promise<AdapterSessionHandle> {
     assertNoRawSecret(input);
     if (typeof input !== 'object' || input === null) throw new Error('Objective input is required');
-    const data = input as ObjectiveInput & { taskId?: string; stepId?: string };
+    // A copy: the question server added below belongs to this run only, and
+    // callers reuse their input for retries.
+    const data = { ...(input as ObjectiveInput & { taskId?: string; stepId?: string }) };
     if (!data.objective || !data.rootPath) throw new Error('Objective and workspace root are required');
     this.beforeStart?.(this.config.id);
     const executable = discoverOnPath(this.config.command, this.env);
     if (executable === undefined) throw new CliNotFoundError(this.config.command, this.env.pathEntries);
 
+    // Codex's own request_user_input only exists in Plan mode, so a run with a
+    // thread to ask in gets Conductor's ask_user tool instead, served by the
+    // loopback bridge and answered in the thread's question panel.
+    let closeQuestions: (() => void) | undefined;
+    if (this.questioner !== undefined && data.taskId !== undefined) {
+      const questioner = this.questioner;
+      const context = { taskId: data.taskId, stepId: data.stepId, agent: this.config.name };
+      const session = await this.bridge.open({
+        askUser: async (args, signal) => {
+          const controller = new AbortController();
+          const abort = (): void => { controller.abort(); };
+          signal.addEventListener('abort', abort, { once: true });
+          const owner = this.sessions.get(handle.sessionId);
+          owner?.abortApprovals.add(abort);
+          try {
+            return (await askThroughTool(questioner, context, args, controller.signal)).text;
+          } finally { owner?.abortApprovals.delete(abort); }
+        },
+      });
+      closeQuestions = () => { session.dispose(); };
+      data.mcpServers = [...(data.mcpServers ?? []), { key: QUESTION_MCP_KEY, url: `${session.baseUrl}/mcp`, tools: [ASK_USER_TOOL] }];
+    }
     const mcp = codexMcpOverrides(data.mcpServers);
     const child = this.env.spawn(executable, ['app-server', ...mcp], { cwd: data.rootPath, env: codexMcpEnvironment(data.mcpServers) });
     child.stdin.on('error', () => {});
@@ -177,7 +206,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       sessionId: `${this.config.id}-${randomUUID()}`, adapterId: this.config.id,
       ...(typeof child.pid === 'number' ? { externalRef: String(child.pid) } : {}), resumable: false,
     };
-    const live: Live = { handle, child, queue: [], sequence: 0, done: false, settle, completion, cancelled: false, abortApprovals: new Set() };
+    const live: Live = { handle, child, queue: [], sequence: 0, done: false, settle, completion, cancelled: false, abortApprovals: new Set(), closeQuestions };
     this.sessions.set(handle.sessionId, live);
     void this.run(live, data, child).catch((error: unknown) => {
       this.finish(live, { status: 'failed', error: error instanceof Error ? error.message : String(error) });
@@ -201,6 +230,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     live.result = result;
     for (const abort of live.abortApprovals) abort();
     live.abortApprovals.clear();
+    live.closeQuestions?.();
     if (live.child.exitCode === null && live.child.signalCode === null) live.child.kill('SIGTERM');
     live.settle(result);
     live.notify?.();
@@ -306,8 +336,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
     };
     const answerElicitation = async (id: unknown, params: Json): Promise<void> => {
       const message = str(params['message']) ?? 'An MCP server is asking for input';
-      const answers = await askUser([{ id: 'elicitation', question: message }]);
-      const text = answers?.['elicitation']?.[0];
+      const answers = await askUser([{ id: MCP_ELICITATION_QUESTION_ID, question: message }]);
+      const text = answers?.[MCP_ELICITATION_QUESTION_ID]?.[0];
       send({ id, result: text !== undefined && text !== ''
         ? { action: 'accept', content: { answer: text }, _meta: null }
         : { action: 'decline', content: null, _meta: null } });

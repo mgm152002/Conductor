@@ -687,7 +687,7 @@ export class SandboxAgentService {
    * sandbox itself starts on the first tool use) and the agent's standing
    * instructions. Returns nothing for threads without an agent.
    */
-  async prepareStep(task: Task, stepId: string, mode: PermissionProfile): Promise<{ server: CodexMcpServer; guidance: string } | undefined> {
+  async prepareStep(task: Task, stepId: string, mode: PermissionProfile): Promise<{ server: CodexMcpServer; guidance: string; interactive: boolean } | undefined> {
     const agent = this.agentForTask(task);
     if (agent === undefined) return undefined;
     void this.deps.sharedKnowledge?.request();
@@ -817,7 +817,7 @@ export class SandboxAgentService {
       this.deps.exportDir !== undefined ? `Tools that run on the user's Mac (Google Drive, email, other MCP servers) cannot see files inside the sandbox. To use a sandbox file with one, call "${EXPORT_FILE_TOOL}" on it and give that tool the returned Mac path; do not paste file contents or base64 into tool calls.` : '',
       fileNote,
     ]).filter((line) => line.trim() !== '').join('\n\n');
-    return { server: { key: SANDBOX_MCP_KEY, url: session.url, ready: session.listed }, guidance };
+    return { server: { key: SANDBOX_MCP_KEY, url: session.url, ready: session.listed }, guidance, interactive: scope?.label !== 'workflow' };
   }
 
   /**

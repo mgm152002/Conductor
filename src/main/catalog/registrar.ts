@@ -147,8 +147,8 @@ export class CliRegistrar {
     const config = { id: entry.id, name: entry.displayName, command, capabilities, ...(this.autoApprove !== undefined ? { autoApprove: this.autoApprove } : {}) };
     switch (entry.id) {
       case 'codex': return new CodexAppServerAdapter(config, approver, this.env, this.beforeStart, this.questioner);
-      case 'claude-code': return new ClaudeCodeAdapter(config, approver, this.env, this.beforeStart);
-      case 'antigravity': return new AntigravityAdapter(config, approver, this.env, this.beforeStart);
+      case 'claude-code': return new ClaudeCodeAdapter(config, approver, this.env, this.beforeStart, undefined, this.questioner);
+      case 'antigravity': return new AntigravityAdapter(config, approver, this.env, this.beforeStart, undefined, this.questioner);
       case 'opencode':
       case 'kiro': return new AcpAgentAdapter(config, ACP_AGENTS[entry.id]!, approver, this.env, this.beforeStart, this.questioner);
       default: return undefined;
