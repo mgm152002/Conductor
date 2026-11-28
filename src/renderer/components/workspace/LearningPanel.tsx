@@ -11,6 +11,7 @@ import { relativeTime, formatDuration } from '../../lib/time';
 import { Badge, Button, Dialog, EmptyState, Switch } from '../ui/primitives';
 import { BrainIcon, SparklesIcon } from '../ui/icons';
 import type { AgentOption } from '@shared/integrations-contract';
+import { WorkingStylePanel } from './WorkingStylePanel';
 import { useAgentModels } from '../../hooks/useAgentModels';
 
 // Learning: every 5 minutes the user-approved LLM reviews per-agent logs and
@@ -81,6 +82,8 @@ export function LearningPanel(): React.JSX.Element {
     <section aria-label="Learning" className="flex flex-col gap-8">
       {error !== null ? <p role="alert" className="px-3 text-xs text-destructive-foreground sm:px-4">{error}</p> : null}
       {notice !== null ? <p role="status" className="px-3 text-xs text-muted-foreground sm:px-4">{notice}</p> : null}
+
+      <WorkingStylePanel />
 
       <SettingsSection title={<><BrainIcon size={14} className="text-muted-foreground" />Learning LLM</>}
         action={approvedAgent !== undefined ? <Badge tone="success">Approved: {approvedAgent}{config?.analyzerModel ? ` · ${config.analyzerModel}` : ''}</Badge> : <Badge tone="warning">No LLM approved — cron will skip</Badge>}>

@@ -194,6 +194,19 @@ const integrations: IntegrationsBridge = {
     runNow: () => invoke('learning.runNow'),
     purgeRoutingApprovals: () => invoke('learning.purgeRoutingApprovals', { confirmed: true }),
   },
+  workingStyle: {
+    config: () => invoke('workingStyle.config'),
+    setProactive: (enabled) => invoke('workingStyle.setProactive', { enabled }),
+    startInterview: () => invoke('workingStyle.startInterview'),
+    proposals: () => invoke('workingStyle.proposals'),
+    skills: () => invoke('workingStyle.skills'),
+    approve: (input) => invoke('workingStyle.approve', input),
+    reject: (id) => invoke('workingStyle.reject', { id }),
+    edit: (input) => invoke('workingStyle.edit', input),
+    setEnabled: (skillId, enabled) => invoke('workingStyle.setEnabled', { skillId, enabled }),
+    remove: (skillId) => invoke('workingStyle.remove', { skillId }),
+    runNow: () => invoke('workingStyle.runNow'),
+  },
 };
 const attachment: AttachmentBridge = {
   pick: () => invoke('attachment.pick'),

@@ -903,4 +903,59 @@ describe('activity positions when a later message replaces the reply', () => {
     const reply = (await settled(service, started.thread.id)).messages.at(-1)!;
     expect(reply.activity?.find((a) => a.label === 'Search')?.contentOffset).toBe('First part.'.length);
   });
+
+  describe('working style hook', () => {
+    async function withHook(script: ConstructorParameters<typeof FakeAdapter>[0], enabled = true, runInput?: (agentId: string) => { guidance?: string; contextItem?: unknown }) {
+      const root = mkdtempSync(join(tmpdir(), 'conductor-chat-'));
+      roots.push(root);
+      const store = new SqliteStore(join(root, 'chat.db'));
+      stores.push(store);
+      await store.migrate();
+      const registry = new Registry();
+      registry.register(new FakeAdapter({ ...script, record: {
+        id: 'chat-agent', class: 'local_cli_agent', available: true,
+        capabilities: [{ id: 'objective.fulfill', title: 'Chat', inputSchema: {}, outputSchema: {}, streaming: true, cancellable: true, resumable: false, requiredPermissions: [] }],
+      } }));
+      const calls: [string, string, string][] = [];
+      const service = new ChatService(store, registry, join(root, 'chat-sandbox'), () => {}, {
+        workingStyle: { enabled: () => enabled, onReplyComplete: (t, a, text) => { calls.push([t, a, text]); }, ...(runInput !== undefined ? { runInput } : {}) },
+      });
+      return { store, service, calls, adapter: registry.resolve('chat-agent') as FakeAdapter };
+    }
+
+    it('reports the completed reply text to workingStyle', async () => {
+      const { service, calls } = await withHook({ script: { events: [{ kind: 'stdout', data: 'a reply' }] } });
+      const started = await service.send({ content: 'hi', agentId: 'chat-agent' });
+      await settled(service, started.thread.id);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]![0]).toBe(started.thread.id);
+      expect(calls[0]![2]).toBe('a reply');
+    });
+
+    it('reports nothing for a failed reply', async () => {
+      const { service, calls } = await withHook({ script: { crashAt: 'start', crashMessage: 'consent denied' } });
+      const started = await service.send({ content: 'hi', agentId: 'chat-agent' });
+      await expect.poll(() => service.get(started.thread.id).messages.at(-1)?.status).toBe('failed');
+      expect(calls).toHaveLength(0);
+    });
+
+    it('a failing working-style lookup never fails the chat reply', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const { service, adapter } = await withHook({ script: { events: [{ kind: 'stdout', data: 'still replies' }] } }, true, () => { throw new Error('SQLITE_CORRUPT'); });
+      const started = await service.send({ content: 'hi', agentId: 'chat-agent' });
+      const reply = (await settled(service, started.thread.id)).messages.at(-1)!;
+      expect(reply.status).toBe('complete');
+      expect(reply.content).toBe('still replies');
+      expect(adapter.calls.started).toHaveLength(1);
+      expect(warn).toHaveBeenCalledWith('[working-style] skipped working style for this chat reply', expect.any(Error));
+      warn.mockRestore();
+    });
+
+    it('reports nothing when disabled', async () => {
+      const { service, calls } = await withHook({ script: { events: [{ kind: 'stdout', data: 'a reply' }] } }, false);
+      const started = await service.send({ content: 'hi', agentId: 'chat-agent' });
+      await settled(service, started.thread.id);
+      expect(calls).toHaveLength(0);
+    });
+  });
 });

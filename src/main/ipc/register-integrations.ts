@@ -21,6 +21,8 @@ import type { SuggestionEmitter } from '../orchestrator/suggestion-emitter';
 import type { IpcRouter } from './router';
 import type { ModelCatalogService } from '../agents/model-catalog';
 import type { LearningCronService } from '../domain/learning-cron';
+import type { WorkingStyleService } from '../domain/working-style-service';
+import type { WorkingStyleWriter } from '../domain/working-style-writer';
 
 /** Relays surfaced suggestions to the renderer (non-blocking notice). */
 export class IpcSuggestionEmitter implements SuggestionEmitter {
@@ -53,8 +55,45 @@ export interface IntegrationDeps {
   learning: SelfLearningEngine;
   learningLoop: LearningLoop;
   learningCron?: LearningCronService;
+  workingStyle: WorkingStyleService;
+  workingStyleWriter: WorkingStyleWriter;
+  /** Starts the "Getting to know how you work" chat; resolves to its thread id. */
+  startInterview: () => Promise<{ threadId: string }>;
   /** Models and effort levels each agent CLI offers. */
   modelCatalogs?: ModelCatalogService;
+}
+
+export interface WorkingStyleHandlerDeps {
+  router: IpcRouter;
+  workingStyle: WorkingStyleService;
+  writer: WorkingStyleWriter;
+  /** True when a Learning LLM (analyzer agent) is approved. */
+  learningLlm: () => boolean;
+  startInterview: () => Promise<{ threadId: string }>;
+}
+
+export function registerWorkingStyleHandlers(deps: WorkingStyleHandlerDeps): void {
+  const { router, workingStyle } = deps;
+  const S = INTEGRATION_SCHEMAS;
+  router.handle('workingStyle.config', S['workingStyle.config'], () => ({
+    ...workingStyle.getConfig(), learningLlm: deps.learningLlm(), pendingObservations: workingStyle.pendingCount(),
+  }));
+  router.handle('workingStyle.setProactive', S['workingStyle.setProactive'], (_e, input) => ({
+    config: workingStyle.setConfig({ proactiveMode: input.enabled }),
+  }));
+  router.handle('workingStyle.startInterview', S['workingStyle.startInterview'], async () => {
+    const result = await deps.startInterview();
+    workingStyle.setConfig({ interviewStarted: true });
+    return result;
+  });
+  router.handle('workingStyle.proposals', S['workingStyle.proposals'], () => workingStyle.listProposals());
+  router.handle('workingStyle.skills', S['workingStyle.skills'], () => workingStyle.listSkills());
+  router.handle('workingStyle.approve', S['workingStyle.approve'], (_e, input) => workingStyle.approve(input.id, input.edits));
+  router.handle('workingStyle.reject', S['workingStyle.reject'], (_e, input) => { workingStyle.reject(input.id); });
+  router.handle('workingStyle.edit', S['workingStyle.edit'], (_e, input) => workingStyle.editSkill(input.skillId, input.edits));
+  router.handle('workingStyle.setEnabled', S['workingStyle.setEnabled'], (_e, input) => { workingStyle.setEnabled(input.skillId, input.enabled); });
+  router.handle('workingStyle.remove', S['workingStyle.remove'], (_e, input) => { workingStyle.remove(input.skillId); });
+  router.handle('workingStyle.runNow', S['workingStyle.runNow'], () => deps.writer.runNow());
 }
 
 export function registerIntegrationHandlers(deps: IntegrationDeps): void {
@@ -231,11 +270,21 @@ export function registerIntegrationHandlers(deps: IntegrationDeps): void {
   });
   router.handle('learning.setConfig', S['learning.setConfig'], (_e, input) => {
     if (deps.learningCron === undefined) throw new Error('Learning cron is not configured');
-    return deps.learningCron.setConfig(input);
+    const config = deps.learningCron.setConfig(input);
+    // A newly approved (or changed) Learning LLM can now process recorded answers.
+    if (config.analyzerAgentId !== undefined) deps.workingStyleWriter.scheduleIfPending();
+    return config;
   });
   router.handle('learning.runNow', S['learning.runNow'], () => {
     if (deps.learningCron === undefined) throw new Error('Learning cron is not configured');
     return deps.learningCron.runNow('manual');
   });
   router.handle('learning.purgeRoutingApprovals', S['learning.purgeRoutingApprovals'], () => deps.learning.purgeRoutingApprovals());
+  registerWorkingStyleHandlers({
+    router,
+    workingStyle: deps.workingStyle,
+    writer: deps.workingStyleWriter,
+    learningLlm: () => deps.learningCron?.getConfig().analyzerAgentId !== undefined,
+    startInterview: deps.startInterview,
+  });
 }

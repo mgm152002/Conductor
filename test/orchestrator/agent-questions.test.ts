@@ -26,4 +26,28 @@ describe('agent question broker', () => {
     controller.abort();
     await expect(bySignal).resolves.toBeNull();
   });
+
+  it('onAnswered receives answers, not cancellations', async () => {
+    const seen: [AgentQuestionRequest, Record<string, string[]>][] = [];
+    const broker = new AgentQuestionBroker(undefined, (request, answers) => { seen.push([request, answers]); });
+    const answered = broker.ask({ taskId: 't1', agent: 'Codex', questions: [{ id: 'q1', question: 'Which database?' }] });
+    const id = broker.listPending()[0]!.id;
+    broker.answer(id, { q1: ['Postgres'] });
+    await answered;
+    expect(seen).toHaveLength(1);
+    expect(seen[0]![0]).toMatchObject({ taskId: 't1', agent: 'Codex' });
+    expect(seen[0]![1]).toEqual({ q1: ['Postgres'] });
+
+    const cancelled = broker.ask({ taskId: 't2', agent: 'Codex', questions: [{ id: 'q1', question: 'Ok?' }] });
+    broker.cancelTask('t2');
+    await cancelled;
+    expect(seen).toHaveLength(1);
+  });
+
+  it('a throwing onAnswered does not block the answer', async () => {
+    const broker = new AgentQuestionBroker(undefined, () => { throw new Error('boom'); });
+    const answered = broker.ask({ taskId: 't1', agent: 'Codex', questions: [{ id: 'q1', question: 'Ok?' }] });
+    expect(broker.answer(broker.listPending()[0]!.id, { q1: ['y'] })).toBe(true);
+    await expect(answered).resolves.toEqual({ q1: ['y'] });
+  });
 });

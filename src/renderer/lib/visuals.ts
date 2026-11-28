@@ -15,7 +15,14 @@ export type VisualSegment =
 
 const FENCE = /```(html|visual|diagram|mermaid|svg|chart|a2ui)[^\S\r\n]*\r?\n([\s\S]*?)(?:```|$)/g;
 
-export function splitVisualBlocks(text: string): VisualSegment[] {
+// Proactive mode: an agent that notices a preference ends its reply with a
+// ```conductor.workingStyle block for Conductor to read. It is never shown
+// (also while still streaming in). The exact name only: the writer's
+// ```conductor.workingStyleSkills fence does not match.
+const WORKING_STYLE_FENCE = /```conductor\.workingStyle[^\S\r\n]*\r?\n[\s\S]*?(?:```|$)/g;
+
+export function splitVisualBlocks(input: string): VisualSegment[] {
+  const text = input.replace(WORKING_STYLE_FENCE, '');
   const segments: VisualSegment[] = [];
   let last = 0;
   for (const match of text.matchAll(FENCE)) {

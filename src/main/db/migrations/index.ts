@@ -1706,6 +1706,56 @@ const migration046: Migration = {
   },
 };
 
+// Migration 47 — proactive mode ("working style"). Observations are the raw
+// answers/noticed corrections captured from watched runs; proposals are the
+// skills the writer suggests from them (nothing is injected until approved);
+// working_style_skills marks an approved skill as a working-style skill and
+// tracks whether it is enabled and how often it was applied.
+const migration047: Migration = {
+  version: 47,
+  name: 'working_style',
+  up({ db }: Tx): void {
+    db.exec(`
+      CREATE TABLE working_style_observations (
+        id           TEXT PRIMARY KEY NOT NULL,
+        source       TEXT NOT NULL CHECK (source IN ('answer', 'noticed')),
+        scope_key    TEXT NOT NULL,
+        thread_id    TEXT NOT NULL,
+        agent        TEXT NOT NULL,
+        payload      TEXT NOT NULL,
+        processed_at TEXT,
+        created_at   TEXT NOT NULL
+      );
+      CREATE INDEX idx_working_style_observations_pending
+        ON working_style_observations (processed_at, scope_key);
+
+      CREATE TABLE working_style_proposals (
+        id              TEXT PRIMARY KEY NOT NULL,
+        action          TEXT NOT NULL CHECK (action IN ('create', 'update')),
+        skill_id        TEXT,
+        name            TEXT NOT NULL,
+        preference      TEXT NOT NULL,
+        scope           TEXT NOT NULL CHECK (scope IN ('global', 'project')),
+        scope_ref       TEXT NOT NULL DEFAULT '',
+        origin          TEXT NOT NULL CHECK (origin IN ('answer', 'noticed')),
+        reason          TEXT NOT NULL,
+        observation_ids TEXT NOT NULL,
+        status          TEXT NOT NULL CHECK (status IN ('proposed', 'approved', 'rejected')),
+        created_at      TEXT NOT NULL,
+        resolved_at     TEXT
+      );
+
+      CREATE TABLE working_style_skills (
+        skill_id      TEXT PRIMARY KEY NOT NULL REFERENCES skills(id) ON DELETE CASCADE,
+        enabled       INTEGER NOT NULL DEFAULT 1,
+        applied_count INTEGER NOT NULL DEFAULT 0,
+        origin        TEXT NOT NULL,
+        approved_at   TEXT NOT NULL
+      );
+    `);
+  },
+};
+
 /** All migrations in version order. Must be a gapless 1..N sequence. */
 export const MIGRATIONS: readonly Migration[] = [
   migration001,
@@ -1754,4 +1804,5 @@ export const MIGRATIONS: readonly Migration[] = [
   migration044,
   migration045,
   migration046,
+  migration047,
 ];

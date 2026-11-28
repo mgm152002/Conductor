@@ -100,3 +100,22 @@ describe('buildVisualSrcDoc / visualAspectRatio', () => {
     expect(visualAspectRatio('<div>no svg</div>')).toBeNull();
   });
 });
+
+describe('splitVisualBlocks working-style fences', () => {
+  it('hides a conductor.workingStyle fence', () => {
+    const text = 'Sure.\n\n```conductor.workingStyle\n{"name":"x","preference":"y","scope":"global","evidence":"z"}\n```\n\nDone.';
+    const joined = splitVisualBlocks(text).map((s) => ('text' in s ? s.text : s.code)).join('|');
+    expect(joined).not.toContain('conductor.workingStyle');
+    expect(joined).toContain('Sure.');
+    expect(joined).toContain('Done.');
+  });
+
+  it('hides a still-streaming workingStyle fence', () => {
+    expect(splitVisualBlocks('Ok\n```conductor.workingStyle\n{"name":')).toEqual([{ type: 'markdown', text: 'Ok\n' }]);
+  });
+
+  it('leaves conductor.workingStyleSkills alone', () => {
+    const text = '```conductor.workingStyleSkills\n[]\n```';
+    expect(splitVisualBlocks(text)).toEqual([{ type: 'markdown', text }]);
+  });
+});

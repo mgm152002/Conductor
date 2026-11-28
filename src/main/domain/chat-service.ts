@@ -38,9 +38,9 @@ interface Run {
   activity: ChatActivity[];
   /** Length of the reply text assembled so far, for activity offsets. */
   contentLength: number;
-}
   /** The reply text last written, to tell growth from replacement. */
   contentText?: string;
+}
 
 /** The terminal outcome of one agent attempt in the fallback loop. */
 type AttemptOutcome =
@@ -76,6 +76,13 @@ export interface ChatServiceOptions {
    * model; backfill calls omit the pin and any model may answer.
    */
   generateTitle?: (firstMessage: string, pin?: ChatTitlePin) => Promise<string | undefined>;
+  /** Proactive-mode capture: told of each completed reply while enabled. */
+  workingStyle?: {
+    enabled(): boolean;
+    onReplyComplete(threadId: string, agent: string, text: string): void;
+    /** Proactive guidance and approved working-style skills for one attempt's agent. */
+    runInput?(agentId: string): { guidance?: string; contextItem?: unknown };
+  };
 }
 
 /** The agent/model a chat thread's current run is on, for title generation. */
@@ -222,6 +229,7 @@ export class ChatService {
   private readonly recallLimit: number;
   private readonly generateTitle: ChatServiceOptions['generateTitle'];
   private readonly optionsMcpServers: ChatServiceOptions['mcpServers'];
+  private readonly workingStyle: ChatServiceOptions['workingStyle'];
   readonly attachments: AttachmentService | undefined;
 
   constructor(
@@ -237,6 +245,7 @@ export class ChatService {
     this.settings = options.settings;
     this.recallLimit = options.recallLimit ?? 6;
     this.generateTitle = options.generateTitle;
+    this.workingStyle = options.workingStyle;
     this.optionsMcpServers = options.mcpServers;
     mkdirSync(sandboxPath, { recursive: true, mode: 0o700 });
     chmodSync(sandboxPath, 0o700);
@@ -685,6 +694,26 @@ export class ChatService {
     return run.cancellation ??= Promise.resolve().then(() => run.adapter.cancel(run.handle!));
   }
 
+  /** Copy of the run input with this agent's working-style guidance and skills; never mutates the shared input. */
+  private withWorkingStyle(input: ObjectiveInput, agentId: string): ObjectiveInput {
+    let extra: { guidance?: string; contextItem?: unknown } | undefined;
+    // A working-style problem never fails a chat: warn and run without it.
+    try { extra = this.workingStyle?.runInput?.(agentId); } catch (err) {
+      console.warn('[working-style] skipped working style for this chat reply', err);
+      return input;
+    }
+    if (extra === undefined || (extra.guidance === undefined && extra.contextItem === undefined)) return input;
+    const copy = { ...input } as Record<string, unknown>;
+    if (extra.guidance !== undefined) {
+      const current = typeof input.guidance === 'string' ? input.guidance : '';
+      copy['guidance'] = current === '' ? extra.guidance : `${current} ${extra.guidance}`;
+    }
+    if (extra.contextItem !== undefined) {
+      copy['contextData'] = [...(Array.isArray(input.contextData) ? input.contextData : []), extra.contextItem];
+    }
+    return copy as unknown as ObjectiveInput;
+  }
+
   /**
    * Run the reply, trying each agent in `order` until one succeeds or the list
    * is exhausted. A quota exhaustion or an unavailable model moves on to the
@@ -726,8 +755,9 @@ export class ChatService {
           });
         }
         lastAttempt = { agentId, agentName, ...(choice.model !== undefined ? { model: choice.model } : {}) };
+        const styled = this.withWorkingStyle(input, agentId);
         const attemptInput: ObjectiveInput = {
-          ...input,
+          ...styled,
           ...(choice.model !== undefined ? { models: { [agentId]: choice.model } } : {}),
           ...(choice.effort !== undefined ? { efforts: { [agentId]: choice.effort } } : {}),
         };
@@ -756,7 +786,7 @@ export class ChatService {
             run.handle = undefined;
             run.cancellation = undefined;
             const fallbackInput: ObjectiveInput = {
-              ...input,
+              ...styled,
               models: { ...attemptInput.models, [agentId]: fallbackModel },
               ...(choice.effort !== undefined ? { efforts: { [agentId]: choice.effort } } : {}),
             };
@@ -846,7 +876,11 @@ export class ChatService {
       const final = typeof result.output === 'string' ? (codex ? responseText(result.output) : result.output) : '';
       content = final || content;
       if (result.status === 'cancelled') { this.write(threadId, run, content, 'cancelled'); return { kind: 'cancelled' }; }
-      if (result.status === 'succeeded' && content.trim()) { this.write(threadId, run, content, 'complete'); return { kind: 'done' }; }
+      if (result.status === 'succeeded' && content.trim()) {
+        this.write(threadId, run, content, 'complete');
+        this.reportReply(threadId, run, content);
+        return { kind: 'done' };
+      }
       const error = result.error ?? 'Agent returned no reply';
       return { kind: classifyFailure(result, tailLines(errorLines)), error };
     } catch (error) {
@@ -912,6 +946,12 @@ export class ChatService {
       db.prepare('UPDATE chat_threads SET updated_at=? WHERE id=?').run(new Date().toISOString(), threadId);
     });
     this.emit(threadId);
+  }
+
+  private reportReply(threadId: string, run: Run, content: string): void {
+    const hook = this.workingStyle;
+    if (hook === undefined) return;
+    try { if (hook.enabled()) hook.onReplyComplete(threadId, run.adapter.record.name, content); } catch { /* capture never affects chat */ }
   }
 
   private recordActivity(threadId: string, run: Run, event: AdapterStreamEvent): void {

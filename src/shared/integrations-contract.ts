@@ -7,6 +7,7 @@ import { AGENT_ICON_PATTERN, MAX_AGENT_ICON_CHARS, type AgentGroup, type AgentGr
 import { FlowInputSchema, type AgentFlow, type FlowInput, type FlowRun } from './agent-flows';
 import type { AgentModelCatalog } from './agent-models';
 import type { AutoExecuteRule, ImprovementProposal, PerformanceBaseline, Suggestion } from './domain';
+import type { WorkingStyleConfig, WorkingStyleProposalView, WorkingStyleSkillView, WriterRunResult } from './working-style';
 import type { LearningConfig, LearningRun, LearningStatus, RoutingPurgeResult } from './learning-contract';
 
 // Validated IPC for integrations: stored secrets, MCP servers, remote SSH
@@ -16,6 +17,12 @@ import type { LearningConfig, LearningRun, LearningStatus, RoutingPurgeResult } 
 
 const id = z.string().trim().min(1).max(200);
 const uuid = z.string().uuid();
+const workingStyleEdits = z.object({
+  name: z.string().trim().min(1).max(80).optional(),
+  preference: z.string().trim().min(1).max(400).optional(),
+  scope: z.enum(['global', 'project']).optional(),
+  scopeRef: z.union([z.literal(''), uuid]).optional(),
+});
 const sandboxAgentInput = z.object({
   name: z.string().trim().min(1).max(60),
   description: z.string().max(300),
@@ -167,6 +174,17 @@ export const INTEGRATION_SCHEMAS = {
     analyzerModel: z.union([z.literal(''), z.string().trim().regex(/^[\w./:@-]{1,100}$/)]).optional(),
   }),
   'learning.runNow': z.void(),
+  'workingStyle.config': z.void(),
+  'workingStyle.setProactive': z.object({ enabled: z.boolean() }),
+  'workingStyle.startInterview': z.void(),
+  'workingStyle.proposals': z.void(),
+  'workingStyle.skills': z.void(),
+  'workingStyle.approve': z.object({ id: uuid, edits: workingStyleEdits.optional() }),
+  'workingStyle.reject': z.object({ id: uuid }),
+  'workingStyle.edit': z.object({ skillId: uuid, edits: workingStyleEdits }),
+  'workingStyle.setEnabled': z.object({ skillId: uuid, enabled: z.boolean() }),
+  'workingStyle.remove': z.object({ skillId: uuid }),
+  'workingStyle.runNow': z.void(),
   'learning.purgeRoutingApprovals': z.object({
     // Required confirmation; the renderer sends it only after the user
     // confirms in the purge dialog, so old approvals can't be wiped by a
@@ -322,5 +340,19 @@ export interface IntegrationsBridge {
     setConfig(input: Partial<LearningConfig>): Promise<LearningConfig>;
     runNow(): Promise<LearningRun>;
     purgeRoutingApprovals(): Promise<RoutingPurgeResult>;
+  };
+  workingStyle: {
+    /** pendingObservations: recorded answers/noticed preferences not yet turned into proposals. */
+    config(): Promise<WorkingStyleConfig & { learningLlm: boolean; pendingObservations: number }>;
+    setProactive(enabled: boolean): Promise<{ config: WorkingStyleConfig }>;
+    startInterview(): Promise<{ threadId: string }>;
+    proposals(): Promise<WorkingStyleProposalView[]>;
+    skills(): Promise<WorkingStyleSkillView[]>;
+    approve(input: IntegrationRequest<'workingStyle.approve'>): Promise<WorkingStyleSkillView>;
+    reject(id: string): Promise<void>;
+    edit(input: IntegrationRequest<'workingStyle.edit'>): Promise<WorkingStyleSkillView>;
+    setEnabled(skillId: string, enabled: boolean): Promise<void>;
+    remove(skillId: string): Promise<void>;
+    runNow(): Promise<WriterRunResult>;
   };
 }

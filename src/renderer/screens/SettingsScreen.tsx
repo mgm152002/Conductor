@@ -1,7 +1,7 @@
 import { useMemo, useState, type ComponentType } from 'react';
 import { Navigate, useNavigate, useParams } from 'react-router-dom';
 import {
-  BotIcon, CodeXmlIcon, GitBranchIcon, GlobeIcon, KeyRoundIcon, PaletteIcon, PlugIcon, RefreshCwIcon, SearchIcon, ShieldIcon, XIcon,
+  BotIcon, CodeXmlIcon, GitBranchIcon, GlobeIcon, KeyRoundIcon, PaletteIcon, PlugIcon, RefreshCwIcon, SearchIcon, ShieldIcon, SparklesIcon, XIcon,
   type LucideIcon,
 } from 'lucide-react';
 import { AgentModels } from '../components/settings/AgentModels';
@@ -9,6 +9,7 @@ import { AppearanceSettings } from '../components/settings/AppearanceSettings';
 import { BrowserSettings } from '../components/settings/BrowserSettings';
 import { ExecutionSettings } from '../components/settings/ExecutionSettings';
 import { GitHubSettings } from '../components/settings/GitHubSettings';
+import { ProactiveSettings } from '../components/settings/ProactiveSettings';
 import { UpdateSettings } from '../components/settings/UpdateSettings';
 import { IntegrationSettings } from '../components/settings/IntegrationSettings';
 import { SettingsGroup, SettingsPage, SettingsSection } from '../components/settings/SettingsLayout';
@@ -47,6 +48,7 @@ const GROUPS: Array<{ heading?: string; pages: SettingsPageDef[] }> = [
     heading: 'Agents',
     pages: [
       { id: 'models', label: 'Agent models', Icon: BotIcon, keywords: 'model fallback default codex claude', Component: wrapped('Agent models', AgentModels, false) },
+      { id: 'proactive', label: 'Proactive mode', Icon: SparklesIcon, keywords: 'learn style preferences skills interview', Component: ProactiveSettings },
       { id: 'browser', label: 'Browser', Icon: GlobeIcon, keywords: 'chrome cloud sandbox selenium profile', Component: wrapped('Browser', BrowserSettings) },
       { id: 'secrets', label: 'Secrets', Icon: KeyRoundIcon, keywords: 'password keychain api key token credential', Component: SecretsPanel },
     ],

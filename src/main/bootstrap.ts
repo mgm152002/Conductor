@@ -24,7 +24,12 @@ import { CliCatalog } from './catalog/cli-catalog';
 import { CliRegistrar } from './catalog/registrar';
 import { ConnectorService } from './connectors/connector-service';
 import { IngestionWorker } from './connectors/ingestion-worker';
-import { resumeTargetFor, threadHistory } from './orchestrator/thread-context';
+import { lastAdapterFor, replyFor, resumeTargetFor, threadHistory } from './orchestrator/thread-context';
+import { WorkingStyleService } from './domain/working-style-service';
+import { WorkingStyleWriter } from './domain/working-style-writer';
+import { captureFinishedTask, composeStepWorkingStyle, isWatchedStep, recordAnsweredQuestion, safeWorkingStyleRunInput } from './domain/working-style-capture';
+import { startInterview as startWorkingStyleInterview } from './domain/working-style-interview';
+import { extractNoticed } from '@shared/working-style';
 import { GENERAL_WORKSPACE_ID, type Task } from '@shared/domain';
 import { FilesConnectorLifecycle } from './connectors/files-connector';
 import { createMemoryIngestionSink } from './connectors/memory-ingestion-sink';
@@ -243,6 +248,29 @@ export async function bootstrap(): Promise<AppServices> {
     availableAgents: () => registry.listAdapters().filter((a) => a.available).map((a) => a.id),
   });
 
+  // Proactive mode: answers and noticed preferences become observations; the
+  // writer (using the Learning tab's approved LLM) turns them into proposals.
+  const workingStyle = new WorkingStyleService(store, skills, settings);
+  const workingStyleWriter = new WorkingStyleWriter({
+    service: workingStyle, registry,
+    analyzer: () => {
+      const config = learningCron.getConfig();
+      return {
+        ...(config.analyzerAgentId !== undefined ? { agentId: config.analyzerAgentId } : {}),
+        ...(config.analyzerModel !== undefined ? { model: config.analyzerModel } : {}),
+      };
+    },
+    sandboxPath: join(app.getPath('userData'), 'working-style-writer'),
+  });
+  const recordNoticed = (scopeKey: string, threadId: string, agent: string, text: string): void => {
+    const noticed = extractNoticed(text);
+    if (noticed === null) return;
+    workingStyle.recordObservation({ source: 'noticed', scopeKey, threadId, agent, payload: noticed });
+    workingStyleWriter.schedule();
+  };
+  // Answers recorded before a restart (or before a Learning LLM was approved) still get processed.
+  workingStyleWriter.scheduleIfPending();
+
   // MCP: servers are added untrusted/disabled; approval enables them, lists
   // their tools, and makes them available to Codex runs (non read-only mode).
   const mcpTransport = new SdkMcpTransport();
@@ -284,6 +312,7 @@ export async function bootstrap(): Promise<AppServices> {
   const storage = new DiskManagedStorage(join(app.getPath('userData'), 'blobs'));
   // Agent chats without a project run in this hidden, non-git workspace.
   const AGENT_WORKSPACE_ID = '00000000-0000-4000-8000-0000a6e17000';
+  const taskPreferenceScope = (workspaceId: string): string => workspaceId === AGENT_WORKSPACE_ID ? 'global' : workspaceId;
   // Work threads started without a project run in this hidden workspace. It
   // exists from startup so "No project" can be selected like any workspace.
   const ensureGeneralWorkspace = (): string => workspaces.ensureHidden(GENERAL_WORKSPACE_ID, 'General', join(app.getPath('userData'), 'general-space')).id;
@@ -421,6 +450,11 @@ export async function bootstrap(): Promise<AppServices> {
       memory, catalogs: modelCatalogs, settings, attachments,
       mcpServers: () => mcp.forAgents(),
       generateTitle: (firstMessage, pin) => threadTitles.generateTitle(firstMessage, pin),
+      workingStyle: {
+        enabled: () => workingStyle.getConfig().proactiveMode,
+        onReplyComplete: (threadId, agent, text) => { recordNoticed('global', threadId, agent, text); },
+        runInput: (agentId) => safeWorkingStyleRunInput({ service: workingStyle, workspaceId: null, agentId, watched: true }),
+      },
     },
   );
   registerChatHandlers(router, chat);
@@ -530,6 +564,16 @@ export async function bootstrap(): Promise<AppServices> {
           ],
           ...(typeof base['guidance'] === 'string' ? { guidance: base['guidance'] } : {}),
         });
+        const watched = isWatchedStep(base['mode'], sandboxRun?.interactive);
+        const style = safeWorkingStyleRunInput({
+          service: workingStyle, workspaceId: task.workspaceId,
+          agentId: step.assignedAdapterId ?? '', watched,
+        });
+        const styled = composeStepWorkingStyle({
+          guidance: [sandboxRun?.guidance, prepared.guidance].filter((part) => part !== undefined && part !== '').join('\n\n'),
+          hadGuidance: !!prepared.guidance || sandboxRun !== undefined,
+          contextData: prepared.contextData,
+        }, style);
         return {
           ...base,
           // Resolve Keychain-backed MCP credentials only now, immediately
@@ -540,11 +584,9 @@ export async function bootstrap(): Promise<AppServices> {
               ...(sandboxRun !== undefined ? [sandboxRun.server] : []),
             ],
           } : {}),
-          ...(sandboxRun !== undefined ? { sandboxOnly: true, sandboxQuestions: sandboxRun.interactive && base['mode'] !== 'trusted_automation' } : {}),
-          contextData: prepared.contextData,
-          ...(prepared.guidance || sandboxRun !== undefined
-            ? { guidance: [sandboxRun?.guidance, prepared.guidance].filter((part) => part !== undefined && part !== '').join('\n\n') }
-            : {}),
+          ...(sandboxRun !== undefined ? { sandboxOnly: true, sandboxQuestions: watched } : {}),
+          contextData: styled.contextData,
+          ...(styled.guidance !== undefined ? { guidance: styled.guidance } : {}),
         };
       },
       onStepSettled: (taskId) => {
@@ -614,6 +656,19 @@ export async function bootstrap(): Promise<AppServices> {
   // tools) park here until the user answers in the thread.
   const agentQuestions = new AgentQuestionBroker((request) => {
     taskEvents.emit('question.requested', request);
+  }, (request, answers) => {
+    try {
+      recordAnsweredQuestion({
+        service: workingStyle,
+        scheduleWriter: () => { workingStyleWriter.schedule(); },
+        // A chat thread's questions carry the thread id; Work questions a task id.
+        isChatThread: (id) => { try { chat.get(id); return true; } catch { return false; } },
+        taskWorkspaceId: (id) => {
+          const task = orchestrator.getTask(id);
+          return task !== undefined && flows.agentIdForTask(id) === undefined ? taskPreferenceScope(task.workspaceId) : undefined;
+        },
+      }, request, answers);
+    } catch (err) { console.warn('[working-style] could not record an answer', err); }
   });
   const cliCatalog = new CliCatalog({ registrar: new CliRegistrar(registry, undefined, (provider) => {
     const decision = dataControl.beginExternalFlow({provider,target:'Agent CLI provider'});
@@ -651,6 +706,12 @@ export async function bootstrap(): Promise<AppServices> {
       skillOrchestration.onTaskFinished(task);
       learningLoop.onTaskFinished(task);
       void signals.onTaskFinished(task);
+      captureFinishedTask({
+        enabled: () => workingStyle.getConfig().proactiveMode && flows.agentIdForTask(task.id) === undefined,
+        recordNoticed: (scopeKey, threadId, agent, text) => { recordNoticed(taskPreferenceScope(scopeKey), threadId, agent, text); },
+        lastAdapter: (id) => lastAdapterFor(store, id),
+        reply: (id) => replyFor(store, id),
+      }, task);
       // File a PR for the finished thread when the project opted in.
       void github.autoPrForCompletedTask(task);
     },
@@ -822,7 +883,7 @@ export async function bootstrap(): Promise<AppServices> {
     sandboxEndpoint: (agentId) => sandboxes.endpoint(agentId),
   });
   app.once('before-quit', () => { void phone.stop(); });
-  registerIntegrationHandlers({router,registry,secrets:secretStore,mcp,cliMcp,sandboxes,phone,tiers,sandboxAgents,flows,mail:agentMail,deviceChrome,remote:remoteHosts,assistant,learning:selfLearning,learningLoop,learningCron,modelCatalogs});
+  registerIntegrationHandlers({router,registry,secrets:secretStore,mcp,cliMcp,sandboxes,phone,tiers,sandboxAgents,flows,mail:agentMail,deviceChrome,remote:remoteHosts,assistant,learning:selfLearning,learningLoop,learningCron,modelCatalogs,workingStyle,workingStyleWriter,startInterview:()=>startWorkingStyleInterview({registry,chat})});
   registerAutomationHandlers({router,store,workflows,skills,
     startWorkflow: async (input) => {
       const workflow = workflows.get(input.workflowId,input.version);
