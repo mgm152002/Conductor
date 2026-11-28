@@ -38,6 +38,8 @@ interface Run {
   /** Length of the reply text assembled so far, for activity offsets. */
   contentLength: number;
 }
+  /** The reply text last written, to tell growth from replacement. */
+  contentText?: string;
 
 /** The terminal outcome of one agent attempt in the fallback loop. */
 type AttemptOutcome =
@@ -891,7 +893,18 @@ export class ChatService {
   }
 
   private write(threadId: string, run: Run, content: string | undefined, status: ChatMessage['status'], error?: string): void {
-    if (content !== undefined) run.contentLength = content.length;
+    if (content !== undefined) {
+      // A later message can replace the reply instead of extending it (Codex
+      // sends a short commentary, runs tools, then a separate final answer).
+      // Work recorded against the old text happened before the new text
+      // began, so it moves to the start rather than into the new text.
+      const previous = run.contentText ?? '';
+      if (previous !== '' && !content.startsWith(previous)) {
+        for (const entry of run.activity) if ((entry.contentOffset ?? 0) > 0) entry.contentOffset = 0;
+      }
+      run.contentText = content;
+      run.contentLength = content.length;
+    }
     this.store.transaction(({ db }) => {
       db.prepare('UPDATE chat_messages SET content=coalesce(?,content),status=?,error=?,activity_json=? WHERE id=?')
         .run(content ?? null, status, error ?? null, JSON.stringify(run.activity), run.messageId);

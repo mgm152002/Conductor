@@ -872,3 +872,35 @@ describe('standalone casual chat', () => {
     });
   });
 });
+
+describe('activity positions when a later message replaces the reply', () => {
+  it('moves earlier work before the new text instead of splitting it mid-sentence', async () => {
+    // Codex sends a short commentary message, runs tools, then a separate
+    // final answer that replaces the commentary (seen in a real session).
+    const commentary = 'I’ll check the transit fares first.';
+    const answer = 'I’d spend the weekend in Santa Cruz. Take the bus from San Jose both days.';
+    const { service } = await setup({ script: { events: [
+      { kind: 'log', data: { message: commentary, kind: 'reply', key: 'codex:reply:m1', status: 'neutral' } },
+      { kind: 'log', data: { message: 'Search fares', kind: 'tool', key: 'k1', status: 'completed' } },
+      { kind: 'log', data: { message: answer, kind: 'reply', key: 'codex:reply:m2', status: 'neutral' } },
+    ] } });
+    const started = await service.send({ content: 'Plan a weekend', agentId: 'chat-agent' });
+    const conversation = await settled(service, started.thread.id);
+    const reply = conversation.messages.at(-1)!;
+    expect(reply.content).toBe(answer);
+    const work = (reply.activity ?? []).filter((a) => a.label === 'Search fares');
+    expect(work).toHaveLength(1);
+    expect(work[0]!.contentOffset).toBe(0);
+  });
+
+  it('keeps positions when the reply only grows', async () => {
+    const { service } = await setup({ script: { events: [
+      { kind: 'log', data: { message: 'First part.', kind: 'reply', key: 'r', status: 'running' } },
+      { kind: 'log', data: { message: 'Search', kind: 'tool', key: 'k1', status: 'completed' } },
+      { kind: 'log', data: { message: 'First part. Second part.', kind: 'reply', key: 'r', status: 'neutral' } },
+    ] } });
+    const started = await service.send({ content: 'x', agentId: 'chat-agent' });
+    const reply = (await settled(service, started.thread.id)).messages.at(-1)!;
+    expect(reply.activity?.find((a) => a.label === 'Search')?.contentOffset).toBe('First part.'.length);
+  });
+});
