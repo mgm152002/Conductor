@@ -1,0 +1,491 @@
+[
+  {
+    "version": "1.0",
+    "createSurface": {
+      "surfaceId": "launch-event-config",
+      "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+      "components": [
+        {
+          "id": "root",
+          "component": "Column",
+          "children": [
+            "header-col",
+            "main-tabs",
+            "footer-divider",
+            "actions-row"
+          ]
+        },
+        {
+          "id": "header-col",
+          "component": "Column",
+          "children": [
+            "header-row",
+            "header-date"
+          ]
+        },
+        {
+          "id": "header-row",
+          "component": "Row",
+          "align": "center",
+          "children": [
+            "header-icon",
+            "header-title"
+          ]
+        },
+        {
+          "id": "header-icon",
+          "component": "Icon",
+          "name": "event"
+        },
+        {
+          "id": "header-title",
+          "component": "Text",
+          "text": "**3-Day Product Launch Event**",
+          "variant": "body"
+        },
+        {
+          "id": "header-date",
+          "component": "Text",
+          "text": "November 27, 2026",
+          "variant": "caption"
+        },
+        {
+          "id": "main-tabs",
+          "component": "Tabs",
+          "tabs": [
+            {
+              "title": "Basics",
+              "child": "tab-basics"
+            },
+            {
+              "title": "Speakers",
+              "child": "tab-speakers"
+            },
+            {
+              "title": "Extras",
+              "child": "tab-extras"
+            }
+          ]
+        },
+        {
+          "id": "tab-basics",
+          "component": "Card",
+          "child": "basics-row"
+        },
+        {
+          "id": "basics-row",
+          "component": "Row",
+          "children": [
+            "basics-left",
+            "basics-right"
+          ]
+        },
+        {
+          "id": "basics-left",
+          "component": "Column",
+          "weight": 2,
+          "children": [
+            "event-name-field",
+            "venue-field",
+            "start-datetime-field"
+          ]
+        },
+        {
+          "id": "event-name-field",
+          "component": "TextField",
+          "label": "Event name",
+          "variant": "shortText",
+          "value": {
+            "@path": "/basics/eventName"
+          },
+          "checks": [
+            {
+              "condition": {
+                "call": "required",
+                "args": {
+                  "value": {
+                    "@path": "/basics/eventName"
+                  }
+                }
+              },
+              "message": "Event name is required"
+            }
+          ]
+        },
+        {
+          "id": "venue-field",
+          "component": "TextField",
+          "label": "Venue",
+          "variant": "shortText",
+          "value": {
+            "@path": "/basics/venue"
+          }
+        },
+        {
+          "id": "start-datetime-field",
+          "component": "DateTimeInput",
+          "label": "Start date and time",
+          "enableDate": true,
+          "enableTime": true,
+          "value": {
+            "@path": "/basics/startDateTime"
+          }
+        },
+        {
+          "id": "basics-right",
+          "component": "Column",
+          "weight": 1,
+          "children": [
+            "headcount-slider",
+            "budget-field"
+          ]
+        },
+        {
+          "id": "headcount-slider",
+          "component": "Slider",
+          "label": "Headcount",
+          "min": 50,
+          "max": 500,
+          "value": {
+            "@path": "/basics/headcount"
+          }
+        },
+        {
+          "id": "budget-field",
+          "component": "TextField",
+          "label": "Budget (USD)",
+          "variant": "number",
+          "value": {
+            "@path": "/basics/budget"
+          }
+        },
+        {
+          "id": "tab-speakers",
+          "component": "List",
+          "direction": "vertical",
+          "children": {
+            "componentId": "speaker-card",
+            "path": "/speakers"
+          }
+        },
+        {
+          "id": "speaker-card",
+          "component": "Card",
+          "child": "speaker-card-col"
+        },
+        {
+          "id": "speaker-card-col",
+          "component": "Column",
+          "children": [
+            "speaker-name",
+            "speaker-talk",
+            "speaker-days"
+          ]
+        },
+        {
+          "id": "speaker-name",
+          "component": "Text",
+          "text": {
+            "@path": "name"
+          },
+          "variant": "body"
+        },
+        {
+          "id": "speaker-talk",
+          "component": "Text",
+          "text": {
+            "@path": "talkTitle"
+          },
+          "variant": "caption"
+        },
+        {
+          "id": "speaker-days",
+          "component": "ChoicePicker",
+          "label": "Available days",
+          "variant": "multipleSelection",
+          "displayStyle": "chips",
+          "options": [
+            {
+              "label": "Day 1",
+              "value": "Day 1"
+            },
+            {
+              "label": "Day 2",
+              "value": "Day 2"
+            },
+            {
+              "label": "Day 3",
+              "value": "Day 3"
+            }
+          ],
+          "value": {
+            "@path": "availableDays"
+          }
+        },
+        {
+          "id": "tab-extras",
+          "component": "Column",
+          "children": [
+            "catering-picker",
+            "live-stream-cb",
+            "record-sessions-cb",
+            "swag-bags-cb",
+            "special-req-field",
+            "accessibility-modal"
+          ]
+        },
+        {
+          "id": "catering-picker",
+          "component": "ChoicePicker",
+          "label": "Catering style",
+          "variant": "mutuallyExclusive",
+          "displayStyle": "chips",
+          "options": [
+            {
+              "label": "Buffet",
+              "value": "Buffet"
+            },
+            {
+              "label": "Plated",
+              "value": "Plated"
+            },
+            {
+              "label": "Food trucks",
+              "value": "Food trucks"
+            }
+          ],
+          "value": {
+            "@path": "/extras/catering"
+          }
+        },
+        {
+          "id": "live-stream-cb",
+          "component": "CheckBox",
+          "label": "Live stream",
+          "value": {
+            "@path": "/extras/liveStream"
+          }
+        },
+        {
+          "id": "record-sessions-cb",
+          "component": "CheckBox",
+          "label": "Record sessions",
+          "value": {
+            "@path": "/extras/recordSessions"
+          }
+        },
+        {
+          "id": "swag-bags-cb",
+          "component": "CheckBox",
+          "label": "Swag bags",
+          "value": {
+            "@path": "/extras/swagBags"
+          }
+        },
+        {
+          "id": "special-req-field",
+          "component": "TextField",
+          "label": "Special requirements",
+          "variant": "longText",
+          "value": {
+            "@path": "/extras/specialRequirements"
+          }
+        },
+        {
+          "id": "accessibility-modal",
+          "component": "Modal",
+          "trigger": "accessibility-btn",
+          "content": "accessibility-content"
+        },
+        {
+          "id": "accessibility-btn",
+          "component": "Button",
+          "variant": "default",
+          "child": "accessibility-btn-text"
+        },
+        {
+          "id": "accessibility-btn-text",
+          "component": "Text",
+          "text": "View venue accessibility notes",
+          "variant": "body"
+        },
+        {
+          "id": "accessibility-content",
+          "component": "Column",
+          "children": [
+            "accessibility-title",
+            "accessibility-notes"
+          ]
+        },
+        {
+          "id": "accessibility-title",
+          "component": "Text",
+          "text": "**Venue Accessibility Notes**",
+          "variant": "body"
+        },
+        {
+          "id": "accessibility-notes",
+          "component": "Text",
+          "text": "- Step-free entrance and elevator access to all main halls and breakout rooms.\n- ADA-compliant restrooms on every floor and reserved front-row wheelchair seating.\n- Assisted listening loops in the keynote hall; live captioning available on request.\n- Quiet sensory room located near the east lobby.",
+          "variant": "body"
+        },
+        {
+          "id": "footer-divider",
+          "component": "Divider"
+        },
+        {
+          "id": "actions-row",
+          "component": "Row",
+          "children": [
+            "confirm-btn",
+            "draft-btn",
+            "reset-btn"
+          ]
+        },
+        {
+          "id": "confirm-btn",
+          "component": "Button",
+          "variant": "primary",
+          "child": "confirm-btn-text",
+          "checks": [
+            {
+              "condition": {
+                "call": "required",
+                "args": {
+                  "value": {
+                    "@path": "/basics/eventName"
+                  }
+                }
+              },
+              "message": "Event name is required"
+            }
+          ],
+          "action": {
+            "event": {
+              "name": "confirm_launch_plan",
+              "userMessage": "Confirmed the 3-day product launch plan configuration.",
+              "context": {
+                "basics": {
+                  "@path": "/basics"
+                },
+                "speakers": {
+                  "@path": "/speakers"
+                },
+                "extras": {
+                  "@path": "/extras"
+                }
+              }
+            }
+          }
+        },
+        {
+          "id": "confirm-btn-text",
+          "component": "Text",
+          "text": "Confirm launch plan",
+          "variant": "body"
+        },
+        {
+          "id": "draft-btn",
+          "component": "Button",
+          "variant": "default",
+          "child": "draft-btn-text",
+          "action": {
+            "event": {
+              "name": "save_draft",
+              "userMessage": "Saved the 3-day product launch plan as a draft.",
+              "context": {
+                "basics": {
+                  "@path": "/basics"
+                },
+                "speakers": {
+                  "@path": "/speakers"
+                },
+                "extras": {
+                  "@path": "/extras"
+                }
+              }
+            }
+          }
+        },
+        {
+          "id": "draft-btn-text",
+          "component": "Text",
+          "text": "Save as draft",
+          "variant": "body"
+        },
+        {
+          "id": "reset-btn",
+          "component": "Button",
+          "variant": "borderless",
+          "child": "reset-btn-text",
+          "action": {
+            "event": {
+              "name": "start_over",
+              "userMessage": "Chose to start over on the 3-day product launch plan configuration.",
+              "context": {
+                "basics": {
+                  "@path": "/basics"
+                },
+                "speakers": {
+                  "@path": "/speakers"
+                },
+                "extras": {
+                  "@path": "/extras"
+                }
+              }
+            }
+          }
+        },
+        {
+          "id": "reset-btn-text",
+          "component": "Text",
+          "text": "Start over",
+          "variant": "body"
+        }
+      ],
+      "dataModel": {
+        "basics": {
+          "eventName": "Horizon 2026 Product Launch",
+          "venue": "Pier 27 Pavilion, San Francisco",
+          "startDateTime": "2027-03-10T09:00:00",
+          "headcount": 250,
+          "budget": "75000"
+        },
+        "speakers": [
+          {
+            "name": "Maya Lin",
+            "talkTitle": "Keynote: Designing the Next Decade of Workflows",
+            "availableDays": [
+              "Day 1",
+              "Day 2"
+            ]
+          },
+          {
+            "name": "Devon Brooks",
+            "talkTitle": "Under the Hood: Live Architecture Deep Dive",
+            "availableDays": [
+              "Day 2"
+            ]
+          },
+          {
+            "name": "Priya Nair",
+            "talkTitle": "Customer Stories & Ecosystem Roadmap",
+            "availableDays": [
+              "Day 1",
+              "Day 3"
+            ]
+          }
+        ],
+        "extras": {
+          "catering": [
+            "Plated"
+          ],
+          "liveStream": true,
+          "recordSessions": true,
+          "swagBags": true,
+          "specialRequirements": ""
+        }
+      }
+    }
+  }
+]

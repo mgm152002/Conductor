@@ -6,6 +6,7 @@ import {
 import { ChevronRightIcon, DatabaseIcon, DownloadIcon, FileTextIcon, LayersIcon, PlayIcon, Spinner, XIcon } from '../ui/icons';
 import { DownloadButton, FileViewer, base64ToBlob, downloadUrl as download, formatBytes } from './FileViewer';
 import { cn } from '../../lib/cn';
+import { chartSourceToSvg } from '@shared/chart/draw';
 import { buildVisualSrcDoc, normalizeSvgForImage } from '../../lib/visuals';
 import { contentBounds } from '@shared/content-bounds';
 import { useThemeStore } from '../../stores';
@@ -336,8 +337,8 @@ async function rasterizeSvg(fragment: string, kind: GeneratedArtifactSpec['kind'
 }
 
 /**
- * Replace every SVG in the spec (slide diagrams and ```svg fences in the
- * content) with a raster image the generators can embed, referenced by id.
+ * Replace every SVG in the spec (slide diagrams, ```svg fences and ```chart
+ * blocks in the content) with a raster image the generators can embed, referenced by id.
  */
 async function prepareSpec(input: GeneratedArtifactSpec): Promise<{ spec: GeneratedArtifactSpec; images: Record<string, ArtifactImageData>; missing: number; missingReason?: string }> {
   const spec = normalizeSpec(input);
@@ -366,12 +367,13 @@ async function prepareSpec(input: GeneratedArtifactSpec): Promise<{ spec: Genera
     }
   }
   let content = spec.content ?? '';
-  const fence = /```(?:svg|html|visual)[^\S\r\n]*\r?\n([\s\S]*?)```/g;
+  const fence = /```(svg|html|visual|chart)[^\S\r\n]*\r?\n([\s\S]*?)```/g;
   let rebuilt = '';
   let last = 0;
   let count = 0;
   for (const match of content.matchAll(fence)) {
-    const svg = extractSvg(match[1] ?? '');
+    // A data chart is drawn by Conductor's chart renderer; the rest are agent SVG.
+    const svg = match[1] === 'chart' ? chartSourceToSvg(match[2] ?? '') : extractSvg(match[2] ?? '');
     if (svg === null) continue;
     const raster = await tryRasterize(svg);
     if (raster === null) { missing += 1; continue; } // keep the fence; the file renders a placeholder

@@ -1,0 +1,186 @@
+[
+  {
+    "version": "1.0",
+    "createSurface": {
+      "surfaceId": "v2-release-decision",
+      "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+      "dataModel": {
+        "releaseType": ["major"],
+        "rolloutPercentage": "100",
+        "releaseDate": "2026-12-01",
+        "releaseNotes": "",
+        "notifyCustomers": false
+      },
+      "components": [
+        {
+          "id": "root",
+          "component": "Column",
+          "children": ["release-tabs", "actions-row"]
+        },
+        {
+          "id": "release-tabs",
+          "component": "Tabs",
+          "tabs": [
+            {
+              "title": "Release",
+              "child": "release-card"
+            },
+            {
+              "title": "Notes",
+              "child": "notes-column"
+            }
+          ]
+        },
+        {
+          "id": "release-card",
+          "component": "Card",
+          "child": "release-column"
+        },
+        {
+          "id": "release-column",
+          "component": "Column",
+          "children": ["release-type", "rollout-percentage", "release-date"]
+        },
+        {
+          "id": "release-type",
+          "component": "ChoicePicker",
+          "label": "Release type",
+          "variant": "mutuallyExclusive",
+          "displayStyle": "checkbox",
+          "value": {
+            "@path": "/releaseType"
+          },
+          "options": [
+            {
+              "label": "Major",
+              "value": "major"
+            },
+            {
+              "label": "Minor",
+              "value": "minor"
+            },
+            {
+              "label": "Patch",
+              "value": "patch"
+            }
+          ]
+        },
+        {
+          "id": "rollout-percentage",
+          "component": "TextField",
+          "label": "Rollout percentage (required)",
+          "variant": "number",
+          "required": true,
+          "value": {
+            "@path": "/rolloutPercentage"
+          }
+        },
+        {
+          "id": "release-date",
+          "component": "DateTimeInput",
+          "label": "Release date",
+          "enableDate": true,
+          "enableTime": false,
+          "value": {
+            "@path": "/releaseDate"
+          }
+        },
+        {
+          "id": "notes-column",
+          "component": "Column",
+          "children": ["release-notes", "notify-customers"]
+        },
+        {
+          "id": "release-notes",
+          "component": "TextField",
+          "label": "Release notes",
+          "variant": "longText",
+          "value": {
+            "@path": "/releaseNotes"
+          }
+        },
+        {
+          "id": "notify-customers",
+          "component": "CheckBox",
+          "label": "Notify customers by email",
+          "value": {
+            "@path": "/notifyCustomers"
+          }
+        },
+        {
+          "id": "actions-row",
+          "component": "Row",
+          "children": ["approve-btn", "hold-btn"]
+        },
+        {
+          "id": "approve-btn",
+          "component": "Button",
+          "variant": "primary",
+          "child": "approve-btn-text",
+          "action": {
+            "event": {
+              "name": "approve_release",
+              "userMessage": "Approve v2.0 release with these settings",
+              "context": {
+                "releaseType": {
+                  "@path": "/releaseType"
+                },
+                "rolloutPercentage": {
+                  "@path": "/rolloutPercentage"
+                },
+                "releaseDate": {
+                  "@path": "/releaseDate"
+                },
+                "releaseNotes": {
+                  "@path": "/releaseNotes"
+                },
+                "notifyCustomers": {
+                  "@path": "/notifyCustomers"
+                }
+              }
+            }
+          }
+        },
+        {
+          "id": "approve-btn-text",
+          "component": "Text",
+          "text": "Approve release"
+        },
+        {
+          "id": "hold-btn",
+          "component": "Button",
+          "variant": "borderless",
+          "child": "hold-btn-text",
+          "action": {
+            "event": {
+              "name": "hold_release",
+              "userMessage": "Hold v2.0 release for now",
+              "context": {
+                "releaseType": {
+                  "@path": "/releaseType"
+                },
+                "rolloutPercentage": {
+                  "@path": "/rolloutPercentage"
+                },
+                "releaseDate": {
+                  "@path": "/releaseDate"
+                },
+                "releaseNotes": {
+                  "@path": "/releaseNotes"
+                },
+                "notifyCustomers": {
+                  "@path": "/notifyCustomers"
+                }
+              }
+            }
+          }
+        },
+        {
+          "id": "hold-btn-text",
+          "component": "Text",
+          "text": "Hold for now"
+        }
+      ]
+    }
+  }
+]

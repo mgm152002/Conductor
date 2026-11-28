@@ -1,0 +1,87 @@
+[
+  {"version":"1.0","createSurface":{"surfaceId":"new-hire-profile","catalogId":"https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json","components":[{"id":"root","component":"Column","children":[]}]}},
+  {"version":"1.0","updateComponents":{"surfaceId":"new-hire-profile","components":[
+    {"id":"root","component":"Column","children":["hdr-row","hdr-divider","f-name","f-email","f-id","f-salary","salary-caption","tools-picker","create-btn"]},
+    {"id":"hdr-row","component":"Row","children":["avatar","hdr-text"],"align":"center"},
+    {"id":"avatar","component":"Image","variant":"avatar","url":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PGNpcmNsZSBjeD0iMzIiIGN5PSIzMiIgcj0iMzIiIGZpbGw9IiM0RjQ2RTUiLz48Y2lyY2xlIGN4PSIzMiIgY3k9IjI2IiByPSIxMiIgZmlsbD0iI2ZmZiIvPjxlbGxpcHNlIGN4PSIzMiIgY3k9IjU4IiByeD0iMjAiIHJ5PSIxNiIgZmlsbD0iI2ZmZiIvPjwvc3ZnPg=="},
+    {"id":"hdr-text","component":"Column","children":["hdr-name","hdr-caption"]},
+    {"id":"hdr-name","component":"Text","variant":"body","text":{"call":"formatString","args":{"value":"**${/profile/fullName}**"},"returnType":"string"}},
+    {"id":"hdr-caption","component":"Text","variant":"caption","text":{"call":"formatString","args":{"value":"${/profile/title} · ${/profile/department} · Starts ${/profile/startDate}"},"returnType":"string"}},
+    {"id":"hdr-divider","component":"Divider"},
+    {"id":"f-name","component":"TextField","label":"Full name","variant":"shortText","value":{"@path":"/profile/fullName"},"checks":[{"condition":{"call":"length","args":{"value":{"@path":"/profile/fullName"},"min":2}},"message":"Name must be at least 2 characters."}]},
+    {"id":"f-email","component":"TextField","label":"Work email","variant":"shortText","value":{"@path":"/profile/email"},"checks":[{"condition":{"call":"email","args":{"value":{"@path":"/profile/email"}}},"message":"Enter a valid email address."}]},
+    {"id":"f-id","component":"TextField","label":"Employee ID","variant":"shortText","value":{"@path":"/profile/employeeId"},"checks":[{"condition":{"call":"regex","args":{"value":{"@path":"/profile/employeeId"},"pattern":"^[A-Z]{2}[0-9]{4}$"}},"message":"Use two capital letters followed by 4 digits, e.g. AB1234."}]},
+    {"id":"f-salary","component":"TextField","label":"Annual base salary","variant":"number","value":{"@path":"/profile/salary"}},
+    {"id":"salary-caption","component":"Text","variant":"caption","text":{"call":"formatCurrency","args":{"value":{"@path":"/profile/salary"},"currency":"USD"},"returnType":"string"}},
+    {"id":"tools-picker","component":"ChoicePicker","label":"Software to provision","variant":"multipleSelection","displayStyle":"checkbox","filterable":true,"value":{"@path":"/profile/tools"},"options":[
+      {"label":"Slack","value":"slack"},
+      {"label":"GitHub","value":"github"},
+      {"label":"Jira","value":"jira"},
+      {"label":"Confluence","value":"confluence"},
+      {"label":"Figma","value":"figma"},
+      {"label":"Notion","value":"notion"},
+      {"label":"Zoom","value":"zoom"},
+      {"label":"1Password","value":"1password"},
+      {"label":"Google Workspace","value":"google-workspace"},
+      {"label":"Datadog","value":"datadog"}
+    ]},
+    {"id":"create-btn-label","component":"Text","text":"Create profile"},
+    {"id":"create-btn","component":"Button","variant":"primary","child":"create-btn-label",
+      "checks":[{"condition":{"call":"and","args":{"values":[
+        {"call":"length","args":{"value":{"@path":"/profile/fullName"},"min":2}},
+        {"call":"email","args":{"value":{"@path":"/profile/email"}}},
+        {"call":"regex","args":{"value":{"@path":"/profile/employeeId"},"pattern":"^[A-Z]{2}[0-9]{4}$"}}
+      ]}},"message":"Name, email and employee ID must all be valid."}],
+      "action":{"event":{"name":"create_profile","userMessage":"Created the new hire profile","context":{
+        "fullName":{"@path":"/profile/fullName"},
+        "email":{"@path":"/profile/email"},
+        "employeeId":{"@path":"/profile/employeeId"},
+        "salary":{"@path":"/profile/salary"},
+        "tools":{"@path":"/profile/tools"}
+      }}}}
+  ]}},
+  {"version":"1.0","updateDataModel":{"surfaceId":"new-hire-profile","path":"/","value":{"profile":{
+    "fullName":"Priya Raman",
+    "title":"Senior Frontend Engineer",
+    "department":"Platform",
+    "startDate":"Mon, Dec 7, 2026",
+    "email":"priya.raman@acme.example",
+    "employeeId":"PR4821",
+    "salary":142000,
+    "tools":["slack","github","jira","figma","1password","google-workspace"]
+  }}}},
+
+  {"version":"1.0","createSurface":{"surfaceId":"equipment-checklist","catalogId":"https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json","components":[{"id":"root","component":"Column","children":[]}]}},
+  {"version":"1.0","updateComponents":{"surfaceId":"equipment-checklist","components":[
+    {"id":"root","component":"Column","children":["eq-title","pending-caption","items-list","eq-divider","eq-actions"]},
+    {"id":"eq-title","component":"Text","variant":"body","text":"**Equipment checklist** — tick each item as it arrives"},
+    {"id":"pending-caption","component":"Text","variant":"caption","text":{"call":"pluralize","args":{"value":{"@path":"/pendingCount"},"zero":"All items received","one":"1 item still pending","other":{"call":"formatString","args":{"value":"${/pendingCount} items still pending"},"returnType":"string"}},"returnType":"string"}},
+    {"id":"items-list","component":"List","children":{"componentId":"item-row","path":"/items"}},
+    {"id":"item-row","component":"Row","align":"center","children":["item-check","item-icon","item-name"]},
+    {"id":"item-check","component":"CheckBox","label":"","value":{"@path":"received"}},
+    {"id":"item-icon","component":"Icon","name":{"svgPath":"M3 7.5L12 3l9 4.5v9L12 21l-9-4.5v-9zM3 7.5l9 4.5 9-4.5M12 12v9"}},
+    {"id":"item-name","component":"Text","variant":"body","text":{"@path":"name"}},
+    {"id":"eq-divider","component":"Divider"},
+    {"id":"eq-actions","component":"Row","children":["details-modal","confirm-btn"]},
+    {"id":"details-trigger-label","component":"Text","text":"Details"},
+    {"id":"details-trigger","component":"Button","variant":"default","child":"details-trigger-label"},
+    {"id":"details-modal","component":"Modal","trigger":"details-trigger","content":"details-tabs"},
+    {"id":"details-tabs","component":"Tabs","tabs":[{"title":"Laptop specs","child":"tab-specs"},{"title":"Shipping","child":"tab-shipping"}]},
+    {"id":"tab-specs","component":"Text","variant":"body","text":"- **Model:** MacBook Pro 14\" (M4 Pro)\n- **CPU/GPU:** 12-core CPU, 16-core GPU\n- **Memory:** 36 GB unified\n- **Storage:** 1 TB SSD\n- **Security:** FileVault on, enrolled in Jamf MDM"},
+    {"id":"tab-shipping","component":"Text","variant":"body","text":"- **Carrier:** FedEx Priority Overnight\n- **Tracking:** 7789 2210 4456\n- **Ship to:** Home address on file (Austin, TX)\n- **ETA:** Thu, Dec 3, 2026\n- **Signature required:** Yes"},
+    {"id":"confirm-btn-label","component":"Text","text":"Confirm equipment"},
+    {"id":"confirm-btn","component":"Button","variant":"primary","child":"confirm-btn-label","action":{"event":{"name":"confirm_equipment","userMessage":"Confirmed the equipment checklist","context":{"items":{"@path":"/items"}}}}}
+  ]}},
+  {"version":"1.0","updateDataModel":{"surfaceId":"equipment-checklist","path":"/","value":{
+    "pendingCount":5,
+    "items":[
+      {"id":"laptop","name":"MacBook Pro 14\" (M4 Pro, 36 GB)","received":false},
+      {"id":"monitor","name":"Dell UltraSharp 27\" 4K monitor","received":true},
+      {"id":"dock","name":"CalDigit TS4 USB-C dock","received":false},
+      {"id":"keyboard","name":"Apple Magic Keyboard","received":true},
+      {"id":"mouse","name":"Logitech MX Master 3S","received":false},
+      {"id":"headset","name":"Jabra Evolve2 65 headset","received":false},
+      {"id":"yubikey","name":"YubiKey 5C NFC","received":false}
+    ]
+  }}}
+]

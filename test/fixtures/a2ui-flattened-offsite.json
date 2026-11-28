@@ -1,0 +1,134 @@
+[
+  {
+    "version": "1.0",
+    "surfaceId": "team-offsite-planner",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "dataModel": {
+      "location": "",
+      "startDate": "",
+      "headcount": 15,
+      "activities": [],
+      "needsAccommodation": false
+    },
+    "components": [
+      {
+        "id": "root",
+        "component": "Column",
+        "children": [
+          "title",
+          "location",
+          "startDate",
+          "headcount",
+          "activities",
+          "needsAccommodation",
+          "submitBtn"
+        ]
+      },
+      {
+        "id": "title",
+        "component": "Text",
+        "text": "**Team Offsite Planner**",
+        "variant": "body"
+      },
+      {
+        "id": "location",
+        "component": "TextField",
+        "label": "Location",
+        "variant": "shortText",
+        "value": {
+          "@path": "/location"
+        }
+      },
+      {
+        "id": "startDate",
+        "component": "DateTimeInput",
+        "label": "Start date",
+        "enableDate": true,
+        "enableTime": false,
+        "value": {
+          "@path": "/startDate"
+        }
+      },
+      {
+        "id": "headcount",
+        "component": "Slider",
+        "label": "Headcount",
+        "min": 5,
+        "max": 50,
+        "value": {
+          "@path": "/headcount"
+        }
+      },
+      {
+        "id": "activities",
+        "component": "ChoicePicker",
+        "label": "Activities",
+        "variant": "multipleSelection",
+        "displayStyle": "chips",
+        "options": [
+          {
+            "label": "Hiking",
+            "value": "hiking"
+          },
+          {
+            "label": "Workshop",
+            "value": "workshop"
+          },
+          {
+            "label": "Dinner",
+            "value": "dinner"
+          },
+          {
+            "label": "Karaoke",
+            "value": "karaoke"
+          }
+        ],
+        "value": {
+          "@path": "/activities"
+        }
+      },
+      {
+        "id": "needsAccommodation",
+        "component": "CheckBox",
+        "label": "Needs accommodation",
+        "value": {
+          "@path": "/needsAccommodation"
+        }
+      },
+      {
+        "id": "submitText",
+        "component": "Text",
+        "text": "Plan it"
+      },
+      {
+        "id": "submitBtn",
+        "component": "Button",
+        "child": "submitText",
+        "variant": "primary",
+        "action": {
+          "event": {
+            "name": "plan_offsite",
+            "userMessage": "Submitted team offsite details",
+            "context": {
+              "location": {
+                "@path": "/location"
+              },
+              "startDate": {
+                "@path": "/startDate"
+              },
+              "headcount": {
+                "@path": "/headcount"
+              },
+              "activities": {
+                "@path": "/activities"
+              },
+              "needsAccommodation": {
+                "@path": "/needsAccommodation"
+              }
+            }
+          }
+        }
+      }
+    ]
+  }
+]

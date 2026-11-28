@@ -83,7 +83,16 @@ function md(text) {
   const close = () => { if (list) { out.push('</' + list + '>'); list = null; } };
   const parts = String(text).split(/```/);
   parts.forEach((part, i) => {
-    if (i % 2) { close(); out.push('<pre><code>' + esc(part.replace(/^[^\n]*\n/, '').replace(/\n$/, '')) + '</code></pre>'); return; }
+    if (i % 2) {
+      close();
+      const lang = (/^[^\n]*/.exec(part) || [''])[0].trim();
+      const body = part.replace(/^[^\n]*\n/, '').replace(/\n$/, '');
+      // Charts arrive already drawn by the Mac (a base64 SVG); only that exact shape becomes an image.
+      if (lang === 'conductor-image' && /^data:image\/svg\+xml;base64,[A-Za-z0-9+/=]+$/.test(body.trim())) { out.push('<img class="chart" alt="Chart" src="' + body.trim() + '">'); return; }
+      if (lang === 'conductor-note') { out.push('<p class="fnote">' + esc(body) + '</p>'); return; }
+      out.push('<pre><code>' + esc(body) + '</code></pre>');
+      return;
+    }
     for (const line of part.split('\n')) {
       let m;
       if ((m = /^\s*[-*•]\s+(.*)/.exec(line))) { if (list !== 'ul') { close(); out.push('<ul>'); list = 'ul'; } out.push('<li>' + inline(m[1]) + '</li>'); }

@@ -1,6 +1,7 @@
 // "Visual blocks": when a user asks for a diagram or chart, the agent is
 // instructed (see VISUAL_OUTPUT_INSTRUCTION in the main process) to answer
-// with one fenced ```html block holding a self-contained HTML/SVG fragment.
+// with one fenced ```chart block (a declarative data chart, see src/shared/chart)
+// or one fenced ```html block holding a self-contained HTML/SVG fragment.
 // The renderer turns those blocks into live visuals; everything else stays
 // markdown. This module is the pure, testable half: splitting and making a
 // fragment safe to place in a sandboxed frame.
@@ -8,9 +9,11 @@
 export type VisualSegment =
   | { type: 'markdown'; text: string }
   | { type: 'html'; code: string; complete: boolean }
-  | { type: 'mermaid'; code: string; complete: boolean };
+  | { type: 'mermaid'; code: string; complete: boolean }
+  | { type: 'chart'; code: string; complete: boolean }
+  | { type: 'a2ui'; code: string; complete: boolean };
 
-const FENCE = /```(html|visual|diagram|mermaid|svg)[^\S\r\n]*\r?\n([\s\S]*?)(?:```|$)/g;
+const FENCE = /```(html|visual|diagram|mermaid|svg|chart|a2ui)[^\S\r\n]*\r?\n([\s\S]*?)(?:```|$)/g;
 
 export function splitVisualBlocks(text: string): VisualSegment[] {
   const segments: VisualSegment[] = [];
@@ -22,7 +25,8 @@ export function splitVisualBlocks(text: string): VisualSegment[] {
     // A match that ran to end-of-string without a closing fence is a visual
     // still streaming in; the UI shows it assembling instead of half a diagram.
     const complete = match[0].endsWith('```');
-    segments.push(match[1] === 'mermaid' ? { type: 'mermaid', code, complete } : { type: 'html', code, complete });
+    const lang = match[1];
+    segments.push({ type: lang === 'mermaid' || lang === 'chart' || lang === 'a2ui' ? lang : 'html', code, complete });
     last = start + match[0].length;
   }
   if (last < text.length) segments.push({ type: 'markdown', text: text.slice(last) });

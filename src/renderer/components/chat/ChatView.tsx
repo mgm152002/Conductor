@@ -32,6 +32,7 @@ import { useElementHeight } from '../../hooks/useElementHeight';
 import { WorkBoard } from './WorkBoard';
 import { agentLabel, formatCost, outputRate, usageBreakdown } from '../../lib/usage-format';
 import { WorkingIndicator } from './WorkingIndicator';
+import { ReplyContext, type ReplySender } from '../../lib/reply-context';
 
 // The main surface: a thread header, a centred message
 // timeline, and the composer docked at the bottom, with an optional details
@@ -192,6 +193,12 @@ function Thread({ focused, project }: { focused: Task; project: Workspace | unde
   const openDetails = useUiStore((s) => s.openDetails);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  const composerReply = useRef<ReplySender | null>(null);
+  const replyToThread = useCallback<ReplySender>(async (text) => {
+    const send = composerReply.current;
+    if (send === null) throw new Error('The composer is not ready. Try again in a moment.');
+    await send(text);
+  }, []);
 
   // Older turns may not be in the store yet (lists are paged); load the thread.
   useEffect(() => {
@@ -233,6 +240,8 @@ function Thread({ focused, project }: { focused: Task; project: Workspace | unde
           {/* Bottom padding keeps the last message clear of the floating composer. */}
           <div className="mx-auto flex w-full max-w-(--chat-max) flex-col gap-8 px-5 pt-6" style={{ paddingBottom: dockHeight + 24 }}>
             {forkedFrom !== undefined ? <ForkedHistory sourceId={forkedFrom} onLoaded={follow} depth={0} /> : null}
+            {/* Interactive agent UI in this thread answers through the docked composer. */}
+            <ReplyContext.Provider value={replyToThread}>
             {turns.map((turn, index) => (
               <Turn
                 key={turn.id}
@@ -245,6 +254,7 @@ function Thread({ focused, project }: { focused: Task; project: Workspace | unde
                 onRun={reportRun}
               />
             ))}
+            </ReplyContext.Provider>
           </div>
         </div>
         {/* The composer floats over the end of the conversation; messages
@@ -254,7 +264,7 @@ function Thread({ focused, project }: { focused: Task; project: Workspace | unde
           <Mem0OfflineNotice />
           <PendingApprovalPanel task={latest} />
           <PendingQuestionPanel scopeId={latest.id} />
-          <Composer task={latest} currentAgentId={[...(latestDetails?.steps ?? [])].reverse().find((s) => s.assignedAdapterId !== undefined)?.assignedAdapterId} />
+          <Composer task={latest} replyRef={composerReply} currentAgentId={[...(latestDetails?.steps ?? [])].reverse().find((s) => s.assignedAdapterId !== undefined)?.assignedAdapterId} />
         </div>
         </div>
       </div>

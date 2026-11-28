@@ -9,6 +9,7 @@ import { parseArtifactSpec } from '@shared/generated-artifacts';
 import type { FileBytes, FilePreview } from '@shared/file-preview';
 import { buildTimeline, latestActivity } from '../../renderer/lib/timeline';
 import { isWorkingState, threadTitle } from '../../renderer/lib/thread-status';
+import { phoneChatVisuals, phoneUserText, phoneVisuals } from './phone-visuals';
 import { groupThreads, threadKey } from '../../renderer/lib/threads';
 import { classifyThreadTier, groupThreadsByTier, type ThreadTierPref } from '../../renderer/lib/thread-tiers';
 import type { ThreadTierStore } from './thread-tier-store';
@@ -206,7 +207,8 @@ export class PhoneServer {
         // A phone can approve once, never grant a standing approval.
         if (channel === 'approval.resolve' && payload !== null && typeof payload === 'object') { const { remember: _remember, ...rest } = payload as Record<string, unknown>; payload = rest; }
         const result = await this.deps.invoke(channel, payload === null ? undefined : payload);
-        this.send(res, 200, result.ok ? { ok: true, value: result.value } : { ok: false, error: result.error.message });
+        const value = result.ok && channel === 'chat.get' ? phoneChatVisuals(result.value) : result.ok ? result.value : undefined;
+        this.send(res, 200, result.ok ? { ok: true, value } : { ok: false, error: result.error.message });
         return;
       }
       case '/api/thread': {
@@ -477,8 +479,8 @@ export class PhoneServer {
     const items = details === undefined ? [] : buildTimeline(task, details);
     const messages: Turn['messages'] = [];
     for (const item of items) {
-      if (item.kind === 'user') messages.push({ role: 'user', text: item.text, at: item.at });
-      else if (item.kind === 'assistant') messages.push({ role: 'agent', text: item.text, at: item.at });
+      if (item.kind === 'user') messages.push({ role: 'user', text: phoneUserText(item.text), at: item.at });
+      else if (item.kind === 'assistant') messages.push({ role: 'agent', text: phoneVisuals(item.text), at: item.at });
       else if (item.kind === 'error') messages.push({ role: 'error', text: item.text, at: item.at });
     }
     const working = isWorkingState(task.state);

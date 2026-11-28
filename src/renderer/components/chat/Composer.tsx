@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
+import type { ReplySender } from '../../lib/reply-context';
 import { GENERAL_WORKSPACE_ID, type Task } from '@shared/domain';
 import { useComposerStore, useTaskStore, useUiStore, useWorkspaceStore } from '../../stores';
 import { isWorkingState } from '../../lib/thread-status';
@@ -30,8 +31,9 @@ import { markdownDraftFile } from '../../lib/mentions';
 
 const MAX_OBJECTIVE = 10_000;
 
-export function Composer({ task, autoFocus = false, variant = 'docked', currentAgentId, fork }: {
+export function Composer({ task, autoFocus = false, variant = 'docked', currentAgentId, fork, replyRef }: {
   task: Task | null; autoFocus?: boolean; variant?: 'docked' | 'hero';
+  /** Receives a sender for answers to interactive agent UI in this thread. */ replyRef?: MutableRefObject<ReplySender | null> | undefined;
   /** Agent that ran the previous turn, for same-thread model/CLI switching. */ currentAgentId?: string | undefined;
   /** Start a fork: a new thread that follows on from this message of another thread. */
   fork?: Task | undefined;
@@ -162,37 +164,47 @@ export function Composer({ task, autoFocus = false, variant = 'docked', currentA
     if (autoFocus) textarea.current?.focus();
   }, [autoFocus, task?.id]);
 
-  async function submit(): Promise<void> {
-    if (!canSubmit) return;
+  /**
+   * Send the draft, or `reply` (an answer to interactive agent UI) without
+   * touching the draft or its attachments. A reply that cannot be sent
+   * throws, so the form that sent it can say so.
+   */
+  async function submit(reply?: string): Promise<void> {
+    const fromDraft = reply === undefined;
+    const message = reply ?? trimmed;
+    if (fromDraft ? !canSubmit : (submitting || message.length === 0 || message.length > MAX_OBJECTIVE)) {
+      if (!fromDraft) throw new Error('A message is already being sent. Try again in a moment.');
+      return;
+    }
     setSubmitting(true);
     setError(null);
     // Clear the box at once, like a chat app; put the text back if sending fails.
     const sentText = objective;
-    setObjective('');
+    if (fromDraft) setObjective('');
+    const attachmentIds = fromDraft ? attachmentDraft.attachmentIds : [];
     try {
       if (busy && task !== null) {
         const entry = await window.conductor.task.enqueue({
           taskId: task.id,
-          objective: trimmed,
+          objective: message,
           mode: deliveryMode,
           ...(chosenAgent !== undefined ? { agentId: chosenAgent.id } : {}),
           ...(Object.keys(runOptions).length > 0 ? { runOptions } : {}),
-          ...(attachmentDraft.attachmentIds.length > 0 ? { attachmentIds: attachmentDraft.attachmentIds } : {}),
+          ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
         });
         setQueued((current) => [...current.filter((item) => item.id !== entry.id), entry]);
-        setObjective('');
-        attachmentDraft.reset();
+        if (fromDraft) { setObjective(''); attachmentDraft.reset(); }
         return;
       }
       const created = await window.conductor.task.create({
         ...(projectId !== null ? { workspaceId: projectId } : {}),
         ...(fork !== undefined ? { forkFromTaskId: fork.id } : {}),
-        objective: trimmed,
+        objective: message,
         ...(task !== null && variant === 'docked' ? { parentTaskId: task.id } : {}),
         ...(sandboxAgent !== undefined ? { sandboxAgentId: sandboxAgent.id } : chosenAgent !== undefined ? { agentId: chosenAgent.id } : {}),
         ...(planMode ? { plan: true } : {}),
         ...(Object.keys(runOptions).length > 0 ? { runOptions } : {}),
-        ...(attachmentDraft.attachmentIds.length > 0 ? { attachmentIds: attachmentDraft.attachmentIds } : {}),
+        ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
       });
       useTaskStore.getState().upsert(created);
       useTaskStore.getState().focus(created.id);
@@ -207,15 +219,23 @@ export function Composer({ task, autoFocus = false, variant = 'docked', currentA
         setAgentId('');
       }
       useUiStore.getState().setDraft(false);
-      setObjective('');
-      attachmentDraft.reset();
+      if (fromDraft) { setObjective(''); attachmentDraft.reset(); }
     } catch (err) {
-      setObjective((current) => (current === '' ? sentText : current));
+      if (fromDraft) setObjective((current) => (current === '' ? sentText : current));
       setError(err instanceof Error ? err.message : 'Could not start the task');
+      if (!fromDraft) throw err;
     } finally {
       setSubmitting(false);
     }
   }
+
+  // Answers to interactive agent UI only make sense in an existing thread.
+  // Published after every render so it always closes over the current agent and options.
+  useEffect(() => {
+    if (replyRef === undefined) return undefined;
+    replyRef.current = task !== null && variant === 'docked' && fork === undefined ? submit : null;
+    return () => { replyRef.current = null; };
+  });
 
   async function stop(): Promise<void> {
     if (task === null) return;

@@ -1,5 +1,6 @@
 import { deflateRawSync } from 'node:zlib';
 import { artifactFileName, artifactMimeType, normalizeSpec, type ArtifactImageData, type GeneratedArtifactSpec, type GeneratedArtifactSpecInput, type GeneratedFile } from '@shared/generated-artifacts';
+import { chartSourceToSvg } from '@shared/chart/draw';
 
 export type ArtifactImages = Readonly<Record<string, ArtifactImageData>>;
 
@@ -126,7 +127,11 @@ function parseBlocks(spec: GeneratedArtifactSpec): Block[] {
       const fenced: string[] = [];
       i += 1;
       while (i < lines.length && !(lines[i]!).trim().startsWith('```')) { fenced.push(lines[i]!); i += 1; }
-      if (language === 'svg' || language === 'html' || language === 'visual') {
+      if (language === 'chart') {
+        // A data chart is drawn by Conductor; an invalid spec stays visible as code.
+        const svg = chartSourceToSvg(fenced.join('\n'));
+        blocks.push(svg !== null ? { kind: 'image', svg } : { kind: 'code', lines: fenced });
+      } else if (language === 'svg' || language === 'html' || language === 'visual') {
         const joined = fenced.join('\n');
         const svg = /<svg[\s\S]*?<\/svg>/i.exec(joined)?.[0] ?? (joined.trim().startsWith('<svg') ? joined : undefined);
         blocks.push({ kind: 'image', ...(svg !== undefined ? { svg } : {}) });

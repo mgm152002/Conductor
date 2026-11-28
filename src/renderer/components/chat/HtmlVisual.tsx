@@ -46,7 +46,7 @@ function standaloneSvg(code: string, dark: boolean): { svg: string; width: numbe
 // the preload bridge, or the network. Assembly is animated on our side —
 // pieces fade/rise in sequence, bars grow — when the frame first mounts.
 
-function Assembling(): React.JSX.Element {
+export function Assembling(): React.JSX.Element {
   return (
     <div className="flex flex-col gap-2 px-3 py-3" role="status" aria-label="Assembling visual">
       {[72, 48, 88, 60].map((width, i) => (

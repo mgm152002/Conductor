@@ -25,6 +25,7 @@ import {
 import { AttachmentTray } from '../attachments';
 import { HandoffDivider } from './AgentMark';
 import { MessageActions } from './MessageActions';
+import { UserText } from './UserText';
 
 // Renders the chat timeline built by lib/timeline: right-aligned user bubble,
 // collapsible "work log" groups, assistant prose, errors, and diagnostics.
@@ -39,7 +40,7 @@ function UserMessage({ item }: { item: Extract<TimelineItem, { kind: 'user' }> }
             <AttachmentTray attachments={item.attachments} />
           </div>
         ) : null}
-        <p className="text-sm leading-relaxed break-words whitespace-pre-wrap">{item.text}</p>
+        <UserText text={item.text} />
         {checks.length > 0 ? (
           <ul className="mt-2 flex flex-wrap gap-1" aria-label="Acceptance criteria">
             {checks.map((criterion, index) => (

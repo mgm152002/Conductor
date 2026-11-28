@@ -27,6 +27,8 @@ import { MessageActions } from './MessageActions';
 import { useElementHeight } from '../../hooks/useElementHeight';
 import { useMentions, type MentionCommand } from '../mentions/useMentions';
 import { WorkingIndicator } from './WorkingIndicator';
+import { UserText } from './UserText';
+import { ReplyContext } from '../../lib/reply-context';
 
 /** Project-free conversation: no plans, project context or task workflow. */
 export function CasualChat(): React.JSX.Element {
@@ -121,27 +123,42 @@ export function CasualChat(): React.JSX.Element {
     element.style.height = `${Math.min(element.scrollHeight, 180)}px`;
   }, [text]);
 
-  async function send(): Promise<void> {
-    if (!selectedAgent) { setLoadFailed(false); setError('Connect an available local agent before sending.'); return; }
-    if (!text.trim() || busy || loading || attachmentDraft.busy || attachmentDraft.errors.length > 0) return;
+  /**
+   * Send the composer draft, or `reply` (an answer to interactive agent UI)
+   * without touching the draft or its attachments. A reply that cannot be
+   * sent throws, so the form that sent it can say so.
+   */
+  async function send(reply?: string): Promise<void> {
+    const fromDraft = reply === undefined;
+    const content = reply ?? text.trim();
+    if (!selectedAgent) {
+      setLoadFailed(false); setError('Connect an available local agent before sending.');
+      if (!fromDraft) throw new Error('Connect an available local agent before sending.');
+      return;
+    }
+    if (!content || busy || loading || (fromDraft && (attachmentDraft.busy || attachmentDraft.errors.length > 0))) {
+      if (!fromDraft) throw new Error('Wait for the current reply to finish, then try again.');
+      return;
+    }
     setError(null); setLoadFailed(false); setSubmitting(true);
     const originatingId = selectedId;
     try {
       const snapshot = await window.conductor.chat.send({
         ...(selectedId === null ? {} : { threadId: selectedId }),
         ...(selectedId === null && draftSpaceId !== null ? { spaceId: draftSpaceId } : {}),
-        content: text.trim(), agentId: selectedAgent,
+        content, agentId: selectedAgent,
         ...(Object.keys(runChoice).length > 0 ? { runOptions: runChoice } : {}),
-        ...(attachmentDraft.attachmentIds.length > 0 ? { attachments: attachmentDraft.attachmentIds } : {}),
+        ...(fromDraft && attachmentDraft.attachmentIds.length > 0 ? { attachments: attachmentDraft.attachmentIds } : {}),
       });
       const store = useChatStore.getState();
       store.receive(snapshot);
-      store.setDraft(draftKey, '');
-      attachmentDraft.reset();
+      if (fromDraft) { store.setDraft(draftKey, ''); attachmentDraft.reset(); }
       if (currentSelection.current === originatingId) store.select(snapshot.thread.id);
       stick.current = true;
-    } catch (err) { setError(err instanceof Error ? err.message : 'Could not send message'); }
-    finally { setSubmitting(false); textarea.current?.focus(); }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not send message');
+      if (!fromDraft) throw err;
+    } finally { setSubmitting(false); if (fromDraft) textarea.current?.focus(); }
   }
 
   /** Copy this chat up to `messageId` into a new chat and open it. */
@@ -251,7 +268,7 @@ export function CasualChat(): React.JSX.Element {
                 ) : null}
               <article aria-label={message.role === 'user' ? 'You' : 'Assistant'} className={cn('min-w-0 [overflow-wrap:anywhere]', message.role === 'user' && 'ml-auto max-w-[80%] rounded-2xl bg-message px-4 py-2.5 text-message-foreground')}>
                 {message.role === 'user' && message.attachments.length > 0 ? <div className="mb-2"><AttachmentTray attachments={message.attachments} /></div> : null}
-                {message.role === 'user' ? <p className="whitespace-pre-wrap text-sm leading-relaxed">{message.content}</p> : (message.content || (message.activity?.length ?? 0) > 0 || message.error) ? <MessagesTimeline items={buildChatMessageTimeline(message)} live={message.status === 'streaming'} /> : message.status === 'streaming' ? <WorkingIndicator label="Thinking" /> : null}
+                {message.role === 'user' ? <UserText text={message.content} /> : (message.content || (message.activity?.length ?? 0) > 0 || message.error) ? <ReplyContext.Provider value={send}><MessagesTimeline items={buildChatMessageTimeline(message)} live={message.status === 'streaming'} /></ReplyContext.Provider> : message.status === 'streaming' ? <WorkingIndicator label="Thinking" /> : null}
                 {message.role === 'assistant' && message.status === 'streaming' && message.content ? null : message.role === 'assistant' && message.status === 'streaming' && (message.activity?.length ?? 0) > 0 && !message.content ? <WorkingIndicator className="mt-1.5" label="Working" /> : null}
                 {message.status === 'cancelled' ? <p className="mt-2 text-xs text-muted-foreground">Stopped.</p> : null}
               </article>

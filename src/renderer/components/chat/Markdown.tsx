@@ -1,4 +1,4 @@
-import { memo, createContext, useContext, isValidElement, type ReactNode } from 'react';
+import { Suspense, lazy, memo, createContext, useContext, isValidElement, type ReactNode } from 'react';
 import type { Element } from 'hast';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -7,7 +7,14 @@ import { splitVideoUrls, splitVisualBlocks } from '../../lib/visuals';
 import { splitArtifactBlocks } from '@shared/generated-artifacts';
 import { HtmlVisual } from './HtmlVisual';
 import { MermaidDiagram } from './MermaidDiagram';
+import { chartSourceToSvg } from '@shared/chart/draw';
+import { ChartVisual } from './ChartVisual';
 import { GeneratedArtifact } from './GeneratedArtifact';
+import { Assembling } from './HtmlVisual';
+import { VisualErrorBoundary } from './VisualErrorBoundary';
+
+// Interactive agent UI (A2UI) pulls in its own runtime; load it only when a reply has one.
+const A2uiBlock = lazy(() => import('./a2ui/A2uiBlock').then((m) => ({ default: m.A2uiBlock })));
 
 /** Context to signal whether inline code is inside a `<pre>` code block. */
 const InPreContext = createContext(false);
@@ -151,7 +158,7 @@ const components: Components = {
   // Only http(s) links are clickable; the main process opens them in the
   // system browser (window-open handler), never inside the app window.
   a: ({ node: _node, href, title, children, className, ...props }) => {
-    const linkClass = cn('text-primary underline decoration-primary/40 underline-offset-2 break-all', className);
+    const linkClass = cn('text-primary underline decoration-primary/40 underline-offset-2 break-words', className);
     if (href !== undefined && /^https?:\/\//i.test(href)) {
       return <a href={href} target="_blank" rel="noopener noreferrer" className={cn(linkClass, 'cursor-pointer hover:decoration-primary')} title={href || title} {...props}>{children}</a>;
     }
@@ -287,7 +294,8 @@ export interface MarkdownProps {
  */
 function MarkdownView({ text, children, className, live = false }: MarkdownProps): React.JSX.Element {
   const content = typeof text === 'string' ? text : typeof children === 'string' ? children : '';
-  // ```html blocks (diagrams/charts the user asked for) become live visuals,
+  // ```chart blocks become in-app data charts, ```html blocks (diagrams the
+  // user asked for) become live visuals,
   // ```mermaid blocks become rendered diagrams, and ```artifact blocks
   // become real downloadable files (video plays inline); the prose around
   // them stays markdown.
@@ -296,12 +304,13 @@ function MarkdownView({ text, children, className, live = false }: MarkdownProps
   // when the user asked for them there: if the artifact spec carries no
   // diagram of its own, attach the reply's visuals to it.
   const replyVisuals = splitVisualBlocks(content)
-    .filter((s) => s.type === 'html')
-    .map((s) => /<svg[\s\S]*?<\/svg>/i.exec(s.code)?.[0])
+    .map((s) => s.type === 'html'
+      ? /<svg[\s\S]*?<\/svg>/i.exec(s.code)?.[0]
+      : s.type === 'chart' && s.complete ? chartSourceToSvg(s.code) ?? undefined : undefined)
     .filter((svg): svg is string => svg !== undefined);
   const specHasVisual = (spec: (typeof artifactSegments)[number]): boolean =>
     spec.type === 'artifact' && spec.spec !== null
-    && ((spec.spec.slides ?? []).some((s) => s.svg !== undefined) || /```(?:svg|html|visual)/.test(spec.spec.content ?? ''));
+    && ((spec.spec.slides ?? []).some((s) => s.svg !== undefined) || /```(?:svg|html|visual|chart)/.test(spec.spec.content ?? ''));
   const attachVisuals = (segment: (typeof artifactSegments)[number]): typeof segment => {
     if (segment.type !== 'artifact' || segment.spec === null || replyVisuals.length === 0 || specHasVisual(segment)) return segment;
     const spec = segment.spec;
@@ -325,12 +334,26 @@ function MarkdownView({ text, children, className, live = false }: MarkdownProps
       {artifactSegments.map((segment, index) => {
         if (segment.type === 'artifact') {
           const attached = attachVisuals(segment);
-          return <GeneratedArtifact key={index} spec={attached.type === 'artifact' ? attached.spec : null} complete={segment.complete || !live} />;
+          return (
+            <VisualErrorBoundary key={index} label="file" source={JSON.stringify(segment.spec ?? null, null, 2)}>
+              <GeneratedArtifact spec={attached.type === 'artifact' ? attached.spec : null} complete={segment.complete || !live} />
+            </VisualErrorBoundary>
+          );
         }
         return splitVisualBlocks(segment.text).map((visual, visualIndex) => visual.type === 'html'
-          ? <HtmlVisual key={`${index}:${visualIndex}`} code={visual.code} complete={visual.complete} />
+          ? <VisualErrorBoundary key={`${index}:${visualIndex}`} label="visual" source={visual.code}><HtmlVisual code={visual.code} complete={visual.complete} /></VisualErrorBoundary>
+          : visual.type === 'chart'
+            ? <VisualErrorBoundary key={`${index}:${visualIndex}`} label="chart" source={visual.code}><ChartVisual code={visual.code} complete={visual.complete} /></VisualErrorBoundary>
+          : visual.type === 'a2ui'
+            ? (
+              <VisualErrorBoundary key={`${index}:${visualIndex}`} label="interactive form" source={visual.code}>
+                <Suspense fallback={<Assembling />}>
+                  <A2uiBlock code={visual.code} complete={visual.complete || !live} />
+                </Suspense>
+              </VisualErrorBoundary>
+            )
           : visual.type === 'mermaid'
-            ? <MermaidDiagram key={`${index}:${visualIndex}`} code={visual.code} complete={visual.complete} />
+            ? <VisualErrorBoundary key={`${index}:${visualIndex}`} label="diagram" source={visual.code}><MermaidDiagram code={visual.code} complete={visual.complete} /></VisualErrorBoundary>
             : splitVideoUrls(visual.text).map((part, partIndex) => part.type === 'video'
               ? (
                 <figure key={`${index}:${visualIndex}:${partIndex}`} className="my-1 bg-transparent" aria-label="Video result">
