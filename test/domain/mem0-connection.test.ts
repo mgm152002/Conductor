@@ -49,3 +49,25 @@ it('rejects malformed saved configuration with a sanitized error', () => {
   writeFileSync(connectionFile, '{"apiKey":"local-test-key"');
   expect(() => new Mem0Client({ connectionFile })).toThrow('Invalid local Mem0 connection configuration');
 });
+
+it('uses the local API key written after first launch', async () => {
+  rmSync(connectionFile);
+  const fetcher: typeof fetch = async (input, init) => {
+    if (String(input).endsWith('/health')) return new Response('{}');
+    return new Response('{}', { status: new Headers(init?.headers).get('X-API-Key') === 'local-test-key' ? 200 : 401 });
+  };
+  const client = new Mem0Client({ connectionFile, fetch: fetcher });
+
+  expect(await client.health()).toMatchObject({ reachable: false });
+  writeFileSync(connectionFile, JSON.stringify({ url: 'http://127.0.0.1:8000', apiKey: 'local-test-key' }));
+  expect(await client.health()).toEqual({ reachable: true });
+});
+
+it('reports a rejected saved API key even when the server is healthy', async () => {
+  const fetcher: typeof fetch = async (input) => new Response('{}', {
+    status: String(input).endsWith('/health') ? 200 : 401,
+  });
+  const client = new Mem0Client({ connectionFile, fetch: fetcher });
+
+  expect(await client.health()).toMatchObject({ reachable: false, detail: 'Mem0 rejected the API key.' });
+});

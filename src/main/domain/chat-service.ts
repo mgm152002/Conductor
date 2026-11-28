@@ -572,7 +572,7 @@ export class ChatService {
     const check = await this.memory.testMem0(input);
     if (!check.ok) throw new Error(check.detail ?? 'Could not verify the Mem0 connection.');
     this.memory.configureMem0(input);
-    return this.mem0Health();
+    return { reachable: true, checkedAt: new Date().toISOString() };
   }
 
   /** Whether the Mem0 context service is reachable right now. */

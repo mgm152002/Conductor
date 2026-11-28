@@ -105,7 +105,7 @@ export const Mem0ConnectionInput = z.object({
   apiKey: z.string().trim().min(1).max(512),
 }).strict();
 
-/** Whether the Mem0 memory service is reachable, for a renderer status badge. */
+/** Whether the configured Mem0 connection can read from the service. */
 export interface Mem0Health {
   reachable: boolean;
   /** A human-readable reason when `reachable` is false. */
@@ -159,7 +159,7 @@ export interface ChatBridge {
   setSpaceIcon(spaceId: string, icon: string | null): Promise<ChatSpace>;
   /** Move a chat into a space, or out of any space with `null`; resolves to the updated thread. */
   setThreadSpace(threadId: string, spaceId: string | null): Promise<ChatThread>;
-  /** Check whether the Mem0 context service is reachable right now. */
+  /** Check whether the configured Mem0 connection can read from the service. */
   mem0Health(): Promise<Mem0Health>;
   /** Verify a Mem0 URL + API key without saving them. */
   mem0Test(input: { url: string; apiKey: string }): Promise<{ ok: boolean; detail?: string }>;

@@ -22,6 +22,13 @@ it('test() reports an unreachable service and a bad URL', async () => {
   expect((await down.test({ url: 'http://user:pw@host', apiKey: 'k' })).ok).toBe(false);
 });
 
+it('test() requires a successful authenticated read before saving a key', async () => {
+  const fetcher: typeof fetch = async (url) => reply(String(url).endsWith('/health') ? 200 : 502);
+  const client = new Mem0Client({ fetch: fetcher });
+
+  expect(await client.test({ url: 'http://127.0.0.1:8000', apiKey: 'k' })).toMatchObject({ ok: false });
+});
+
 it('configure() saves a private connection file and switches to it', async () => {
   const file = join(mkdtempSync(join(tmpdir(), 'mem0-setup-')), 'nested', 'mem0-connection.json');
   const seen: string[] = [];

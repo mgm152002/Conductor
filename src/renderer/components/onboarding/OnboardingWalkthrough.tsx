@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import type { AgentOption } from '@shared/integrations-contract';
@@ -18,6 +18,8 @@ import { SettingsGroup, SettingsRow } from '../settings/SettingsLayout';
 
 const STEPS = ['welcome', 'agents', 'permissions', 'project', 'memory', 'done'] as const;
 type Step = (typeof STEPS)[number];
+type Mem0Operation = 'check' | 'save';
+const MEM0_RECHECK_MS = 5_000;
 
 const TITLES: Record<Step, string> = {
   welcome: 'Welcome to Conductor',
@@ -98,7 +100,8 @@ export function OnboardingWalkthrough(): React.JSX.Element | null {
   const [mem0, setMem0] = useState<Mem0Health | null>(null);
   const [mem0Url, setMem0Url] = useState('http://127.0.0.1:8000');
   const [mem0Key, setMem0Key] = useState('');
-  const [mem0Busy, setMem0Busy] = useState(false);
+  const [mem0Pending, setMem0Pending] = useState<Mem0Operation | null>(null);
+  const mem0Request = useRef<{ kind: Mem0Operation } | null>(null);
   const [dataSettings, setDataSettings] = useState<DataControlSettings | null>(null);
   const [autoApprove, setAutoApprove] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -128,19 +131,51 @@ export function OnboardingWalkthrough(): React.JSX.Element | null {
     }
   }, []);
   useEffect(() => { if (open) void load(); }, [open, load]);
+
   const checkMem0 = useCallback(async () => {
-    try { setMem0(await window.conductor.chat.mem0Health()); } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
+    if (mem0Request.current !== null) return;
+    const request = { kind: 'check' as const };
+    mem0Request.current = request;
+    setMem0Pending(request.kind);
+    try {
+      const result = await window.conductor.chat.mem0Health();
+      if (mem0Request.current === request) setMem0(result);
+    } catch {
+      if (mem0Request.current === request) {
+        setMem0({ reachable: false, detail: 'Could not check the memory service.', checkedAt: new Date().toISOString() });
+      }
+    } finally {
+      if (mem0Request.current === request) {
+        mem0Request.current = null;
+        setMem0Pending(null);
+      }
+    }
   }, []);
-  useEffect(() => { if (open && step === 'memory') void checkMem0(); }, [open, step, checkMem0]);
+
+  const mem0Connected = mem0?.reachable === true;
+  const showMem0Status = open && (step === 'memory' || step === 'done');
+  useEffect(() => { if (showMem0Status) void checkMem0(); }, [showMem0Status, checkMem0]);
+  useEffect(() => {
+    if (!showMem0Status || mem0Connected) return;
+    const timer = window.setInterval(() => { void checkMem0(); }, MEM0_RECHECK_MS);
+    return () => { window.clearInterval(timer); };
+  }, [showMem0Status, mem0Connected, checkMem0]);
 
   async function connectMem0(): Promise<void> {
-    setMem0Busy(true); setError(null);
+    if (mem0Request.current?.kind === 'save') return;
+    // A save takes precedence over a check made with the previous connection.
+    mem0Request.current = { kind: 'save' };
+    setMem0Pending('save');
+    setError(null);
     try {
       setMem0(await window.conductor.chat.mem0Configure({ url: mem0Url, apiKey: mem0Key }));
       setMem0Key('');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
-    } finally { setMem0Busy(false); }
+    } finally {
+      mem0Request.current = null;
+      setMem0Pending(null);
+    }
   }
 
   const finish = useCallback((): void => {
@@ -190,8 +225,11 @@ export function OnboardingWalkthrough(): React.JSX.Element | null {
   });
 
   const complete: Record<Step, boolean> = {
-    welcome: index > 0, agents: hasAgent, permissions: permissionsReady, project: workspaces.length > 0, memory: mem0?.reachable === true, done: false,
+    welcome: index > 0, agents: hasAgent, permissions: permissionsReady, project: workspaces.length > 0, memory: mem0Connected, done: false,
   };
+  const savingMem0 = mem0Pending === 'save';
+  const mem0Progress = savingMem0 ? 'Checking and saving the connection…'
+    : mem0Pending === 'check' || mem0 === null ? 'Checking the memory service…' : null;
   const goTo = (target: Step): void => { setError(null); setStep(target); };
   const rowStatus = (ok: boolean, yes: string, no: string): React.JSX.Element => (
     <span className={cn('flex items-center gap-1.5 text-xs', ok ? 'text-success' : 'text-muted-foreground')}><Check ok={ok} />{ok ? yes : no}</span>
@@ -213,9 +251,9 @@ export function OnboardingWalkthrough(): React.JSX.Element | null {
         <nav aria-label="Setup steps" className="mt-6 flex flex-col gap-0.5">
           {STEPS.map((s, i) => {
             const current = s === step;
-            const done = i < index && complete[s];
+            const done = complete[s];
             return (
-              <button key={s} type="button" aria-current={current ? 'step' : undefined} onClick={() => { goTo(s); }}
+              <button key={s} type="button" aria-current={current ? 'step' : undefined} aria-label={done ? `${RAIL_LABELS[s]} complete` : undefined} onClick={() => { goTo(s); }}
                 className={cn('flex cursor-pointer items-center gap-3 rounded-lg px-2 py-2 text-left text-sm focus-visible:outline-2 focus-visible:outline-ring',
                   current ? 'bg-sidebar-row-active font-medium text-sidebar-foreground' : 'text-sidebar-muted-foreground hover:bg-sidebar-row-hover')}>
                 <span className={cn('flex size-5 shrink-0 items-center justify-center rounded-full border text-2xs',
@@ -322,28 +360,28 @@ export function OnboardingWalkthrough(): React.JSX.Element | null {
                 <p className="max-w-xl text-pretty text-muted-foreground">Mem0 gives Conductor long-term memory so replies can use details you’ve shared before. It’s optional, and Conductor works without it.</p>
                 <SettingsGroup>
                   <SettingsRow title="Memory service"
-                    description={mem0 === null ? 'Checking the memory service…' : mem0.reachable ? 'Connected' : (mem0.detail ?? 'Not reachable')}
-                    control={<Button size="sm" variant="outline" onClick={() => { void checkMem0(); }}>Recheck</Button>} />
-                  {mem0?.reachable === true ? (
+                    description={<span role="status">{mem0Progress ?? (mem0Connected ? 'Connected' : (mem0?.detail ?? 'Not reachable'))}</span>}
+                    control={<Button size="sm" variant="outline" disabled={mem0Pending !== null} onClick={() => { void checkMem0(); }}>Recheck</Button>} />
+                  {mem0Connected ? (
                     <SettingsRow title="Use saved context for new tasks" description="Lets tasks recall relevant memories."
                       control={<Switch label="Use saved context for new tasks" checked={dataSettings?.indexingEnabled === true} disabled={busy || dataSettings === null}
                         onChange={(next) => { if (dataSettings !== null) void perform(() => window.conductor.dataControl.setSettings({ ...dataSettings, indexingEnabled: next })); }} />} />
                   ) : null}
                 </SettingsGroup>
-                {mem0?.reachable !== true ? (
+                {!mem0Connected ? (
                   <>
                     <div className="flex flex-col gap-2">
-                      <p className="text-sm text-muted-foreground">Run the bundled local service (needs Docker Desktop) from the Conductor repo folder, then press Recheck:</p>
+                      <p className="text-sm text-muted-foreground">Run the bundled local service (needs Docker Desktop) from the Conductor repo folder. Connection status updates when it’s ready.</p>
                       {MEM0_COMMANDS.map((c) => <CopyCommand key={c.command} label={c.label} command={c.command} />)}
                       <p className="text-sm text-muted-foreground">Or connect to a Mem0 service you already run:</p>
                     </div>
                     <label className="flex flex-col gap-1 text-xs font-medium">Service URL
-                      <input className={inputClassName} value={mem0Url} onChange={(e) => { setMem0Url(e.target.value); }} spellCheck={false} />
+                      <input className={inputClassName} value={mem0Url} disabled={savingMem0} onChange={(e) => { setMem0Url(e.target.value); }} spellCheck={false} />
                     </label>
                     <label className="flex flex-col gap-1 text-xs font-medium">API key
-                      <input className={inputClassName} type="password" autoComplete="off" value={mem0Key} onChange={(e) => { setMem0Key(e.target.value); }} placeholder="Paste the Mem0 API key" />
+                      <input className={inputClassName} type="password" autoComplete="off" value={mem0Key} disabled={savingMem0} onChange={(e) => { setMem0Key(e.target.value); }} placeholder="Paste the Mem0 API key" />
                     </label>
-                    <div><Button size="md" variant="primary" disabled={mem0Busy || mem0Url.trim() === '' || mem0Key.trim() === ''} onClick={() => { void connectMem0(); }}>{mem0Busy ? 'Checking…' : 'Test and save'}</Button></div>
+                    <div><Button size="md" variant="primary" disabled={savingMem0 || mem0Url.trim() === '' || mem0Key.trim() === ''} onClick={() => { void connectMem0(); }}>{savingMem0 ? 'Checking…' : 'Test and save'}</Button></div>
                     <p className="text-xs text-muted-foreground">The key is stored only on this Mac, in Conductor’s private app data, and is never shown again.</p>
                   </>
                 ) : null}
@@ -358,7 +396,7 @@ export function OnboardingWalkthrough(): React.JSX.Element | null {
                   <SettingsRow title="Agent" control={rowStatus(hasAgent, 'Connected', 'Not connected yet')} />
                   <SettingsRow title="Permissions" control={rowStatus(permissionsReady, 'Set', 'Not set yet')} />
                   <SettingsRow title="Project" control={rowStatus(workspaces.length > 0, 'Added', 'Not added yet')} />
-                  <SettingsRow title="Memory" control={rowStatus(mem0?.reachable === true, 'Connected', 'Not set up (optional)')} />
+                  <SettingsRow title="Memory" control={<span role="status">{rowStatus(mem0Progress === null && mem0Connected, 'Connected', mem0Progress ?? 'Not set up (optional)')}</span>} />
                 </SettingsGroup>
                 <ul className="list-disc space-y-1 pl-5 text-sm text-muted-foreground">
                   <li>Press <kbd className="rounded border border-border px-1 text-2xs">⌘N</kbd> to start a new thread.</li>

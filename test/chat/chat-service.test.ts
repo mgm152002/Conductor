@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { isAbsolute, join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -15,6 +15,7 @@ import type { ChatConversation } from '@shared/chat-contract';
 import { AttachmentService } from '@main/attachments/attachment-service';
 import { DiskManagedStorage } from '@main/storage/managed-storage';
 import { MemoryEngine } from '@main/domain/memory-engine';
+import { Mem0Client } from '@main/domain/mem0-client';
 import { mockMem0 } from '../helpers/mem0';
 import type { ObjectiveInput } from '@main/adapters/objective-cli-adapter';
 
@@ -870,6 +871,24 @@ describe('standalone casual chat', () => {
       expect(done.messages.at(-1)?.content).toBe('second agent answer');
       expect(done.messages.at(-1)?.status).toBe('complete');
     });
+  });
+});
+
+it('reports the verified Mem0 connection immediately after saving it', async () => {
+  const { root, store, registry } = await setup();
+  let healthChecks = 0;
+  const fetcher: typeof fetch = async (url) => new Response('{}', {
+    status: String(url).endsWith('/health') && ++healthChecks > 1 ? 503 : 200,
+  });
+  const connectionFile = join(root, 'mem0-connection.json');
+  const memory = new MemoryEngine(store, Date.now, new Mem0Client({ connectionFile, fetch: fetcher }));
+  const service = new ChatService(store, registry, join(root, 'chat-sandbox'), () => {}, { memory });
+
+  await expect(service.mem0Configure({ url: 'http://127.0.0.1:8000', apiKey: 'verified-key' }))
+    .resolves.toMatchObject({ reachable: true });
+  expect(JSON.parse(readFileSync(connectionFile, 'utf8'))).toEqual({
+    url: 'http://127.0.0.1:8000',
+    apiKey: 'verified-key',
   });
 });
 

@@ -22,29 +22,45 @@ export class Mem0Client {
   private baseUrl: string;
   private apiKey: string | undefined;
   private readonly connectionFile: string | undefined;
+  private readonly urlOverride: string | undefined;
   private readonly fetcher: typeof fetch;
   private readonly timeoutMs: number;
 
   constructor(options: { url?: string; apiKey?: string; connectionFile?: string; fetch?: typeof fetch; timeoutMs?: number } = {}) {
     this.connectionFile = options.connectionFile;
-    let saved: { url?: string; apiKey?: string } = {};
-    if (options.connectionFile !== undefined) {
-      try {
-        const value: unknown = JSON.parse(readFileSync(options.connectionFile, 'utf8'));
-        if (value === null || typeof value !== 'object' || !('url' in value) || typeof value.url !== 'string'
-          || !('apiKey' in value) || typeof value.apiKey !== 'string') throw new Error('Invalid configuration');
-        saved = { url: value.url, apiKey: value.apiKey };
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Mem0Error('Invalid local Mem0 connection configuration');
-      }
-    }
-    this.baseUrl = (options.url ?? process.env['CONDUCTOR_MEM0_URL'] ?? saved.url ?? 'http://127.0.0.1:8000').replace(/\/+$/, '');
+    this.urlOverride = options.url ?? process.env['CONDUCTOR_MEM0_URL'];
+    const saved = this.readConnection();
+    this.baseUrl = (this.urlOverride ?? saved?.url ?? 'http://127.0.0.1:8000').replace(/\/+$/, '');
     const url = new URL(this.baseUrl);
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Mem0Error('Invalid Mem0 URL');
     this.apiKey = options.apiKey ?? process.env['CONDUCTOR_MEM0_API_KEY']
-      ?? (this.baseUrl === saved.url?.replace(/\/+$/, '') ? saved.apiKey : undefined);
+      ?? (this.baseUrl === saved?.url.replace(/\/+$/, '') ? saved.apiKey : undefined);
     this.fetcher = options.fetch ?? globalThis.fetch;
     this.timeoutMs = options.timeoutMs ?? 15_000;
+  }
+
+  private readConnection(): { url: string; apiKey: string } | undefined {
+    if (this.connectionFile === undefined) return undefined;
+    try {
+      const value: unknown = JSON.parse(readFileSync(this.connectionFile, 'utf8'));
+      if (value === null || typeof value !== 'object' || !('url' in value) || typeof value.url !== 'string'
+        || !('apiKey' in value) || typeof value.apiKey !== 'string') throw new Error('Invalid configuration');
+      return { url: value.url, apiKey: value.apiKey };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      throw new Mem0Error('Invalid local Mem0 connection configuration');
+    }
+  }
+
+  // The local setup command may create the file after Conductor opens.
+  private loadNewConnection(): void {
+    if (this.apiKey !== undefined) return;
+    const saved = this.readConnection();
+    if (saved === undefined) return;
+    const url = Mem0Client.normalizeUrl(saved.url);
+    if (this.urlOverride !== undefined && url !== this.baseUrl) return;
+    this.baseUrl = url;
+    this.apiKey = saved.apiKey;
   }
 
   /** Validate a Mem0 base URL (http/https, no credentials/query/fragment) and strip trailing slashes. */
@@ -63,6 +79,8 @@ export class Mem0Client {
   async test(input: { url: string; apiKey: string }): Promise<{ ok: boolean; detail?: string }> {
     let base: string;
     try { base = Mem0Client.normalizeUrl(input.url); } catch (error) { return { ok: false, detail: (error as Error).message }; }
+    const apiKey = input.apiKey.trim();
+    if (apiKey === '') return { ok: false, detail: 'Enter the Mem0 API key.' };
     try {
       const health = await this.fetcher(`${base}/health`, { method: 'GET', redirect: 'error', signal: AbortSignal.timeout(Math.min(this.timeoutMs, 5_000)) });
       if (!health.ok) return { ok: false, detail: `Mem0 responded with HTTP ${health.status}.` };
@@ -70,9 +88,10 @@ export class Mem0Client {
     try {
       const auth = await this.fetcher(`${base}/memories?${new URLSearchParams({ user_id: 'conductor-setup-check', top_k: '1' })}`, {
         method: 'GET', redirect: 'error', signal: AbortSignal.timeout(Math.min(this.timeoutMs, 5_000)),
-        headers: { 'X-API-Key': input.apiKey },
+        headers: { 'X-API-Key': apiKey },
       });
       if (auth.status === 401 || auth.status === 403) return { ok: false, detail: 'Mem0 rejected the API key.' };
+      if (!auth.ok) return { ok: false, detail: `Mem0 could not verify the API key (HTTP ${auth.status}).` };
     } catch { return { ok: false, detail: 'Mem0 became unreachable while checking the API key.' }; }
     return { ok: true };
   }
@@ -91,6 +110,7 @@ export class Mem0Client {
   }
 
   private async request(path: string, method = 'GET', body?: unknown): Promise<unknown> {
+    this.loadNewConnection();
     let response: Response;
     try {
       response = await this.fetcher(`${this.baseUrl}${path}`, {
@@ -110,23 +130,16 @@ export class Mem0Client {
     return results as Mem0Memory[];
   }
 
-  /**
-   * Liveness probe against the service's unauthenticated `/health` endpoint.
-   * Resolves rather than throwing so a renderer status badge can show the
-   * reason. Uses a short timeout independent of the request timeout so a
-   * health check never blocks the UI for long.
-   */
+  /** Check that the configured connection can read from Mem0. */
   async health(): Promise<{ reachable: boolean; detail?: string }> {
-    let response: Response;
     try {
-      response = await this.fetcher(`${this.baseUrl}/health`, {
-        method: 'GET', redirect: 'error', signal: AbortSignal.timeout(Math.min(this.timeoutMs, 5_000)),
-      });
+      this.loadNewConnection();
     } catch {
-      return { reachable: false, detail: 'Mem0 is unreachable. Check that the memory service is running.' };
+      return { reachable: false, detail: 'Invalid local Mem0 connection configuration.' };
     }
-    if (!response.ok) return { reachable: false, detail: `Mem0 responded with HTTP ${response.status}.` };
-    return { reachable: true };
+    if (!this.apiKey?.trim()) return { reachable: false, detail: 'Set up a Mem0 API key to connect.' };
+    const result = await this.test({ url: this.baseUrl, apiKey: this.apiKey });
+    return { reachable: result.ok, ...(result.detail !== undefined ? { detail: result.detail } : {}) };
   }
 
   async add(userId: string, id: string, content: string, metadata: Record<string, unknown>): Promise<Mem0Memory> {
