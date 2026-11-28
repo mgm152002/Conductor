@@ -206,6 +206,7 @@ const integrations: IntegrationsBridge = {
     setEnabled: (skillId, enabled) => invoke('workingStyle.setEnabled', { skillId, enabled }),
     remove: (skillId) => invoke('workingStyle.remove', { skillId }),
     runNow: () => invoke('workingStyle.runNow'),
+    learn: (text) => invoke('workingStyle.learn', { text }),
   },
 };
 const attachment: AttachmentBridge = {
@@ -341,6 +342,8 @@ const conductor = {
     rasterize: (html: string): Promise<ArtifactImageData> => invoke('artifact.rasterize', { html }),
     /** Render a file's bytes for the in-app viewer: PDF pages, Word/Markdown text, archive listing. */
     preview: (fileName: string, dataBase64: string): Promise<FilePreview> => invoke('artifact.preview', { fileName, dataBase64 }),
+    /** Render a file on this Mac that a reply links to (home or temp folder only). */
+    previewLocal: (path: string): Promise<FilePreview & { fileName: string }> => invoke('artifact.previewLocal', { path }),
   },
   task: {
     list: (input?:{workspaceId?:string;limit?:number}):Promise<Task[]> => invoke('task.list',input),

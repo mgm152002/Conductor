@@ -8,6 +8,8 @@ import {
   parseWriterItems,
   parseWriterReply,
   proactiveGuidance,
+  parseLearnCommand,
+  learnSkillName,
   writerRunMessage,
   workingStyleContext,
 } from '../../src/shared/working-style';
@@ -111,5 +113,24 @@ describe('working-style', () => {
     expect(writerRunMessage({ status: 'completed', proposals: 1 })).toBe('1 proposal added');
     expect(writerRunMessage({ status: 'completed', proposals: 3 })).toBe('3 proposals added');
     expect(writerRunMessage({ status: 'completed', proposals: 0 })).toBe('0 proposals added');
+  });
+
+  it('parseLearnCommand reads only a leading /learn', () => {
+    expect(parseLearnCommand('/learn Keep it short')).toBe('Keep it short');
+    expect(parseLearnCommand('  /LEARN\n multi\nline ')).toBe('multi\nline');
+    expect(parseLearnCommand('/learn')).toBe('');
+    expect(parseLearnCommand('/learning stuff')).toBeNull();
+    expect(parseLearnCommand('please /learn this')).toBeNull();
+  });
+
+  it('learnSkillName is a short capitalised lead', () => {
+    expect(learnSkillName('keep answers short.')).toBe('Keep answers short');
+    expect(learnSkillName('**')).toBe('Learned preference');
+    expect(learnSkillName('a '.repeat(100)).length).toBeLessThanOrEqual(48);
+  });
+
+  it('proactiveGuidance points agents at /learn', () => {
+    expect(proactiveGuidance(true)).toContain('/learn');
+    expect(proactiveGuidance(false)).toContain('/learn');
   });
 });

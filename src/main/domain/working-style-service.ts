@@ -8,6 +8,7 @@ import {
   type WorkingStyleScope,
   type WorkingStyleSkillView,
   type WriterItem,
+  learnSkillName,
 } from '@shared/working-style';
 import type { SkillsService } from './skills-service';
 import { NO_VALUE, type SettingsService } from './settings-service';
@@ -247,6 +248,19 @@ export class WorkingStyleService {
       .prepare(`UPDATE working_style_proposals SET status = 'approved', resolved_at = ? WHERE id = ?`)
       .run(at, id);
     return this.view(finalId);
+  }
+
+  /**
+   * `/learn <preference>`: the user stated the preference in their own words,
+   * so it is saved and approved at once (no Learning LLM, no review step).
+   * Applies everywhere; a same-named working-style skill is updated.
+   */
+  learn(text: string): WorkingStyleSkillView {
+    const preference = text.replace(/\s+/g, ' ').trim().slice(0, WORKING_STYLE_LIMITS.preferenceChars).trim();
+    if (preference === '') throw new Error('Say what to learn, for example: /learn Keep explanations short');
+    const name = learnSkillName(preference);
+    const [id] = this.addProposals('global', [{ action: 'create', name, preference, scope: 'global', reason: 'Saved with /learn' }], 'answer', []);
+    return this.approve(id!);
   }
 
   reject(id: string): void {

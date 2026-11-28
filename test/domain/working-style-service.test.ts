@@ -161,3 +161,24 @@ describe('WorkingStyleService', () => {
     expect(svc.pendingCount()).toBe(3);
   });
 });
+
+describe('learn (/learn command)', () => {
+  it('saves the stated preference as an approved, enabled global skill', () => {
+    const skill = svc.learn('Use the council skill when I ask to review or grade completed work.');
+    expect(skill).toMatchObject({ scope: 'global', enabled: true, origin: 'answer', preference: 'Use the council skill when I ask to review or grade completed work.' });
+    expect(skill.name).toBe('Use the council skill when I ask to');
+    expect(svc.activeFor(null).map((s) => s.skillId)).toContain(skill.skillId);
+    expect(svc.listProposals()).toHaveLength(0);
+  });
+
+  it('updates the same-named skill instead of duplicating it', () => {
+    const first = svc.learn('Keep answers short');
+    const again = svc.learn('Keep answers short');
+    expect(again.skillId).toBe(first.skillId);
+    expect(svc.listSkills()).toHaveLength(1);
+  });
+
+  it('rejects an empty preference', () => {
+    expect(() => svc.learn('   ')).toThrow(/Say what to learn/);
+  });
+});

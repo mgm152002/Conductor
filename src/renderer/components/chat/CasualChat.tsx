@@ -26,6 +26,7 @@ import { GeneratedArtifact } from './GeneratedArtifact';
 import { MessageActions } from './MessageActions';
 import { useElementHeight } from '../../hooks/useElementHeight';
 import { useMentions, type MentionCommand } from '../mentions/useMentions';
+import { LEARN_COMMAND, runLearnCommand } from '../../lib/learn-command';
 import { WorkingIndicator } from './WorkingIndicator';
 import { UserText } from './UserText';
 import { ReplyContext } from '../../lib/reply-context';
@@ -46,6 +47,7 @@ export function CasualChat(): React.JSX.Element {
   const setChatChoice = useComposerStore((s) => s.setChatChoice);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [loading, setLoading] = useState(false);
   const [revision, setRevision] = useState(0);
@@ -67,6 +69,7 @@ export function CasualChat(): React.JSX.Element {
   const box = useRef<HTMLFormElement>(null);
   const chatCommands = useMemo((): MentionCommand[] => [
     { name: 'new', description: 'Start a new chat', run: () => { useChatStore.getState().select(null); } },
+    LEARN_COMMAND,
   ], []);
   const mentions = useMentions({
     text, setText: (value) => { useChatStore.getState().setDraft(draftKey, value); }, textarea, anchor: box, attachments: attachmentDraft,
@@ -131,6 +134,18 @@ export function CasualChat(): React.JSX.Element {
   async function send(reply?: string): Promise<void> {
     const fromDraft = reply === undefined;
     const content = reply ?? text.trim();
+    setNotice(null);
+    // /learn is Conductor's own command: handled here, never sent to the agent.
+    if (fromDraft && !submitting && attachmentDraft.attachmentIds.length === 0) {
+      setSubmitting(true); setError(null); setLoadFailed(false);
+      try {
+        const learned = await runLearnCommand(content);
+        if (learned !== null) {
+          if (learned.ok) { useChatStore.getState().setDraft(draftKey, ''); setNotice(learned.message); } else setError(learned.message);
+          return;
+        }
+      } finally { setSubmitting(false); }
+    }
     if (!selectedAgent) {
       setLoadFailed(false); setError('Connect an available local agent before sending.');
       if (!fromDraft) throw new Error('Connect an available local agent before sending.');
@@ -302,6 +317,7 @@ export function CasualChat(): React.JSX.Element {
       {/* With messages, the composer floats over the conversation's end. */}
       <div ref={dock} className={cn('mx-auto w-full max-w-(--chat-max) px-5 pb-5', hasMessages ? 'pointer-events-none absolute inset-x-0 bottom-0 [&>*]:pointer-events-auto' : 'min-h-0 flex-1 overflow-y-auto pt-1')}>
         {loading ? <p role="status" className="composer-glass mb-2 w-fit rounded-lg px-2.5 py-1 text-xs text-muted-foreground">Loading conversation…</p> : null}
+        {notice !== null ? <p role="status" className="composer-glass mb-2 w-fit rounded-lg px-2.5 py-1 text-xs text-muted-foreground">{notice}</p> : null}
         {error ? <p role="alert" className="composer-glass mb-2 w-fit rounded-lg px-2.5 py-1 text-xs text-destructive-foreground [overflow-wrap:anywhere]">{error} {loadFailed ? <button type="button" onClick={() => { setRevision((value) => value + 1); }} className="underline">Retry loading</button> : null}</p> : null}
         {!agents.length ? <p className="composer-glass mb-3 w-fit rounded-lg px-2.5 py-1 text-xs text-muted-foreground">Connect a local agent in <NavLink to="/connected-apps" className="underline">Connections</NavLink> to start chatting. No project is needed.</p> : null}
         <Mem0OfflineNotice />

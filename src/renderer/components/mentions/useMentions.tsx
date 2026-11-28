@@ -20,7 +20,9 @@ import type { AttachmentDraft } from '../attachments/useAttachmentDraft';
 export interface MentionCommand {
   name: string;
   description: string;
-  run: () => void;
+  /** Text left in the box when chosen (e.g. "/learn " to keep typing); empty by default. */
+  insertion?: string;
+  run?: () => void;
 }
 
 type OptionIcon = 'file' | 'thread' | 'agent' | 'chat' | 'skill' | 'command';
@@ -181,7 +183,7 @@ export function useMentions(options: UseMentionsOptions): {
     const query = token.query;
     if (token.trigger === '/') {
       const commandItems = rankMentions(commands, query, (c) => c.name, 8).map((command): MentionOption => ({
-        key: `command:${command.name}`, group: 'Commands', label: `/${command.name}`, detail: command.description, icon: 'command', insertion: '', after: command.run,
+        key: `command:${command.name}`, group: 'Commands', label: `/${command.name}`, detail: command.description, icon: 'command', insertion: command.insertion ?? '', ...(command.run !== undefined ? { after: command.run } : {}),
       }));
       const skillItems = attachments === undefined ? [] : rankMentions(skills, query, (s) => s.name, 8).map((skill): MentionOption => ({
         key: `skill:${skill.id}`, group: 'Skills', label: skill.name, detail: 'Attach this skill’s steps', icon: 'skill', insertion: `/${skill.name.replace(/\s+/g, '-')}`,

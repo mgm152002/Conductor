@@ -94,6 +94,7 @@ export function registerWorkingStyleHandlers(deps: WorkingStyleHandlerDeps): voi
   router.handle('workingStyle.setEnabled', S['workingStyle.setEnabled'], (_e, input) => { workingStyle.setEnabled(input.skillId, input.enabled); });
   router.handle('workingStyle.remove', S['workingStyle.remove'], (_e, input) => { workingStyle.remove(input.skillId); });
   router.handle('workingStyle.runNow', S['workingStyle.runNow'], () => deps.writer.runNow());
+  router.handle('workingStyle.learn', S['workingStyle.learn'], (_e, input) => workingStyle.learn(input.text));
 }
 
 export function registerIntegrationHandlers(deps: IntegrationDeps): void {

@@ -9,6 +9,8 @@ export const APPLICATION_SCHEMAS = {
   }).strict(),
   // A file's bytes, rendered for the in-app viewer (25 MiB as base64).
   'artifact.preview': z.object({ fileName: z.string().min(1).max(255), dataBase64: z.string().max(35_000_000) }).strict(),
+  // A file on this Mac that a reply links to, rendered for the in-app viewer.
+  'artifact.previewLocal': z.object({ path: z.string().min(1).max(4096) }).strict(),
   'artifact.rasterize': z.object({ html: z.string().min(1).max(300_000) }).strict(),
   'workspace.active': z.void(),
   'workspace.changes': z.object({workspaceId:z.string().uuid(),taskId:z.string().uuid().optional()}),

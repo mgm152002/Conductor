@@ -172,15 +172,28 @@ export function FileViewer({ fileName, mimeType, dataBase64, url, cacheKey, arch
   if (current === null) {
     return <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner size={13} />Opening {fileName}…</p>;
   }
-  const fallback = (message: string): React.JSX.Element => (
+  if ('error' in current) return <PreviewFallback message={current.error} onDownload={onDownload} />;
+  return <FilePreviewBody preview={current.preview} fileName={fileName} contents={contents} onDownload={onDownload} />;
+}
+
+function PreviewFallback({ message, onDownload }: { message: string; onDownload?: (() => void) | undefined }): React.JSX.Element {
+  return (
     <div className="flex flex-col items-center gap-3 rounded-xl border border-border bg-card px-6 py-10 text-center">
       <span className="flex size-11 items-center justify-center rounded-xl bg-primary/12 text-primary"><FileTextIcon size={20} /></span>
       <p className="max-w-sm text-sm text-muted-foreground">{message}</p>
-      <DownloadButton onClick={onDownload} />
+      {onDownload !== undefined ? <DownloadButton onClick={onDownload} /> : null}
     </div>
   );
-  if ('error' in current) return fallback(current.error);
-  const { preview } = current;
+}
+
+/** A rendered preview: PDF pages, Markdown, text, image or archive listing. */
+export function FilePreviewBody({ preview, fileName, contents = new Map(), onDownload }: {
+  preview: FilePreview;
+  fileName: string;
+  contents?: ReadonlyMap<string, string>;
+  onDownload?: (() => void) | undefined;
+}): React.JSX.Element {
+  const fallback = (message: string): React.JSX.Element => <PreviewFallback message={message} onDownload={onDownload} />;
   return (
     <div className="flex flex-col gap-3">
       {preview.format === 'pdf' ? <PdfPages preview={preview} /> : null}
@@ -201,7 +214,7 @@ export function FileViewer({ fileName, mimeType, dataBase64, url, cacheKey, arch
       ) : null}
       {preview.format === 'archive' ? <ArchiveListing preview={preview} contents={contents} /> : null}
       {preview.format === 'unsupported' ? fallback(preview.message || 'This file cannot be shown here. Download it to open it in another app.') : null}
-      {preview.truncated && preview.format !== 'archive' ? <p role="status" className="text-2xs text-muted-foreground">Only part of this file is shown. Download it for the whole thing.</p> : null}
+      {preview.truncated && preview.format !== 'archive' ? <p role="status" className="text-2xs text-muted-foreground">Only part of this file is shown.{onDownload !== undefined ? ' Download it for the whole thing.' : ''}</p> : null}
     </div>
   );
 }

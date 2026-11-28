@@ -185,6 +185,7 @@ export const INTEGRATION_SCHEMAS = {
   'workingStyle.setEnabled': z.object({ skillId: uuid, enabled: z.boolean() }),
   'workingStyle.remove': z.object({ skillId: uuid }),
   'workingStyle.runNow': z.void(),
+  'workingStyle.learn': z.object({ text: z.string().trim().min(1).max(4000) }),
   'learning.purgeRoutingApprovals': z.object({
     // Required confirmation; the renderer sends it only after the user
     // confirms in the purge dialog, so old approvals can't be wiped by a
@@ -354,5 +355,7 @@ export interface IntegrationsBridge {
     setEnabled(skillId: string, enabled: boolean): Promise<void>;
     remove(skillId: string): Promise<void>;
     runNow(): Promise<WriterRunResult>;
+    /** `/learn <preference>`: save and approve a working-style skill from the user's own words. */
+    learn(text: string): Promise<WorkingStyleSkillView>;
   };
 }

@@ -152,6 +152,29 @@ export interface WriterRunResult {
   proposals: number;
 }
 
+/**
+ * The preference of a `/learn …` message, or null when the message is not
+ * the learn command. An empty string means "/learn" with nothing after it.
+ */
+export function parseLearnCommand(text: string): string | null {
+  const match = /^\s*\/learn(?:\s+([\s\S]*))?$/i.exec(text);
+  return match === null ? null : (match[1] ?? '').trim();
+}
+
+/** A short skill name from a stated preference: its first few words. */
+export function learnSkillName(preference: string): string {
+  const words = preference.replace(/[`*_#>[\]]/g, '').split(/\s+/).filter((w) => w !== '');
+  let name = '';
+  for (const word of words.slice(0, 8)) {
+    const next = name === '' ? word : `${name} ${word}`;
+    if (next.length > 48) break;
+    name = next;
+  }
+  name = name.replace(/[.,;:!?]+$/, '');
+  if (name === '') return 'Learned preference';
+  return (name[0]!.toUpperCase() + name.slice(1)).slice(0, WORKING_STYLE_LIMITS.nameChars);
+}
+
 /** Short user-facing summary of a writer run. */
 export function writerRunMessage(result: WriterRunResult): string {
   if (result.status === 'skipped') {
@@ -164,7 +187,8 @@ export function proactiveGuidance(canAsk: boolean): string {
   const noticed =
     'If you notice a durable preference about how this user likes to work, you may append one hidden fenced block tagged ' +
     NOTICED_FENCE +
-    ' containing JSON {"name","preference","scope":"everywhere"|"project","evidence"}.';
+    ' containing JSON {"name","preference","scope":"everywhere"|"project","evidence"}.' +
+    ' If the user asks to save a preference to Conductor\'s working style or Learning, you cannot write it yourself: tell them to send /learn followed by the preference, e.g. "/learn Keep explanations short".';
   if (!canAsk) {
     return 'Proactive mode is on. ' + noticed;
   }

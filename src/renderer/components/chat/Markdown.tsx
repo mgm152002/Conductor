@@ -1,6 +1,7 @@
 import { Suspense, lazy, memo, createContext, useContext, isValidElement, type ReactNode } from 'react';
 import type { Element } from 'hast';
-import ReactMarkdown, { type Components } from 'react-markdown';
+import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
+import { LocalFileLink, isLocalFileHref } from './LocalFileLink';
 import remarkGfm from 'remark-gfm';
 import { cn } from '../../lib/cn';
 import { splitVideoUrls, splitVisualBlocks } from '../../lib/visuals';
@@ -15,6 +16,11 @@ import { VisualErrorBoundary } from './VisualErrorBoundary';
 
 // Interactive agent UI (A2UI) pulls in its own runtime; load it only when a reply has one.
 const A2uiBlock = lazy(() => import('./a2ui/A2uiBlock').then((m) => ({ default: m.A2uiBlock })));
+
+/** react-markdown drops `file:` links by default; keep them so they can open in the viewer. */
+function keepFileUrls(url: string): string {
+  return /^file:\/\//i.test(url) ? url : defaultUrlTransform(url);
+}
 
 /** Context to signal whether inline code is inside a `<pre>` code block. */
 const InPreContext = createContext(false);
@@ -162,6 +168,8 @@ const components: Components = {
     if (href !== undefined && /^https?:\/\//i.test(href)) {
       return <a href={href} target="_blank" rel="noopener noreferrer" className={cn(linkClass, 'cursor-pointer hover:decoration-primary')} title={href || title} {...props}>{children}</a>;
     }
+    // A file on this Mac opens in the in-app viewer (never by navigation).
+    if (isLocalFileHref(href)) return <LocalFileLink href={href} className={cn(linkClass, 'text-left')}>{children}</LocalFileLink>;
     return <span className={linkClass} title={href || title} {...props}>{children}</span>;
   },
   pre: ({ node, children, className, ...props }) => {
@@ -365,6 +373,7 @@ function MarkdownView({ text, children, className, live = false }: MarkdownProps
                   key={`${index}:${visualIndex}:${partIndex}`}
                   remarkPlugins={[remarkGfm]}
                   skipHtml={true}
+                  urlTransform={keepFileUrls}
                   components={components}
                 >
                   {part.text}

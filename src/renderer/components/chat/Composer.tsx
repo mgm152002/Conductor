@@ -18,6 +18,7 @@ import { ModelEffortPicker } from './ModelEffortPicker';
 import { AttachButton, AttachmentTray, useAttachmentDraft } from '../attachments';
 import { useMentions, type MentionCommand } from '../mentions/useMentions';
 import { markdownDraftFile } from '../../lib/mentions';
+import { LEARN_COMMAND, runLearnCommand } from '../../lib/learn-command';
 
 // The chat composer: a raised surface with an auto-growing prompt, a footer
 // with the project and agent controls, and the one accent-coloured button on
@@ -52,6 +53,7 @@ export function Composer({ task, autoFocus = false, variant = 'docked', currentA
   const [queued, setQueued] = useState<QueuedMessage[]>([]);
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const attachmentDraft = useAttachmentDraft();
   const textarea = useRef<HTMLTextAreaElement>(null);
   const box = useRef<HTMLDivElement>(null);
@@ -117,6 +119,7 @@ export function Composer({ task, autoFocus = false, variant = 'docked', currentA
       ? [{ name: 'plan', description: planModeSetting ? 'Turn plan mode off' : 'Plan mode: split the work across agents', run: () => { setPlanMode(!planModeSetting); } }]
       : []),
     { name: 'new', description: 'Start a new thread', run: () => { useTaskStore.getState().focus(null); useUiStore.getState().setDraft(true); } },
+    LEARN_COMMAND,
   ], [newThreadDraft, sandboxAgent, fork, planModeSetting, setPlanMode]);
   const mentions = useMentions({
     text: objective, setText: setObjective, textarea, anchor: box, attachments: attachmentDraft,
@@ -172,6 +175,21 @@ export function Composer({ task, autoFocus = false, variant = 'docked', currentA
   async function submit(reply?: string): Promise<void> {
     const fromDraft = reply === undefined;
     const message = reply ?? trimmed;
+    setNotice(null);
+    // /learn is Conductor's own command: handled here, never sent to the agent.
+    if (fromDraft && !submitting && attachmentDraft.attachmentIds.length === 0) {
+      setSubmitting(true);
+      setError(null);
+      try {
+        const learned = await runLearnCommand(trimmed);
+        if (learned !== null) {
+          if (learned.ok) { setObjective(''); setNotice(learned.message); } else setError(learned.message);
+          return;
+        }
+      } finally {
+        setSubmitting(false);
+      }
+    }
     if (fromDraft ? !canSubmit : (submitting || message.length === 0 || message.length > MAX_OBJECTIVE)) {
       if (!fromDraft) throw new Error('A message is already being sent. Try again in a moment.');
       return;
@@ -450,6 +468,7 @@ export function Composer({ task, autoFocus = false, variant = 'docked', currentA
           </div>
         </div>
       </div>
+      {notice !== null ? <p role="status" className="composer-glass mt-2 w-fit rounded-lg px-2.5 py-1 text-xs text-muted-foreground">{notice}</p> : null}
       {error !== null ? <p role="alert" className="composer-glass mt-2 w-fit rounded-lg px-2.5 py-1 text-xs text-destructive-foreground">{error}</p> : null}
     </form>
   );
