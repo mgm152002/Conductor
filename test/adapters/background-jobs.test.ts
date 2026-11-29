@@ -1,0 +1,80 @@
+import { describe, expect, it } from 'vitest';
+import { backgroundJobs, jobsFinishedPrompt, parsePs, processFamily, waitForJobs, type ProcessInfo } from '../../src/main/adapters/background-jobs';
+
+const p = (pid: number, ppid: number, pgid: number, command: string): ProcessInfo => ({ pid, ppid, pgid, command });
+
+describe('parsePs', () => {
+  it('reads pid, ppid, pgid and the full command line', () => {
+    expect(parsePs('  101    1  101 /usr/bin/opencode acp\n 202  101  202 /bin/zsh -lc sleep 5 && echo hi\n')).toEqual([
+      p(101, 1, 101, '/usr/bin/opencode acp'),
+      p(202, 101, 202, '/bin/zsh -lc sleep 5 && echo hi'),
+    ]);
+  });
+});
+
+describe('backgroundJobs', () => {
+  const cli = 100;
+  const table = [
+    p(cli, 1, cli, 'opencode acp'),
+    p(110, cli, cli, 'node mcp-server.js'), // MCP server started with the session
+    p(120, cli, 120, '/bin/zsh -lc codex exec ... & claude -p ... & wait'), // background job (own group)
+    p(121, 120, 120, 'codex exec --json'),
+    p(130, cli, cli, '/bin/zsh -l'), // persistent interactive shell, not a job
+    p(140, 1, cli, 'bash -c sleep 60'), // orphaned after the CLI exited, still in its group
+    p(150, 1, 150, 'zsh -c unrelated'), // someone else's shell
+    p(160, cli, cli, 'codex exec --json grade'), // a shell that exec'd its single command
+    p(170, cli, cli, 'node /x/typescript-language-server --stdio'), // helper started mid-turn
+    p(180, cli, cli, 'npx -y @modelcontextprotocol/server-fetch'), // MCP server started mid-turn
+  ];
+
+  it('finds new jobs in the CLI family, skipping its helpers and reporting each job once', () => {
+    const jobs = backgroundJobs(cli, table, new Set([110]));
+    expect(jobs.map((j) => j.pid)).toEqual([120, 140, 160]);
+    expect(jobs[0]!.command).toContain('codex exec');
+  });
+
+  it('ignores shells that were already running before the turn', () => {
+    expect(backgroundJobs(cli, table, new Set([110, 120, 121, 140, 160]))).toEqual([]);
+  });
+
+  it('builds the family from descendants and the process group', () => {
+    expect([...processFamily(cli, table)].sort((a, b) => a - b)).toEqual([110, 120, 121, 130, 140, 160, 170, 180]);
+  });
+});
+
+describe('waitForJobs', () => {
+  it('resolves "done" once every job has exited', async () => {
+    let alive = new Set([1, 2]);
+    let polls = 0;
+    const result = await waitForJobs([{ pid: 1, command: 'a' }, { pid: 2, command: 'b' }], {
+      isAlive: (pid) => { polls += 1; if (polls > 2) alive = new Set(); return alive.has(pid); },
+      pollMs: 1, maxMs: 1_000,
+    });
+    expect(result).toBe('done');
+  });
+
+  it('stops on abort and on the time cap', async () => {
+    const controller = new AbortController();
+    const waiting = waitForJobs([{ pid: 1, command: 'a' }], { isAlive: () => true, pollMs: 5, maxMs: 10_000, signal: controller.signal });
+    controller.abort();
+    expect(await waiting).toBe('aborted');
+    expect(await waitForJobs([{ pid: 1, command: 'a' }], { isAlive: () => true, pollMs: 1, maxMs: 5 })).toBe('timeout');
+  });
+});
+
+describe('jobsFinishedPrompt', () => {
+  it('names the finished commands and asks the agent to finish', () => {
+    const text = jobsFinishedPrompt([{ pid: 1, command: '/bin/zsh -lc codex exec "grade"' }], 'done');
+    expect(text).toContain('codex exec');
+    expect(text).toMatch(/finished/i);
+  });
+});
+
+describe('Antigravity follow-up turn', () => {
+  it('resumes the same conversation with the follow-up prompt, keeping the other flags', async () => {
+    const { followUpArgs } = await import('../../src/main/adapters/antigravity-adapter');
+    const args = ['--model', 'm', '--sandbox', '--add-dir', '/x', '-p', 'Conductor task…'];
+    expect(followUpArgs(args, 'conv-1', 'jobs done')).toEqual(['--model', 'm', '--sandbox', '--add-dir', '/x', '--conversation', 'conv-1', '-p', 'jobs done']);
+    expect(followUpArgs([...followUpArgs(args, 'conv-1', 'a')], 'conv-1', 'b')).toEqual(['--model', 'm', '--sandbox', '--add-dir', '/x', '--conversation', 'conv-1', '-p', 'b']);
+  });
+});

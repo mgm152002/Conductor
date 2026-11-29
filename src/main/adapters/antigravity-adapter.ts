@@ -1,4 +1,5 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import { BACKGROUND_ROUNDS, jobsFinishedPrompt, pendingJobs, waitForBackground } from './background-jobs';
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -203,6 +204,9 @@ const shq = (value: string): string => `'${value.replace(/'/g, `'\\''`)}'`;
 export class AntigravityAdapter extends GatedAgentAdapter {
   /** Model named in hook payloads, per session (agy only reports it there). */
   private readonly models = new Map<string, string>();
+  /** Per run: the conversation to resume, and follow-up turns used for background jobs. */
+  private readonly conversations = new Map<string, string>();
+  private readonly backgroundRounds = new Map<string, number>();
 
   constructor(config: GatedAdapterConfig, approver: ToolApprover, env?: CliEnvironment, beforeStart?: (id: string) => void,
     private readonly bridge: ApprovalBridge = sharedApprovalBridge(), private readonly questioner?: QuestionAsker) {
@@ -320,6 +324,8 @@ export class AntigravityAdapter extends GatedAgentAdapter {
       if (event === null) { if (line.trim() !== '') live.events.push('log', { message: line }); return; }
       if (event['event'] === 'step_update') {
         const step = obj(event['step_update']) ?? {};
+        const conversation = str(step['conversation_id']);
+        if (conversation !== undefined) this.conversations.set(live.handle.sessionId, conversation);
         if (step['step_type'] === 'agent_response' && typeof step['text_delta'] === 'string') reply += step['text_delta'];
         if (step['step_type'] === 'tool') {
           const name = str(step['tool_name']) ?? 'tool';
@@ -374,15 +380,58 @@ export class AntigravityAdapter extends GatedAgentAdapter {
           reasoningTokens: n('thinking_tokens'), totalTokens: n('total_tokens'), ...(model ? { model } : {}),
         } });
       }
-      this.models.delete(live.handle.sessionId);
       if (status === 'SUCCESS') {
         if (response.trim() !== '') live.events.push('stdout', response.replace(/\n$/, ''));
+        if (this.continueAfterBackgroundJobs(live, child)) return;
+        this.forget(live);
         this.finish(live, { status: 'succeeded', exitCode: 0 });
       } else if (live.cancelled || status === 'CANCELED' || status === 'INTERRUPTED') {
+        this.forget(live);
         this.finish(live, { status: 'cancelled' });
       } else {
+        this.forget(live);
         this.finish(live, { status: 'failed', error: str(final['error']) ?? `Antigravity ended with status ${status ?? 'unknown'}` });
       }
     });
   }
+
+  private forget(live: GatedLive): void {
+    this.models.delete(live.handle.sessionId);
+    this.conversations.delete(live.handle.sessionId);
+    this.backgroundRounds.delete(live.handle.sessionId);
+  }
+
+  /**
+   * Antigravity runs one process per turn. Commands it left running in the
+   * background stay in its process group after it exits: wait for them, then
+   * resume the same conversation with a follow-up turn. True when carrying on.
+   */
+  private continueAfterBackgroundJobs(live: GatedLive, child: ChildProcessWithoutNullStreams): boolean {
+    const id = live.handle.sessionId;
+    const rounds = this.backgroundRounds.get(id) ?? 0;
+    const conversation = this.conversations.get(id);
+    if (live.cancelled || rounds >= BACKGROUND_ROUNDS || conversation === undefined || live.launch === undefined) return false;
+    // A fresh process per turn: everything left in its family is new.
+    const jobs = pendingJobs(child.pid, new Set());
+    if (jobs.length === 0) return false;
+    this.backgroundRounds.set(id, rounds + 1);
+    live.continuing = true;
+    const launch = live.launch;
+    void waitForBackground(jobs, (entry) => { live.events.push('log', entry); }, 'Antigravity', live.stop.signal).then((waited) => {
+      live.continuing = false;
+      if (waited === 'aborted' || live.cancelled) { this.forget(live); this.finish(live, { status: 'cancelled' }); return; }
+      this.relaunch(live, { ...launch, args: followUpArgs(launch.args, conversation, jobsFinishedPrompt(jobs, waited)) });
+    });
+    return true;
+  }
+}
+
+/** The same launch, resuming the conversation with a new prompt. */
+export function followUpArgs(args: readonly string[], conversation: string, prompt: string): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === '-p' || args[i] === '--conversation') { i += 1; continue; }
+    out.push(args[i]!);
+  }
+  return [...out, '--conversation', conversation, '-p', prompt];
 }

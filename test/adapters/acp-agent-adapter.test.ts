@@ -25,7 +25,7 @@ let prompts = 0;
 const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
 const reply = (id, result) => send({ id, result });
 process.stdin.setEncoding('utf8');
-process.stdin.on('data', (chunk) => {
+process.stdin.on('data', async (chunk) => {
   buffer += chunk;
   let at;
   while ((at = buffer.indexOf('\n')) >= 0) {
@@ -36,7 +36,8 @@ process.stdin.on('data', (chunk) => {
     else if (message.method === 'session/new') reply(message.id, { sessionId: 'fake-session' });
     else if (message.method === 'session/prompt') {
       const text = message.params.prompt.find((part) => part.type === 'text')?.text ?? '';
-      const body = text.includes('\n') ? JSON.parse(text.slice(text.indexOf('\n') + 1)) : {};
+      let body = {};
+      try { body = text.includes('\n') ? JSON.parse(text.slice(text.indexOf('\n') + 1)) : {}; } catch { /* a plain-text follow-up */ }
       if (body.objective === 'inspect attachments') {
         const image = message.params.prompt.find((part) => part.type === 'image');
         const links = message.params.prompt.filter((part) => part.type === 'resource_link');
@@ -45,6 +46,23 @@ process.stdin.on('data', (chunk) => {
             promptTypes: message.params.prompt.map((part) => part.type), image, links,
             attachments: body.attachments, attachmentContents: body.attachmentContents,
           }) },
+        } } });
+        reply(message.id, { stopReason: 'end_turn' });
+        continue;
+      }
+      if (body.objective === 'grade in the background') {
+        // Like an agent whose shell tool backgrounds a command, then ends its turn.
+        const { spawn } = await import('node:child_process');
+        spawn('/bin/sh', ['-c', 'sleep 1'], { detached: true, stdio: 'ignore' });
+        send({ method: 'session/update', params: { sessionId: 'fake-session', update: {
+          sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Started; I will wait for the notification.' },
+        } } });
+        reply(message.id, { stopReason: 'end_turn' });
+        continue;
+      }
+      if (text.startsWith('Conductor: the background command(s) you started have finished')) {
+        send({ method: 'session/update', params: { sessionId: 'fake-session', update: {
+          sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'SCORES: 98/100' },
         } } });
         reply(message.id, { stopReason: 'end_turn' });
         continue;
@@ -106,6 +124,30 @@ function fakeEnvironment(): CliEnvironment {
 }
 
 describe('ACP adapter decline handling', () => {
+  it('waits for background jobs the agent left running, then lets it report their results', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'conductor-acp-'));
+    dirs.push(dir);
+    const script = join(dir, 'agent.mjs');
+    writeFileSync(script, AGENT);
+    const adapter = new AcpAgentAdapter(
+      { id: 'opencode', name: 'OpenCode', command: 'fake-acp', capabilities: [capability] },
+      { args: [script], modelKey: 'opencode', loginHint: 'n/a' },
+      async () => 'accept',
+      fakeEnvironment(),
+    );
+    const handle = await adapter.start({ objective: 'grade in the background', rootPath: dir, mode: 'read_only', taskId: 't', stepId: 's' });
+    const events: AdapterStreamEvent[] = [];
+    for await (const event of adapter.stream(handle)) events.push(event);
+    const result = await adapter.await(handle);
+
+    expect(result.status).toBe('succeeded');
+    const logs = events.filter((e) => e.kind === 'log').map((e) => e.data as { message?: string; status?: string; detail?: string });
+    expect(logs.find((l) => l.message === 'Waiting for 1 background job to finish')).toMatchObject({ status: 'running', detail: expect.stringContaining('sleep 1') });
+    expect(logs.some((l) => l.message === 'Background job finished' && l.status === 'completed')).toBe(true);
+    const text = events.filter((e) => e.kind === 'stdout').map((e) => String(e.data)).join('\n');
+    expect(text).toContain('SCORES: 98/100');
+  }, 20_000);
+
   it('sends images and file resources natively while retaining extracted document content', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'conductor-acp-'));
     dirs.push(dir);

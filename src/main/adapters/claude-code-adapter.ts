@@ -218,6 +218,7 @@ export class ClaudeCodeAdapter extends GatedAgentAdapter {
   protected attach(live: GatedLive, child: ChildProcessWithoutNullStreams): void {
     const lines: string[] = [];
     let envelope: Json | null = null;
+    const backgroundTasks = new Map<string, string>();
     let assistantText = '';
     // Arguments per tool_use id, so the matching tool_result can show what
     // ran above what it produced.
@@ -280,6 +281,20 @@ export class ClaudeCodeAdapter extends GatedAgentAdapter {
       if (event['type'] === 'rate_limit_event') {
         const quota = quotaSampleFromClaudeRateLimit(event, { source: 'claude-code' });
         if (quota !== undefined) live.events.push('log', { quota });
+        return;
+      }
+      // Background tasks: Claude Code keeps itself running until they finish
+      // and then takes another turn, so only show them in the thread.
+      if (event['type'] === 'system' && (event['subtype'] === 'task_started' || event['subtype'] === 'task_updated')) {
+        const taskId = str(event['task_id']);
+        const status = str(obj(event['patch'])?.['status']);
+        if (taskId !== undefined && event['subtype'] === 'task_started' && event['is_backgrounded'] === true) {
+          backgroundTasks.set(taskId, str(event['description']) ?? 'Background command');
+          live.events.push('log', { message: `Background job: ${backgroundTasks.get(taskId)!}`, kind: 'tool', key: `background:${taskId}`, status: 'running', source: 'Claude Code' });
+        } else if (taskId !== undefined && backgroundTasks.has(taskId) && status !== undefined && status !== 'running') {
+          live.events.push('log', { message: `Background job: ${backgroundTasks.get(taskId)!}`, kind: 'tool', key: `background:${taskId}`, status: status === 'completed' ? 'completed' : 'failed', source: 'Claude Code' });
+          backgroundTasks.delete(taskId);
+        }
         return;
       }
       if (event['type'] === 'result') envelope = event;

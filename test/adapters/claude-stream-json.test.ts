@@ -86,3 +86,44 @@ describe('Claude Code stream-json activity', () => {
     expect(stdout).toEqual(['All done.']);
   });
 });
+
+// Recorded shape of `claude -p` with a background Bash task: it ends one turn,
+// keeps running until the task completes, then takes another turn itself.
+const BACKGROUND_AGENT = String.raw`
+const out = (event) => process.stdout.write(JSON.stringify(event) + '\n');
+out({ type: 'system', subtype: 'init' });
+out({ type: 'system', subtype: 'task_started', task_id: 'b1', is_backgrounded: true, task_type: 'local_bash', description: 'Run the council' });
+out({ type: 'assistant', message: { content: [{ type: 'text', text: 'Started the council; waiting.' }] } });
+out({ type: 'result', subtype: 'success', is_error: false, result: 'Started the council; waiting.' });
+setTimeout(() => {
+  out({ type: 'system', subtype: 'task_updated', task_id: 'b1', patch: { status: 'completed' } });
+  out({ type: 'system', subtype: 'task_notification', task_id: 'b1', status: 'completed' });
+  out({ type: 'assistant', message: { content: [{ type: 'text', text: 'SCORES: 98/100' }] } });
+  out({ type: 'result', subtype: 'success', is_error: false, result: 'SCORES: 98/100' });
+}, 50);
+`;
+
+describe('Claude Code background tasks', () => {
+  it('shows the background job and keeps the run going until Claude reports its result', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'conductor-claude-bg-'));
+    dirs.push(dir);
+    const script = join(dir, 'claude.mjs');
+    writeFileSync(script, BACKGROUND_AGENT);
+    const bridge = new ApprovalBridge();
+    bridges.push(bridge);
+    const adapter = new ClaudeCodeAdapter(
+      { id: 'claude-code', name: 'Claude Code', command: 'fake-claude', capabilities: [capability] },
+      async () => 'accept', fakeEnvironment(script), undefined, bridge,
+    );
+    const handle = await adapter.start({ objective: 'Grade', rootPath: dir, mode: 'trusted_automation', taskId: 't', stepId: 's' });
+    const events: AdapterStreamEvent[] = [];
+    for await (const event of adapter.stream(handle)) events.push(event);
+    expect((await adapter.await(handle)).status).toBe('succeeded');
+    const logs = events.filter((e) => e.kind === 'log').map((e) => e.data as { message?: string; key?: string; status?: string });
+    expect(logs).toEqual(expect.arrayContaining([
+      expect.objectContaining({ message: 'Background job: Run the council', key: 'background:b1', status: 'running' }),
+      expect.objectContaining({ key: 'background:b1', status: 'completed' }),
+    ]));
+    expect(JSON.stringify(events)).toContain('SCORES: 98/100');
+  });
+});

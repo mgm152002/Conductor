@@ -1,4 +1,5 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import { BACKGROUND_ROUNDS, familySnapshot, jobsFinishedPrompt, pendingJobs, waitForBackground } from './background-jobs';
 import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
@@ -684,6 +685,7 @@ export class AcpAgentAdapter extends GatedAgentAdapter {
           await new Promise<void>((resolve) => { setTimeout(resolve, 300); });
         }
       }
+      let before = familySnapshot(live.child?.pid);
       let done = await turn(objectivePrompt(data), true);
       // A declined tool is not a user cancellation: OpenCode ends the turn
       // instead of carrying on, so continue the same session and ask it to use
@@ -693,6 +695,17 @@ export class AcpAgentAdapter extends GatedAgentAdapter {
         if (reason !== 'cancelled' || live.cancelled || declinedTools === 0) break;
         live.events.push('log', { message: `${name} stopped after a tool was declined; asking it to continue with read-only tools.` });
         done = await turn(declinedToolContinuation(data.mode, data.approveCommands === true));
+      }
+      // Background jobs: commands the agent left running when its turn ended.
+      // Keep the session open until they finish, then let it report results.
+      for (let round = 0; round < BACKGROUND_ROUNDS && !live.cancelled; round += 1) {
+        if ((str(done?.['stopReason']) ?? 'end_turn') !== 'end_turn') break;
+        const jobs = pendingJobs(live.child?.pid, before);
+        if (jobs.length === 0) break;
+        const waited = await waitForBackground(jobs, (entry) => { live.events.push('log', entry); }, name, live.stop.signal);
+        if (waited === 'aborted' || live.cancelled) break;
+        before = familySnapshot(live.child?.pid);
+        done = await turn(jobsFinishedPrompt(jobs, waited));
       }
       const stop = str(done?.['stopReason']) ?? 'end_turn';
       if (live.cancelled) this.finish(live, { status: 'cancelled' });

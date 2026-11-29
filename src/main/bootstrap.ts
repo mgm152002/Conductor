@@ -26,6 +26,8 @@ import { ConnectorService } from './connectors/connector-service';
 import { IngestionWorker } from './connectors/ingestion-worker';
 import { lastAdapterFor, replyFor, resumeTargetFor, threadHistory } from './orchestrator/thread-context';
 import { WorkingStyleService } from './domain/working-style-service';
+import { syncSkillFiles } from './domain/skill-files';
+import { setAgentRoster } from './adapters/agent-roster';
 import { WorkingStyleWriter } from './domain/working-style-writer';
 import { captureFinishedTask, composeStepWorkingStyle, isWatchedStep, recordAnsweredQuestion, safeWorkingStyleRunInput } from './domain/working-style-capture';
 import { startInterview as startWorkingStyleInterview } from './domain/working-style-interview';
@@ -250,7 +252,15 @@ export async function bootstrap(): Promise<AppServices> {
 
   // Proactive mode: answers and noticed preferences become observations; the
   // writer (using the Learning tab's approved LLM) turns them into proposals.
+  // Task prompts name the installed agent CLIs and their commands (Gemini is `agy`).
+  setAgentRoster(() => registry.listAdapters());
   const workingStyle = new WorkingStyleService(store, skills, settings);
+  // Saved skills also live as SKILL.md files, so every CLI finds them by name.
+  const writeSkillFiles = (): void => {
+    try { syncSkillFiles(workingStyle.listSkills()); } catch (err) { console.warn('[skills] could not write skill files', err); }
+  };
+  workingStyle.onSkillsChanged = writeSkillFiles;
+  writeSkillFiles();
   const workingStyleWriter = new WorkingStyleWriter({
     service: workingStyle, registry,
     analyzer: () => {
