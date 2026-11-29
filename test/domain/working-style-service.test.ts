@@ -87,6 +87,17 @@ describe('WorkingStyleService', () => {
     expect(skills.get(view.skillId)).toBeUndefined();
   });
 
+  it('tells its listener about every approved-skill change, so skill files stay current', () => {
+    let changes = 0;
+    svc.onSkillsChanged = () => { changes += 1; };
+    const [pid] = svc.addProposals('global', [item()], 'answer', []);
+    const view = svc.approve(pid!);
+    svc.editSkill(view.skillId, { preference: 'Keep answers very short.' });
+    svc.setEnabled(view.skillId, false);
+    svc.remove(view.skillId);
+    expect(changes).toBe(4);
+  });
+
   it('approval rejects text over 400 characters', () => {
     const [pid] = svc.addProposals('global', [item()], 'answer', []);
     expect(() => svc.approve(pid!, { preference: 'x'.repeat(401) })).toThrow();

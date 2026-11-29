@@ -81,6 +81,9 @@ function observationTopics(payload: unknown): string[] {
 }
 
 export class WorkingStyleService {
+  /** Called after an approved skill is added, edited, turned on/off or removed. */
+  onSkillsChanged?: () => void;
+
   constructor(
     private readonly store: Store,
     private readonly skills: SkillsService,
@@ -247,7 +250,9 @@ export class WorkingStyleService {
     this.store.db
       .prepare(`UPDATE working_style_proposals SET status = 'approved', resolved_at = ? WHERE id = ?`)
       .run(at, id);
-    return this.view(finalId);
+    const view = this.view(finalId);
+    this.changed();
+    return view;
   }
 
   /**
@@ -287,11 +292,14 @@ export class WorkingStyleService {
       edits.scopeRef ?? current.scopeRef,
     );
     this.writeSkill(skillId, target, current.origin);
-    return this.view(skillId);
+    const view = this.view(skillId);
+    this.changed();
+    return view;
   }
 
   setEnabled(skillId: string, enabled: boolean): void {
     this.store.db.prepare('UPDATE working_style_skills SET enabled = ? WHERE skill_id = ?').run(enabled ? 1 : 0, skillId);
+    this.changed();
   }
 
   remove(skillId: string): void {
@@ -301,6 +309,7 @@ export class WorkingStyleService {
       db.prepare('DELETE FROM skill_versions WHERE skill_id = ?').run(skillId);
       db.prepare('DELETE FROM skills WHERE id = ?').run(skillId);
     });
+    this.changed();
   }
 
   activeFor(workspaceId: string | null): WorkingStyleSkillView[] {
@@ -366,6 +375,11 @@ export class WorkingStyleService {
   }
 
   // ---- internals ----
+
+  /** A listener problem never fails the skill change itself. */
+  private changed(): void {
+    try { this.onSkillsChanged?.(); } catch (err) { console.warn('[working-style] skill change listener failed', err); }
+  }
 
   private target(name: string, preference: string, scope: WorkingStyleScope, scopeRef: string) {
     const n = name.trim();
