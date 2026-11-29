@@ -82,6 +82,19 @@ describe('chat timeline', () => {
     expect(replies[0]).toMatchObject({ text: 'Hello world' });
   });
 
+  it('does not repeat a Codex reply whose final snapshot lands after item.completed', () => {
+    // Recorded order from the Codex app-server adapter: the completed item,
+    // then a forced final snapshot under the same key.
+    const items = buildTimeline(task, details([
+      log({ message: 'I created the repo.', kind: 'reply', key: 'codex:reply:m1', status: 'running', source: 'Codex' }),
+      stdout({ type: 'item.completed', item: { id: 'm1', type: 'agent_message', text: 'I created the repo. Push is pending.' } }),
+      log({ message: 'I created the repo. Push is pending.', kind: 'reply', key: 'codex:reply:m1', status: 'neutral', source: 'Codex' }),
+    ]));
+    const replies = items.filter((i) => i.kind === 'assistant');
+    expect(replies).toHaveLength(1);
+    expect(replies[0]).toMatchObject({ text: 'I created the repo. Push is pending.' });
+  });
+
   it('updates a running reasoning entry in place instead of stacking rows', () => {
     const items = buildTimeline(task, details([
       log({ message: 'Inspecting', kind: 'reasoning', key: 'acp:thought', status: 'running', source: 'OpenCode' }),

@@ -187,6 +187,10 @@ export function buildTimeline(task: Task, details: TaskDetails | null): Timeline
   type ReplySnapshot = { kind: 'assistant'; id: string; text: string; at: string };
   const replySnapshots: ReplySnapshot[] = [];
   let liveReply: { key: string; snapshot: ReplySnapshot } | null = null;
+  // The assistant item a completed reply just sealed. Codex sends one last
+  // snapshot of the same message after its completed item; that snapshot
+  // folds into this item instead of opening a duplicate.
+  let sealedReply: { kind: 'assistant'; text: string } | null = null;
   // Work entries (reasoning/tool rows) whose segment ended when other work
   // intervened. ACP reuses one key across segments, so a sealed entry must
   // not absorb the next segment's text.
@@ -203,20 +207,21 @@ export function buildTimeline(task: Task, details: TaskDetails | null): Timeline
     work = [];
   };
   /** Fold a completed reply into a streamed snapshot when they overlap. */
-  const absorbReply = (text: string): boolean => {
-    if (text === '') return false;
+  const overlaps = (a: string, b: string): boolean => a.startsWith(b) || b.startsWith(a);
+  const absorbReply = (text: string): ReplySnapshot | undefined => {
+    if (text === '') return undefined;
     for (const snapshot of replySnapshots) {
-      if (text === snapshot.text || text.startsWith(snapshot.text) || snapshot.text.startsWith(text)) {
+      if (overlaps(text, snapshot.text)) {
         if (text.length > snapshot.text.length) snapshot.text = text;
-        return true;
+        return snapshot;
       }
     }
-    return false;
+    return undefined;
   };
   const flushProse = (): void => {
     if (prose === null) return;
     const text = prose.lines.join('\n').trim();
-    if (text !== '' && !absorbReply(text)) items.push({ kind: 'assistant', id: prose.id, text, at: prose.at });
+    if (text !== '' && absorbReply(text) === undefined) items.push({ kind: 'assistant', id: prose.id, text, at: prose.at });
     prose = null;
   };
   const addWork = (entry: WorkEntry): void => {
@@ -224,6 +229,7 @@ export function buildTimeline(task: Task, details: TaskDetails | null): Timeline
     // Work intervening ends the current prose/reasoning segment: later text
     // opens a fresh item below this work instead of rewriting an item above.
     liveReply = null;
+    sealedReply = null;
     for (const prior of byKey.values()) if (prior !== entry) sealedEntries.add(prior);
     for (const prior of byItemId.values()) if (prior !== entry) sealedEntries.add(prior);
     work.push(entry);
@@ -255,7 +261,13 @@ export function buildTimeline(task: Task, details: TaskDetails | null): Timeline
     flushProse();
     flushWork();
     liveReply = null; // a completed reply seals its streamed segment
-    if (text.trim() !== '' && !absorbReply(text.trim())) items.push({ kind: 'assistant', id, text: text.trim(), at });
+    const trimmed = text.trim();
+    if (trimmed === '') return;
+    const absorbed = absorbReply(trimmed);
+    if (absorbed !== undefined) { sealedReply = absorbed; return; }
+    const item = { kind: 'assistant' as const, id, text: trimmed, at };
+    items.push(item);
+    sealedReply = item;
   };
   const addError = (id: string, text: string, at: string): void => {
     flushProse();
@@ -295,7 +307,11 @@ export function buildTimeline(task: Task, details: TaskDetails | null): Timeline
         && (trimmed.startsWith(liveReply.snapshot.text) || liveReply.snapshot.text.startsWith(trimmed));
       if (liveReply !== null && continues) {
         liveReply.snapshot.text = trimmed;
+      } else if (sealedReply !== null && overlaps(trimmed, sealedReply.text)) {
+        // A late snapshot of a reply that already completed.
+        if (trimmed.length > sealedReply.text.length) sealedReply.text = trimmed;
       } else {
+        sealedReply = null;
         const snapshot: ReplySnapshot = { kind: 'assistant', id: `reply-live:${event.id}`, text: trimmed, at: event.createdAt };
         items.push(snapshot);
         replySnapshots.push(snapshot);
