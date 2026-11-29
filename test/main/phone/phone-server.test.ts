@@ -63,12 +63,23 @@ describe('phone server', () => {
     const s = await start();
     const token = await pair(s);
     expect((await post('/api/rpc', { channel: 'task.list', payload: { limit: 5 } }, token)).status).toBe(200);
-    for (const channel of ['settings.set', 'secret.delete', 'mcp.add', 'task.deleteThread', 'workspace.delete', 'dataControl.delete']) {
+    for (const channel of ['settings.set', 'secret.delete', 'mcp.add', 'workspace.delete', 'dataControl.delete', 'agents.sandbox.remove', 'skill.save', 'flows.remove', 'connector.authorize', 'learning.setConfig', 'suggestion.removeRule']) {
       expect(PHONE_CHANNELS.has(channel)).toBe(false);
       expect((await post('/api/rpc', { channel, payload: {} }, token)).status).toBe(403);
     }
     await post('/api/rpc', { channel: 'approval.resolve', payload: { approvalId: 'x', decision: 'approved', remember: true } }, token);
     expect(calls.at(-1)).toEqual({ channel: 'approval.resolve', payload: { approvalId: 'x', decision: 'approved' } });
+    await post('/api/rpc', { channel: 'suggestion.confirm', payload: { id: 'y', always: true } }, token);
+    expect(calls.at(-1)).toEqual({ channel: 'suggestion.confirm', payload: { id: 'y' } });
+  });
+
+  it('lets a phone reach the everyday features, deletes included', async () => {
+    const s = await start();
+    const token = await pair(s);
+    for (const channel of ['task.listActive', 'task.renameThread', 'task.deleteThread', 'chat.rename', 'chat.delete', 'chat.fork', 'chat.listSpaces', 'chat.createSpace', 'chat.renameSpace', 'chat.deleteSpace', 'chat.setThreadSpace', 'agents.group.create', 'flows.run', 'flows.stop', 'workflow.start', 'skill.get', 'memory.search', 'memory.delete', 'learning.approve', 'suggestion.dismiss', 'resume.act']) {
+      expect(PHONE_CHANNELS.has(channel)).toBe(true);
+      expect((await post('/api/rpc', { channel, payload: {} }, token)).status).toBe(200);
+    }
   });
 
   it('refuses calls from another website and signs phones out', async () => {

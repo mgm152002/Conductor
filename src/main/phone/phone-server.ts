@@ -20,20 +20,40 @@ import { mobilePage } from './mobile-page';
 // a session token, and a token is only issued for a one-time pairing code
 // that the QR code carries in the link's #fragment (never sent to a server
 // log). Phones can call a short allowlist of actions: chat, watch and steer
-// work, answer approvals, look at usage. Settings, secrets, MCP servers,
-// deletion and the like are not reachable from here.
+// work, answer approvals, run flows and workflows, browse skills and memory,
+// review learning proposals and suggestions, rename or delete chats and
+// threads, group chats into spaces, look at usage and limits. Settings, secrets, MCP servers, connected apps,
+// projects and agent definitions are not reachable from here.
 
 export interface SandboxEndpointLike { baseUrl: string; apiKey: string }
 
 /** Actions a signed-in phone may call. */
 export const PHONE_CHANNELS: ReadonlySet<string> = new Set([
   'task.list', 'task.get', 'task.details', 'task.thread', 'task.create', 'task.enqueue', 'task.cancel', 'task.queueList', 'task.queueCancel',
+  'task.listActive', 'task.retry', 'task.renameThread', 'task.deleteThread',
   'approval.list', 'approval.resolve', 'question.list', 'question.answer',
   'usage.summary', 'workspace.list', 'registry.listAdapters', 'agents.list', 'agents.models',
   'agents.sandbox.list', 'agents.sandbox.threads', 'agents.workspace',
-  'agents.group.list', 'agents.group.messages', 'agents.group.send',
-  'chat.list', 'chat.get', 'chat.send', 'chat.cancel',
+  'agents.group.list', 'agents.group.messages', 'agents.group.send', 'agents.group.create',
+  'chat.list', 'chat.get', 'chat.send', 'chat.cancel', 'chat.rename', 'chat.delete', 'chat.fork',
+  'chat.listSpaces', 'chat.createSpace', 'chat.renameSpace', 'chat.deleteSpace', 'chat.setThreadSpace',
+  'flows.list', 'flows.run', 'flows.runs', 'flows.stop',
+  'workflow.list', 'workflow.start', 'workflow.history',
+  'skill.list', 'skill.get',
+  'memory.search', 'memory.inspect', 'memory.delete',
+  'learning.status', 'learning.proposals', 'learning.approve', 'learning.reject', 'learning.runNow',
+  'suggestion.list', 'suggestion.confirm', 'suggestion.dismiss',
+  'resume.snapshot', 'resume.act',
 ]);
+
+/**
+ * Fields a phone may not send on a channel: each would turn a one-off answer
+ * into a standing rule (always approve this, always run this suggestion).
+ */
+const STRIPPED_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  'approval.resolve': ['remember'],
+  'suggestion.confirm': ['always'],
+};
 
 const PAIR_TTL_MS = 10 * 60_000;
 const SESSION_IDLE_MS = 24 * 3_600_000;
@@ -205,7 +225,12 @@ export class PhoneServer {
         if (!PHONE_CHANNELS.has(channel)) { this.send(res, 403, { error: 'That isn’t available from the phone.' }); return; }
         let payload = call?.payload;
         // A phone can approve once, never grant a standing approval.
-        if (channel === 'approval.resolve' && payload !== null && typeof payload === 'object') { const { remember: _remember, ...rest } = payload as Record<string, unknown>; payload = rest; }
+        const stripped = STRIPPED_FIELDS[channel];
+        if (stripped !== undefined && payload !== null && typeof payload === 'object') {
+          const rest = { ...(payload as Record<string, unknown>) };
+          for (const field of stripped) delete rest[field];
+          payload = rest;
+        }
         const result = await this.deps.invoke(channel, payload === null ? undefined : payload);
         const value = result.ok && channel === 'chat.get' ? phoneChatVisuals(result.value) : result.ok ? result.value : undefined;
         this.send(res, 200, result.ok ? { ok: true, value } : { ok: false, error: result.error.message });
