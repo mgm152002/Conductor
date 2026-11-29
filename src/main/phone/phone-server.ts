@@ -1,4 +1,6 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { createRequire } from 'node:module';
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Duplex } from 'node:stream';
@@ -9,11 +11,12 @@ import { parseArtifactSpec } from '@shared/generated-artifacts';
 import type { FileBytes, FilePreview } from '@shared/file-preview';
 import { buildTimeline, latestActivity } from '../../renderer/lib/timeline';
 import { isWorkingState, threadTitle } from '../../renderer/lib/thread-status';
-import { phoneChatVisuals, phoneUserText, phoneVisuals } from './phone-visuals';
+import { phoneChatVisuals, phoneUserText, phoneVisuals, visualDocument, type PhoneVisual, type VisualKind } from './phone-visuals';
 import { groupThreads, threadKey } from '../../renderer/lib/threads';
 import { classifyThreadTier, groupThreadsByTier, type ThreadTierPref } from '../../renderer/lib/thread-tiers';
 import type { ThreadTierStore } from './thread-tier-store';
 import { mobilePage } from './mobile-page';
+import { phoneMarkdown } from './phone-markdown';
 
 // The web server behind "Control on phone". It listens on loopback only; the
 // ngrok tunnel is the only way in from outside. Nothing is reachable without
@@ -65,6 +68,13 @@ const MAX_FILE_BODY = 1024 * 1024;
 const MAX_UPLOAD = 25 * 1024 * 1024;
 const FAIL_WINDOW_MS = 60_000;
 const FAIL_LIMIT = 8;
+/** Visuals kept for phones to load; the oldest go first. */
+const MAX_VISUALS = 400;
+
+/** The Mermaid build the app ships, served to the phone's diagram frames. */
+function mermaidScript(): string | undefined {
+  try { return createRequire(import.meta.url).resolve('mermaid/dist/mermaid.min.js'); } catch { return undefined; }
+}
 
 export interface PhoneServerDeps {
   invoke(channel: string, payload: unknown): Promise<IpcResult<unknown>>;
@@ -77,7 +87,7 @@ export interface PhoneServerDeps {
 interface Session { hash: string; lastSeen: number; label: string }
 interface Watch { agentId: string; session: string; expires: number }
 interface TurnFile { id: string; name: string; mimeType?: string; sizeBytes?: number }
-interface Turn { id: string; state: string; working: boolean; activity?: string; files: TurnFile[]; messages: Array<{ role: 'user' | 'agent' | 'error'; text: string; at: string }> }
+interface Turn { id: string; state: string; working: boolean; activity?: string; files: TurnFile[]; messages: Array<{ role: 'user' | 'agent' | 'error'; text: string; html?: string; at: string }> }
 
 const sha = (value: string): string => createHash('sha256').update(value).digest('hex');
 const safeEqual = (a: string, b: string): boolean => timingSafeEqual(Buffer.from(sha(a)), Buffer.from(sha(b)));
@@ -89,6 +99,17 @@ export class PhoneServer {
   private readonly watches = new Map<string, Watch>();
   private failures: number[] = [];
   private readonly now: () => number;
+  /** Visuals from replies, by an HMAC of their content: unguessable, and stable across polls. */
+  private readonly visuals = new Map<string, PhoneVisual>();
+  private readonly visualKey = randomBytes(32);
+  private readonly registerVisual = (kind: VisualKind, code: string): string => {
+    const id = createHmac('sha256', this.visualKey).update(`${kind}\n${code}`).digest('hex').slice(0, 40);
+    if (!this.visuals.has(id)) {
+      this.visuals.set(id, { kind, code });
+      if (this.visuals.size > MAX_VISUALS) this.visuals.delete(this.visuals.keys().next().value!);
+    }
+    return id;
+  };
 
   constructor(private readonly deps: PhoneServerDeps) { this.now = deps.now ?? Date.now; }
 
@@ -104,6 +125,7 @@ export class PhoneServer {
   async close(): Promise<void> {
     this.sessions.clear();
     this.watches.clear();
+    this.visuals.clear();
     this.pairCode = undefined;
     const server = this.server;
     this.server = undefined;
@@ -183,6 +205,7 @@ export class PhoneServer {
       return;
     }
     if (url.pathname.startsWith('/w/')) { this.proxy(req, res, url); return; }
+    if (req.method === 'GET' && url.pathname.startsWith('/v/')) { this.visual(res, url); return; }
     if (req.method !== 'POST' || !url.pathname.startsWith('/api/')) { this.send(res, 404, { error: 'Not found.' }); return; }
     // Same-origin calls only: a page on another site can't drive the API.
     const origin = req.headers.origin;
@@ -232,7 +255,7 @@ export class PhoneServer {
           payload = rest;
         }
         const result = await this.deps.invoke(channel, payload === null ? undefined : payload);
-        const value = result.ok && channel === 'chat.get' ? phoneChatVisuals(result.value) : result.ok ? result.value : undefined;
+        const value = result.ok && channel === 'chat.get' ? phoneChatVisuals(result.value, this.registerVisual) : result.ok ? result.value : undefined;
         this.send(res, 200, result.ok ? { ok: true, value } : { ok: false, error: result.error.message });
         return;
       }
@@ -263,7 +286,10 @@ export class PhoneServer {
           }
           const preview = await this.deps.invoke('artifact.preview', { fileName: file.fileName, dataBase64: file.dataBase64 });
           if (!preview.ok) { this.send(res, 200, { ok: false, error: preview.error.message }); return; }
-          this.send(res, 200, { ok: true, value: { fileName: file.fileName, mimeType: file.mimeType, preview: preview.value as FilePreview } });
+          const shown = preview.value as FilePreview;
+          // A Markdown file renders with the same parser as replies.
+          const value = shown.format === 'markdown' ? { ...shown, html: phoneMarkdown(shown.markdown) } : shown;
+          this.send(res, 200, { ok: true, value: { fileName: file.fileName, mimeType: file.mimeType, preview: value } });
         } catch (error) {
           this.send(res, 400, { error: error instanceof Error ? error.message : 'That file could not be opened.' });
         }
@@ -291,6 +317,34 @@ export class PhoneServer {
       default:
         this.send(res, 404, { error: 'Not found.' });
     }
+  }
+
+  // ---- charts and diagrams -----------------------------------------------------------
+  // A phone frame loads /v/<id>: no session header (frames can't send one), so
+  // the id is the capability. It is an HMAC under a key that never leaves this
+  // process, and only serves while some phone is signed in. The page runs in
+  // an opaque-origin sandbox under a nonce-only script policy.
+
+  private visual(res: ServerResponse, url: URL): void {
+    this.prune();
+    const notFound = (): void => { res.writeHead(404, { 'Cache-Control': 'no-store' }).end(); };
+    if (this.sessions.size === 0) { notFound(); return; }
+    if (url.pathname === '/v/mermaid.js') {
+      const file = mermaidScript();
+      if (file === undefined) { notFound(); return; }
+      res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'private, max-age=86400', 'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'cross-origin' });
+      createReadStream(file).on('error', () => { res.destroy(); }).pipe(res);
+      return;
+    }
+    const id = /^\/v\/([0-9a-f]{40})$/.exec(url.pathname)?.[1];
+    const visual = id === undefined ? undefined : this.visuals.get(id);
+    if (id === undefined || visual === undefined) { notFound(); return; }
+    const nonce = randomBytes(16).toString('base64');
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
+      'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'`,
+    });
+    res.end(visualDocument(id, visual, url.searchParams.get('d') === '1', nonce));
   }
 
   // ---- files agents handed back -----------------------------------------------------
@@ -505,7 +559,7 @@ export class PhoneServer {
     const messages: Turn['messages'] = [];
     for (const item of items) {
       if (item.kind === 'user') messages.push({ role: 'user', text: phoneUserText(item.text), at: item.at });
-      else if (item.kind === 'assistant') messages.push({ role: 'agent', text: phoneVisuals(item.text), at: item.at });
+      else if (item.kind === 'assistant') { const text = phoneVisuals(item.text, this.registerVisual); messages.push({ role: 'agent', text, html: phoneMarkdown(text), at: item.at }); }
       else if (item.kind === 'error') messages.push({ role: 'error', text: item.text, at: item.at });
     }
     const working = isWorkingState(task.state);

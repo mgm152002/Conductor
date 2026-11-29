@@ -82,6 +82,28 @@ describe('phone server', () => {
     }
   });
 
+  it('serves registered visuals in a locked-down frame, and only while a phone is signed in', async () => {
+    const chart = '```chart\n{"type":"bar","x":"m","series":["v"],"data":[{"m":"Jan","v":3}]}\n```';
+    const s = new PhoneServer({ invoke: async (channel) => ({ ok: true, value: channel === 'chat.get' ? { thread: {}, messages: [{ role: 'assistant', content: chart }] } : [] }) });
+    base = `http://127.0.0.1:${await s.listen()}`;
+    server = s;
+    const token = await pair(s);
+    const reply = await (await post('/api/rpc', { channel: 'chat.get', payload: {} }, token)).json() as { value: { messages: Array<{ content: string }> } };
+    const id = /```conductor-visual\n([0-9a-f]{40}) chart/.exec(reply.value.messages[0]!.content)![1]!;
+    const again = await (await post('/api/rpc', { channel: 'chat.get', payload: {} }, token)).json() as { value: { messages: Array<{ content: string }> } };
+    expect(again.value.messages[0]!.content).toContain(id);
+    const page = await fetch(`${base}/v/${id}?d=1`);
+    expect(page.status).toBe(200);
+    const csp = page.headers.get('content-security-policy') ?? '';
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).toMatch(/script-src 'nonce-[^']+'(;|$)/);
+    expect(await page.text()).toContain('<svg');
+    expect((await fetch(`${base}/v/${'0'.repeat(40)}`)).status).toBe(404);
+    s.revokeAll();
+    expect((await fetch(`${base}/v/${id}`)).status).toBe(404);
+    expect((await fetch(`${base}/v/mermaid.js`)).status).toBe(404);
+  });
+
   it('refuses calls from another website and signs phones out', async () => {
     const s = await start();
     const token = await pair(s);
