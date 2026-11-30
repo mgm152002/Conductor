@@ -1,4 +1,6 @@
 import { execFileSync } from 'node:child_process';
+import { realpathSync } from 'node:fs';
+import { basename, dirname } from 'node:path';
 
 // Background jobs for every agent CLI. An agent may start a command in the
 // background and end its turn, expecting to be told when it finishes. In
@@ -54,7 +56,31 @@ export function processFamily(rootPid: number, table: readonly ProcessInfo[]): S
 }
 
 /** Long-lived helpers a CLI starts for itself (MCP servers, language servers), not the agent's jobs. */
-const HELPER = /modelcontextprotocol|\bmcp\b|mcp[-_]|[-_]mcp|language-?server|langserver|\blsp\b|--stdio\b|\b(gopls|rust-analyzer|clangd|jdtls|sourcekit-lsp)\b|daemon|app-server/i;
+const HELPER = /modelcontextprotocol|\bmcp\b|mcp[-_]|[-_]mcp|language-?server|langserver|\blsp\b|--stdio\b|grpc\+stdio|\bnode_repl\b|\b(gopls|rust-analyzer|clangd|jdtls|sourcekit-lsp)\b|daemon|app-server/i;
+
+/** Runtimes a CLI may be launched through; their folder says nothing about the CLI. */
+const INTERPRETER = /^(node|bun|deno|python[\d.]*|ruby|java|sh|bash|zsh)$/;
+
+/**
+ * The folder holding the CLI's own executables (e.g. Codex's release `bin`,
+ * which also holds `codex-code-mode-host`), resolved through symlinks; a
+ * process run from there is part of the CLI, not a job the agent started.
+ */
+export function cliBinDir(rootCommand: string | undefined, resolve: (path: string) => string = realpathSync): string | undefined {
+  const exe = rootCommand?.split(/\s+/)[0];
+  if (exe === undefined || !exe.startsWith('/')) return undefined;
+  try {
+    const real = resolve(exe);
+    return INTERPRETER.test(basename(real)) ? undefined : dirname(real);
+  } catch {
+    return undefined;
+  }
+}
+
+const runsFrom = (command: string, dir: string | undefined): boolean => {
+  const exe = command.split(/\s+/)[0];
+  return dir !== undefined && exe !== undefined && dirname(exe) === dir;
+};
 
 /** A shell with no command (`zsh -l`, `bash -i`) is an idle terminal, not a job. */
 function isIdleShell(command: string): boolean {
@@ -63,7 +89,7 @@ function isIdleShell(command: string): boolean {
   return !args.some((arg) => /^-[a-z]*c[a-z]*$/i.test(arg));
 }
 
-const isJob = (command: string): boolean => !isIdleShell(command) && !HELPER.test(command);
+const isJob = (command: string, binDir?: string): boolean => !isIdleShell(command) && !HELPER.test(command) && !runsFrom(command, binDir);
 
 /**
  * Processes the agent started during the turn that are still running, i.e.
@@ -72,9 +98,9 @@ const isJob = (command: string): boolean => !isIdleShell(command) && !HELPER.tes
  * command often replaces itself with that command, so the job is the
  * process, not necessarily a shell.
  */
-export function backgroundJobs(rootPid: number, table: readonly ProcessInfo[], before: ReadonlySet<number>): BackgroundJob[] {
+export function backgroundJobs(rootPid: number, table: readonly ProcessInfo[], before: ReadonlySet<number>, binDir?: string): BackgroundJob[] {
   const family = processFamily(rootPid, table);
-  const shells = table.filter((row) => family.has(row.pid) && !before.has(row.pid) && isJob(row.command));
+  const shells = table.filter((row) => family.has(row.pid) && !before.has(row.pid) && isJob(row.command, binDir));
   const shellPids = new Set(shells.map((row) => row.pid));
   const byPid = new Map(table.map((row) => [row.pid, row]));
   const nested = (row: ProcessInfo): boolean => {
@@ -94,7 +120,10 @@ export function familySnapshot(rootPid: number | undefined): Set<number> {
 
 /** Background jobs left running by the turn that just ended. */
 export function pendingJobs(rootPid: number | undefined, before: ReadonlySet<number>): BackgroundJob[] {
-  return rootPid === undefined ? [] : backgroundJobs(rootPid, listProcesses(), before);
+  if (rootPid === undefined) return [];
+  const table = listProcesses();
+  const binDir = cliBinDir(table.find((row) => row.pid === rootPid)?.command);
+  return backgroundJobs(rootPid, table, before, binDir);
 }
 
 export function isPidAlive(pid: number): boolean {

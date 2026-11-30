@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { backgroundJobs, jobsFinishedPrompt, parsePs, processFamily, waitForJobs, type ProcessInfo } from '../../src/main/adapters/background-jobs';
+import { backgroundJobs, cliBinDir, jobsFinishedPrompt, parsePs, processFamily, waitForJobs, type ProcessInfo } from '../../src/main/adapters/background-jobs';
 
 const p = (pid: number, ppid: number, pgid: number, command: string): ProcessInfo => ({ pid, ppid, pgid, command });
 
@@ -35,6 +35,27 @@ describe('backgroundJobs', () => {
 
   it('ignores shells that were already running before the turn', () => {
     expect(backgroundJobs(cli, table, new Set([110, 120, 121, 140, 160]))).toEqual([]);
+  });
+
+  it('skips Codex helpers it starts mid-turn and keeps alive (code-mode host, node_repl)', () => {
+    const bin = '/u/.codex/packages/standalone/releases/0.172.0/bin';
+    const codex = [
+      p(cli, 1, cli, '/u/.local/bin/codex app-server -c x=y'),
+      p(210, cli, 210, `${bin}/codex-code-mode-host --listen grpc+stdio://`),
+      p(220, cli, 220, '/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl --require-browser-access'),
+      p(230, cli, 230, '/bin/zsh -lc npm test'),
+    ];
+    expect(backgroundJobs(cli, codex, new Set(), bin).map((j) => j.pid)).toEqual([230]);
+    // Without the bin folder, the grpc+stdio listener alone still marks the host a helper.
+    expect(backgroundJobs(cli, codex, new Set()).map((j) => j.pid)).toEqual([230]);
+  });
+
+  it('finds the CLI bin folder through symlinks, but not for an interpreter', () => {
+    const links: Record<string, string> = { '/u/.local/bin/codex': '/u/.codex/packages/standalone/releases/0.172.0/bin/codex', '/opt/bin/node': '/opt/bin/node' };
+    const resolve = (path: string): string => links[path] ?? path;
+    expect(cliBinDir('/u/.local/bin/codex app-server', resolve)).toBe('/u/.codex/packages/standalone/releases/0.172.0/bin');
+    expect(cliBinDir('/opt/bin/node /x/opencode.js acp', resolve)).toBeUndefined();
+    expect(cliBinDir('opencode acp', resolve)).toBeUndefined();
   });
 
   it('builds the family from descendants and the process group', () => {
