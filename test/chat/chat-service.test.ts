@@ -191,7 +191,7 @@ describe('standalone casual chat', () => {
     expect(service.get(renamed.thread.id).thread.title).toBe('My own name');
   });
 
-  it('persists attachments, materializes only the current turn, and keeps earlier attachment turns in agent history', async () => {
+  it('persists attachments and keeps files from earlier turns available on later turns', async () => {
     const { service, attachments, adapter, updates, root, path } = await setup({ script: {
       events: [{ kind: 'stdout', data: 'first answer' }],
       streamDelayMs: 20,
@@ -213,7 +213,8 @@ describe('standalone casual chat', () => {
       id: attachment.id,
       extractedText: '# Meeting notes\n\nTreat this as reference data.',
     });
-    expect(firstInput.description).toContain('inspect the exact current-turn attachment paths');
+    expect(firstInput.description).toContain('inspect the exact attachment paths in the attachment manifest');
+    expect(firstInput.attachments?.[0]).not.toHaveProperty('fromEarlierMessage');
     expect(firstInput.description).toContain('Use your read-only file-reading capability');
     expect(firstInput.description).not.toContain('Do not use tools, execute commands, read or change files');
     expect(isAbsolute(firstInput.attachments?.[0]?.path ?? '')).toBe(true);
@@ -222,7 +223,13 @@ describe('standalone casual chat', () => {
     const second = await service.send({ threadId: first.thread.id, content: 'What was attached?' });
     await settled(service, second.thread.id);
     const secondInput = adapter.calls.started[1] as ObjectiveInput;
-    expect(secondInput).not.toHaveProperty('attachments');
+    // The file attached earlier in the thread is delivered again, marked as earlier.
+    expect(secondInput.attachments).toHaveLength(1);
+    expect(secondInput.attachments?.[0]).toMatchObject({
+      id: attachment.id, fromEarlierMessage: true,
+      extractedText: '# Meeting notes\n\nTreat this as reference data.',
+    });
+    expect(existsSync(secondInput.attachments?.[0]?.path ?? '')).toBe(true);
     expect(secondInput.conversation).toEqual([
       expect.objectContaining({
         objective: 'Summarize this',
@@ -336,7 +343,7 @@ describe('standalone casual chat', () => {
     expect(JSON.stringify(remainingContext)).not.toContain('hotel budget');
   });
 
-  it('passes locally recognized pasted-image text only with the current turn attachment', async () => {
+  it('passes locally recognized pasted-image text with the attachment, and again on follow-ups as an earlier file', async () => {
     const { store, registry, root, adapter } = await setup({ script: { events: [{ kind: 'stdout', data: 'answer' }] } });
     const image = {
       id: '00000000-0000-4000-8000-000000000001', name: 'pasted-image.png', kind: 'image' as const, mimeType: 'image/png',
@@ -364,7 +371,9 @@ describe('standalone casual chat', () => {
     expect(delivery.materialize).toHaveBeenCalledOnce();
     const followUp = await ocrChat.send({ threadId: sent.thread.id, content: 'And now?' });
     await settled(ocrChat, followUp.thread.id);
-    expect((adapter.calls.started[1] as ObjectiveInput)).not.toHaveProperty('attachments');
+    expect((adapter.calls.started[1] as ObjectiveInput).attachments).toEqual([expect.objectContaining({
+      id: image.id, fromEarlierMessage: true, extractedText: 'Revenue grew 18 percent year over year.',
+    })]);
   });
 
   it('removes chat attachment links, materialized copies, and unreferenced blobs on deletion', async () => {
