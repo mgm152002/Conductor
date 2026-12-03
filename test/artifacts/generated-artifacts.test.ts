@@ -141,6 +141,41 @@ describe('generateArtifactFile', () => {
     expect(text).not.toContain('|---|');
   });
 
+  it('keeps pseudocode visible and preserves its indentation and spacing', () => {
+    const body = '    ' + 'doSomething '.repeat(8) + '# explanatory note';
+    const file = generateArtifactFile({
+      kind: 'pdf', title: 'Booking flow',
+      content: `\`\`\`text\nif allowed:\n    save()    # persist\n${body}\n\`\`\``,
+    });
+    const text = Buffer.from(file.dataBase64, 'base64').toString('latin1');
+    expect(text).toMatch(/0\.94 g .* re f 0 g/);
+    expect(text).toContain('(    save\\(\\)    # persist) Tj');
+    expect(text).toContain('(      doSomething # explanatory note) Tj');
+  });
+
+  it('keeps hard line breaks and avoids repeating an equivalent document title', () => {
+    const file = generateArtifactFile({
+      kind: 'pdf', title: 'Architecture & flows',
+      content: '# Architecture and flows\n**Course:** Software Engineering  \n**Team:** StayNest',
+    });
+    const text = Buffer.from(file.dataBase64, 'base64').toString('latin1');
+    expect(text).not.toContain('(Architecture and flows)');
+    expect(text).toContain('(Course:) Tj /F1 11 Tf ( Software Engineering) Tj ET');
+    expect(text).toContain('(Team:) Tj /F1 11 Tf ( StayNest) Tj ET');
+  });
+
+  it('advances styled text continuously and wraps long table cell contents', () => {
+    const identifier = 'X'.repeat(110);
+    const file = generateArtifactFile({
+      kind: 'pdf', title: 'Booking — report',
+      content: `Before **WWWW**\u2014after.\n\n| Component | Role |\n|---|---|\n| ${identifier} | Description |`,
+    });
+    const text = Buffer.from(file.dataBase64, 'base64').toString('latin1');
+    expect(text).toMatch(/\(Before \) Tj \/F2 11 Tf \(WWWW\) Tj \/F1 11 Tf \(\\227after\.\) Tj/);
+    expect(text).not.toContain(identifier);
+    expect([...text.matchAll(/\((X+)\) Tj/g)].map((part) => part[1]).join('')).toBe(identifier);
+  });
+
   it('embeds raster images in PDF, DOCX, and PPTX', () => {
     const png = { dataBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', width: 1, height: 1 };
     const jpeg = { dataBase64: '/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAABAAEDASIAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/xAAUAQEAAAAAAAAAAAAAAAAAAAAA/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AvwEf/9k=', width: 1, height: 1 };
@@ -151,6 +186,12 @@ describe('generateArtifactFile', () => {
     const pdfBytes = Buffer.from(pdf.dataBase64, 'base64');
     expect(pdfBytes.toString('latin1')).toContain('/DCTDecode');
     expect(pdfBytes.toString('latin1')).toContain('/XObject');
+
+    const tallPdf = generateArtifactFile(
+      { kind: 'pdf', title: 'Tall Diagram', content: '[[conductor-image:img-0]]' },
+      { 'img-0': { ...jpeg, width: 400, height: 800 } },
+    );
+    expect(Buffer.from(tallPdf.dataBase64, 'base64').toString('latin1')).toMatch(/q 165 0 0 330 56 .*\/Im1 Do Q/);
 
     const docx = generateArtifactFile(
       { kind: 'document', title: 'With Diagram', content: '# With Diagram\n[[conductor-image:img-0]]' },

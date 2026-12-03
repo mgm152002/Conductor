@@ -1,6 +1,7 @@
 import { deflateRawSync } from 'node:zlib';
 import { artifactFileName, artifactMimeType, normalizeSpec, type ArtifactImageData, type GeneratedArtifactSpec, type GeneratedArtifactSpecInput, type GeneratedFile } from '@shared/generated-artifacts';
 import { chartSourceToSvg } from '@shared/chart/draw';
+import { pdfEscape, pdfTextWidth, wrapPdfCodeLine, wrapPdfSpans, type PdfFont, type PdfSpan } from './pdf-text';
 
 export type ArtifactImages = Readonly<Record<string, ArtifactImageData>>;
 
@@ -110,6 +111,7 @@ function splitTableRow(line: string): string[] {
 
 function parseBlocks(spec: GeneratedArtifactSpec): Block[] {
   const blocks: Block[] = [{ kind: 'heading', level: 1, runs: parseInline(spec.title) }];
+  const comparableTitle = (value: string): string => stripInline(value).toLowerCase().replace(/&/g, ' and ').replace(/\s+/g, ' ').trim();
   const lines = (spec.content ?? '').split('\n');
   let paragraph: string[] = [];
   const flushParagraph = (): void => {
@@ -146,7 +148,7 @@ function parseBlocks(spec: GeneratedArtifactSpec): Block[] {
     if (heading) {
       flushParagraph();
       // The document title is already the first heading; don't repeat it.
-      if (blocks.length === 1 && stripInline(heading[2]!) === spec.title) continue;
+      if (blocks.length === 1 && comparableTitle(heading[2]!) === comparableTitle(spec.title)) continue;
       blocks.push({ kind: 'heading', level: Math.min(3, heading[1]!.length), runs: parseInline(heading[2]!) });
       continue;
     }
@@ -170,6 +172,7 @@ function parseBlocks(spec: GeneratedArtifactSpec): Block[] {
     const quote = /^>\s?(.+)$/.exec(trimmed);
     if (quote) { flushParagraph(); blocks.push({ kind: 'quote', runs: parseInline(quote[1]!) }); continue; }
     paragraph.push(trimmed);
+    if (raw.endsWith('  ')) flushParagraph();
   }
   flushParagraph();
   return blocks;
@@ -177,74 +180,28 @@ function parseBlocks(spec: GeneratedArtifactSpec): Block[] {
 
 // ---- PDF (written directly, Helvetica, wrapped + paginated) ----
 
-function wrap(text: string, width: number): string[] {
-  const out: string[] = [];
-  for (const paragraph of text.split('\n')) {
-    let line = '';
-    for (const word of paragraph.split(/\s+/).filter(Boolean)) {
-      if (line !== '' && line.length + word.length + 1 > width) { out.push(line); line = word; }
-      else line = line === '' ? word : `${line} ${word}`;
-    }
-    out.push(line);
-  }
-  return out.length > 0 ? out : [''];
-}
-
-const pdfEscape = (value: string): string => value.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)')
-  .replace(/[^\x20-\x7e]/g, ' ');
-
 function generatePdf(spec: GeneratedArtifactSpec, images: ArtifactImages): Buffer {
   const blocks = parseBlocks(spec);
+  const bodyLeading = 16;
   const pages: string[][] = [];
   let page: string[] = [];
   let y = 740;
   const newPage = (): void => { pages.push(page); page = []; y = 740; };
   const ensure = (space: number): void => { if (y - space < 60) newPage(); };
   /** One line of text: font F1 regular, F2 bold, F3 courier, F4 oblique. */
-  const emit = (text: string, font: string, size: number, x: number, gap: number): void => {
+  const emit = (text: string, font: PdfFont, size: number, x: number, gap: number): void => {
     ensure(gap);
     page.push(`BT /${font} ${size} Tf ${x} ${y} Td (${pdfEscape(text)}) Tj ET`);
     y -= gap;
   };
-  const wrapPlain = (text: string, chars: number): string[] => wrap(text, chars);
-  /** Wrap styled runs, keeping the style of each word. */
-  const emitRuns = (runs: Run[], size: number, x: number, gap: number, maxChars: number): void => {
-    interface Word { text: string; font: string }
-    const words: Word[] = [];
-    for (const run of runs) {
-      const font = run.code ? 'F3' : run.bold ? 'F2' : run.italic ? 'F4' : 'F1';
-      for (const word of run.text.split(/\s+/).filter(Boolean)) words.push({ text: word, font });
-    }
-    if (words.length === 0) return;
-    let line: Word[] = [];
-    let length = 0;
-    const flush = (): void => {
-      // Consecutive same-font words are emitted as one text run per font span.
-      let cursorX = x;
-      let span: Word[] = [];
-      const flushSpan = (): void => {
-        if (span.length === 0) return;
-        const text = span.map((w) => w.text).join(' ');
-        ensure(gap);
-        page.push(`BT /${span[0]!.font} ${size} Tf ${cursorX} ${y} Td (${pdfEscape(text)}) Tj ET`);
-        cursorX += (text.length + 1) * size * 0.5;
-        span = [];
-      };
-      for (const word of line) {
-        if (span.length > 0 && span[0]!.font !== word.font) flushSpan();
-        span.push(word);
-      }
-      flushSpan();
+  const emitRuns = (runs: Run[], size: number, x: number, gap: number): void => {
+    const spans = runs.map(({ text, bold, italic, code }): PdfSpan => ({ text, font: code ? 'F3' : bold ? 'F2' : italic ? 'F4' : 'F1' }));
+    for (const line of wrapPdfSpans(spans, size, 556 - x)) {
+      ensure(gap);
+      const styled = line.map(({ font, text }) => `/${font} ${size} Tf (${pdfEscape(text)}) Tj`).join(' ');
+      page.push(`BT ${x} ${y} Td ${styled} ET`);
       y -= gap;
-      line = [];
-      length = 0;
-    };
-    for (const word of words) {
-      if (length > 0 && length + word.text.length + 1 > maxChars) flush();
-      line.push(word);
-      length += word.text.length + 1;
     }
-    flush();
   };
 
   // Raster images referenced by image blocks, embedded as JPEG XObjects.
@@ -262,8 +219,9 @@ function generatePdf(spec: GeneratedArtifactSpec, images: ArtifactImages): Buffe
     if (block.kind === 'image') {
       const found = block.imageId !== undefined ? pdfImages.get(block.imageId) : undefined;
       if (found === undefined) { emit('(diagram)', 'F4', 10, 56, 16); y -= 4; } else {
-        const width = Math.min(500, found.data.width);
-        const height = Math.min(330, width * (found.data.height / Math.max(1, found.data.width)));
+        const scale = Math.min(1, 500 / found.data.width, 330 / found.data.height);
+        const width = found.data.width * scale;
+        const height = found.data.height * scale;
         ensure(height + 10);
         page.push(`q ${width} 0 0 ${height} 56 ${y - height} cm /${imageName(block.imageId!)} Do Q`);
         y -= height + 8;
@@ -271,49 +229,56 @@ function generatePdf(spec: GeneratedArtifactSpec, images: ArtifactImages): Buffe
     } else if (block.kind === 'heading') {
       const size = block.level === 1 ? 20 : block.level === 2 ? 15 : 12.5;
       y -= block.level === 1 ? 2 : 8;
-      emitRuns(block.runs.map((r) => ({ ...r, bold: true })), size, 56, size + 8, Math.floor(500 / (size * 0.52)));
+      emitRuns(block.runs.map((r) => ({ ...r, bold: true })), size, 56, size + 8);
       y -= 3;
     } else if (block.kind === 'paragraph') {
-      emitRuns(block.runs, 11, 56, 17, 88);
+      emitRuns(block.runs, 11, 56, bodyLeading);
       y -= 5;
     } else if (block.kind === 'bullet' || block.kind === 'numbered') {
       const markerX = 56 + block.level * 18;
-      ensure(17);
-      page.push(`BT /F1 11 Tf ${markerX} ${y} Td (${block.kind === 'bullet' ? '\\267' : pdfEscape(block.marker)}) Tj ET`);
-      emitRuns(block.runs, 11, markerX + 16, 17, 88 - block.level * 3 - 3);
+      ensure(bodyLeading);
+      page.push(`BT /F1 11 Tf ${markerX} ${y} Td (${pdfEscape(block.kind === 'bullet' ? '•' : block.marker)}) Tj ET`);
+      emitRuns(block.runs, 11, markerX + 16, bodyLeading);
       y -= 2;
     } else if (block.kind === 'quote') {
-      emitRuns(block.runs.map((r) => ({ ...r, italic: true })), 11, 72, 17, 82);
+      emitRuns(block.runs.map((r) => ({ ...r, italic: true })), 11, 72, bodyLeading);
       y -= 5;
     } else if (block.kind === 'rule') {
       ensure(14);
       page.push(`0.75 G 56 ${y + 4} m 556 ${y + 4} l S 0 G`);
       y -= 12;
     } else if (block.kind === 'code') {
+      const charsPerLine = Math.floor((556 - 58) / pdfTextWidth('0', 'F3', 8.5));
       for (const line of block.lines) {
-        for (const part of wrapPlain(line.replace(/\t/g, '  '), 92)) {
+        for (const part of wrapPdfCodeLine(line, charsPerLine)) {
           ensure(13);
-          page.push(`0.94 G 52 ${y - 3} 508 13 re f 0 G`);
-          emit(part === '' ? ' ' : part, 'F3', 8.5, 58, 13);
+          page.push(`0.94 g 52 ${y - 3} 508 13 re f 0 g`);
+          emit(part, 'F3', 8.5, 58, 13);
         }
       }
       y -= 6;
     } else if (block.kind === 'table') {
-      const columns = Math.max(block.header.length, ...block.rows.map((r) => r.length), 1);
-      const widths: number[] = Array.from({ length: columns }, (_, c) =>
-        Math.max(block.header[c]?.length ?? 0, ...block.rows.map((r) => r[c]?.length ?? 0), 3));
-      const total = widths.reduce((a, b) => a + b, 0);
-      const chars = widths.map((w) => Math.max(3, Math.floor((w / total) * 96)));
-      const drawRow = (cells: string[], font: string): void => {
-        const wrapped = cells.map((cell, c) => wrapPlain(cell, chars[c] ?? 10));
+      const columns = block.rows.reduce((count, row) => Math.max(count, row.length), block.header.length);
+      const gap = Math.min(10, 125 / columns);
+      const available = 500 - gap * (columns - 1);
+      const minimum = Math.min(35, available / (2 * columns));
+      const preferred = Array.from({ length: columns }, (_, column) => Math.min(250,
+        block.rows.reduce((width, row) => Math.max(width, pdfTextWidth(row[column] ?? '', 'F1', 8)),
+          Math.max(minimum, pdfTextWidth(block.header[column] ?? '', 'F2', 8))),
+      ));
+      const total = preferred.reduce((sum, width) => sum + width, 0);
+      const widths = preferred.map((width) => minimum + width / total * (available - minimum * columns));
+      const drawRow = (cells: string[], font: PdfFont): void => {
+        const wrapped = cells.map((text, column) => [...wrapPdfSpans([{ text, font }], 8, widths[column]!)]);
         const height = Math.max(1, ...wrapped.map((w) => w.length));
+        if (height * 13 + 3 <= 680) ensure(height * 13 + 3);
         for (let lineIndex = 0; lineIndex < height; lineIndex += 1) {
           ensure(13);
           let cursorX = 56;
           for (let c = 0; c < columns; c += 1) {
-            const text = wrapped[c]?.[lineIndex] ?? '';
+            const text = wrapped[c]?.[lineIndex]?.[0]?.text ?? '';
             if (text !== '') page.push(`BT /${font} 8 Tf ${cursorX} ${y} Td (${pdfEscape(text)}) Tj ET`);
-            cursorX += (chars[c] ?? 10) * 4.8 + 6;
+            cursorX += widths[c]! + gap;
           }
           y -= 13;
         }
@@ -328,10 +293,8 @@ function generatePdf(spec: GeneratedArtifactSpec, images: ArtifactImages): Buffe
   pages.push(page);
   // ids: 1 catalog, 2 pages, 3-6 fonts, 7.. image XObjects, then page objs
   const bodies: (string | Buffer)[] = ['', '',
-    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
-    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>',
-    '<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>',
-    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique >>'];
+    ...['Helvetica', 'Helvetica-Bold', 'Courier', 'Helvetica-Oblique'].map((font) =>
+      `<< /Type /Font /Subtype /Type1 /BaseFont /${font} /Encoding /WinAnsiEncoding >>`)];
   const imageIds = new Map<string, number>();
   for (const [imageId, found] of pdfImages) {
     const objectId = bodies.length + 1;

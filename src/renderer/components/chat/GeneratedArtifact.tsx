@@ -255,52 +255,53 @@ function extractSvg(fragment: string): string | null {
   return match !== null ? match[0] : fragment.trim().startsWith('<svg') ? fragment.trim() : null;
 }
 
+/** Diagram images use data URLs, which the renderer's img-src policy allows. */
+async function loadDiagramImage(src: string, errorMessage: string): Promise<HTMLImageElement> {
+  const image = new Image();
+  await new Promise<void>((resolve, reject) => {
+    const timer = window.setTimeout(() => { reject(new Error('Diagram render timed out')); }, 10_000);
+    image.onload = () => { window.clearTimeout(timer); resolve(); };
+    image.onerror = () => { window.clearTimeout(timer); reject(new Error(errorMessage)); };
+    image.src = src;
+  });
+  return image;
+}
+
 /** Load one standalone SVG text as an image and paint it to a raster. */
 async function paintSvg(svgText: string, kind: GeneratedArtifactSpec['kind']): Promise<ArtifactImageData> {
-  const url = URL.createObjectURL(new Blob([svgText], { type: 'image/svg+xml' }));
+  const image = await loadDiagramImage(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgText)}`, 'Could not render a diagram');
+  const naturalWidth = image.naturalWidth > 0 ? image.naturalWidth : 1200;
+  const naturalHeight = image.naturalHeight > 0 ? image.naturalHeight : 800;
+  const scale = Math.min(1, 1400 / naturalWidth);
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(naturalWidth * scale));
+  canvas.height = Math.max(1, Math.round(naturalHeight * scale));
+  const ctx = canvas.getContext('2d');
+  if (ctx === null) throw new Error('Image canvas is unavailable');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+  // Crop surrounding white so the diagram embeds at full size.
+  let outCanvas = canvas;
   try {
-    const image = new Image();
-    await new Promise<void>((resolve, reject) => {
-      const timer = window.setTimeout(() => { reject(new Error('Diagram render timed out')); }, 10_000);
-      image.onload = () => { window.clearTimeout(timer); resolve(); };
-      image.onerror = () => { window.clearTimeout(timer); reject(new Error('Could not render a diagram')); };
-      image.src = url;
-    });
-    const naturalWidth = image.naturalWidth > 0 ? image.naturalWidth : 1200;
-    const naturalHeight = image.naturalHeight > 0 ? image.naturalHeight : 800;
-    const scale = Math.min(1, 1400 / naturalWidth);
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(naturalWidth * scale));
-    canvas.height = Math.max(1, Math.round(naturalHeight * scale));
-    const ctx = canvas.getContext('2d');
-    if (ctx === null) throw new Error('Image canvas is unavailable');
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
-    // Crop surrounding white so the diagram embeds at full size, not as a
-    // small card inside a big white frame.
-    let outCanvas = canvas;
-    try {
-      const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
-      const bounds = contentBounds(pixels.data, canvas.width, canvas.height, 12);
-      if (bounds !== null && (bounds.width < canvas.width || bounds.height < canvas.height)) {
-        outCanvas = document.createElement('canvas');
-        outCanvas.width = bounds.width;
-        outCanvas.height = bounds.height;
-        const outCtx = outCanvas.getContext('2d');
-        if (outCtx !== null) {
-          outCtx.fillStyle = '#ffffff';
-          outCtx.fillRect(0, 0, bounds.width, bounds.height);
-          outCtx.drawImage(canvas, bounds.x, bounds.y, bounds.width, bounds.height, 0, 0, bounds.width, bounds.height);
-        }
+    const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const bounds = contentBounds(pixels.data, canvas.width, canvas.height, 12);
+    if (bounds !== null && (bounds.width < canvas.width || bounds.height < canvas.height)) {
+      const cropped = document.createElement('canvas');
+      cropped.width = bounds.width;
+      cropped.height = bounds.height;
+      const outCtx = cropped.getContext('2d');
+      if (outCtx !== null) {
+        outCtx.fillStyle = '#ffffff';
+        outCtx.fillRect(0, 0, bounds.width, bounds.height);
+        outCtx.drawImage(canvas, bounds.x, bounds.y, bounds.width, bounds.height, 0, 0, bounds.width, bounds.height);
+        outCanvas = cropped;
       }
-    } catch { /* keep the uncropped paint */ }
-    const mime = kind === 'pdf' ? 'image/jpeg' : 'image/png';
-    const dataUrl = outCanvas.toDataURL(mime, 0.92);
-    return { dataBase64: dataUrl.slice(dataUrl.indexOf(',') + 1), width: outCanvas.width, height: outCanvas.height };
-  } finally {
-    URL.revokeObjectURL(url);
-  }
+    }
+  } catch { /* keep the uncropped paint */ }
+  const mime = kind === 'pdf' ? 'image/jpeg' : 'image/png';
+  const dataUrl = outCanvas.toDataURL(mime, 0.92);
+  return { dataBase64: dataUrl.slice(dataUrl.indexOf(',') + 1), width: outCanvas.width, height: outCanvas.height };
 }
 
 /**
@@ -319,21 +320,17 @@ async function rasterizeSvg(fragment: string, kind: GeneratedArtifactSpec['kind'
   const painted = await window.conductor.artifacts.rasterize(html);
   if (kind !== 'pdf') return painted;
   // The capture is PNG; PDFs embed JPEG — repaint it through a canvas.
-  const url = URL.createObjectURL(new Blob([Uint8Array.from(atob(painted.dataBase64), (c) => c.charCodeAt(0))], { type: 'image/png' }));
-  try {
-    const image = new Image();
-    await new Promise<void>((resolve, reject) => { image.onload = () => { resolve(); }; image.onerror = () => { reject(new Error('Could not convert diagram')); }; image.src = url; });
-    const canvas = document.createElement('canvas');
-    canvas.width = painted.width;
-    canvas.height = painted.height;
-    const ctx = canvas.getContext('2d');
-    if (ctx === null) throw new Error('Image canvas is unavailable');
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(image, 0, 0);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
-    return { dataBase64: dataUrl.slice(dataUrl.indexOf(',') + 1), width: painted.width, height: painted.height };
-  } finally { URL.revokeObjectURL(url); }
+  const image = await loadDiagramImage(`data:image/png;base64,${painted.dataBase64}`, 'Could not convert diagram');
+  const canvas = document.createElement('canvas');
+  canvas.width = painted.width;
+  canvas.height = painted.height;
+  const ctx = canvas.getContext('2d');
+  if (ctx === null) throw new Error('Image canvas is unavailable');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(image, 0, 0);
+  const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
+  return { dataBase64: dataUrl.slice(dataUrl.indexOf(',') + 1), width: painted.width, height: painted.height };
 }
 
 /**
