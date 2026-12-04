@@ -4,6 +4,7 @@ import type { SecretInfo } from '@shared/integrations-contract';
 import { relativeTime } from '../../lib/time';
 import { Button, EmptyState } from '../ui/primitives';
 import { KeyIcon } from '../ui/icons';
+import { SlackPanel } from '../agents/SlackPanel';
 
 // Stored credentials (Keychain items Conductor created; values are never
 // shown) and consents for providers other than the agent CLIs.
@@ -25,6 +26,9 @@ export function IntegrationSettings(): React.JSX.Element {
 
   return (
     <div className="flex flex-col gap-8">
+      <section aria-label="Slack Bot" className="rounded-xl border border-border bg-card/40 p-4">
+        <SlackPanel />
+      </section>
       <section aria-label="Stored credentials" className="flex flex-col gap-3">
         <div>
           <h2 className="text-base font-semibold text-foreground">Stored credentials</h2>

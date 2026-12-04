@@ -129,6 +129,11 @@ const integrations: IntegrationsBridge = {
     connect: (input) => invoke('mail.connect', input),
     disconnect: () => invoke('mail.disconnect'),
   },
+  slack: {
+    status: () => invoke('slack.status'),
+    connect: (input) => invoke('slack.connect', input),
+    disconnect: () => invoke('slack.disconnect'),
+  },
   threadTiers: {
     get: () => invoke('threadTiers.get'),
     put: (key, pref) => invoke('threadTiers.put', { key, pref }),

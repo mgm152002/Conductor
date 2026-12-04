@@ -10,11 +10,15 @@ export const DEFAULT_MAX_ROUNDS = 3;
 /** The two verdicts a review step's reply settles on. */
 export type ReviewVerdict = 'approve' | 'revise';
 export type FlowNodeKind = 'agent' | 'reply' | 'review';
+/** Which channel a reply or review step listens on ('auto' uses whichever of email/Slack was used). */
+export type FlowWaitChannel = 'auto' | 'email' | 'slack';
 
 export interface FlowNode {
   id: string;
-  /** An agent step does work; a reply step pauses the flow until the user answers by email; a review step waits for a verdict and can send the work back. */
+  /** An agent step does work; a reply step pauses the flow until the user answers; a review step waits for a verdict and can send the work back. */
   kind?: FlowNodeKind;
+  /** Reply and review steps: which channel to wait on (default 'auto' = email or Slack). */
+  channel?: FlowWaitChannel;
   /** The agent that does the step (empty for a reply or review step). */
   agentId: string;
   /** Review steps: selecting a CLI enables agent-directed feedback routing. */
@@ -98,7 +102,7 @@ export const FlowInputSchema = z.object({
   name: z.string().trim().min(1).max(80),
   input: z.string().max(10_000).default(''),
   nodes: z.array(z.object({
-    id, kind: z.enum(['agent', 'reply', 'review']).optional(), agentId: z.string().max(64), waitHours: z.number().int().min(1).max(24 * 14).optional(),
+    id, kind: z.enum(['agent', 'reply', 'review']).optional(), channel: z.enum(['auto', 'email', 'slack']).optional(), agentId: z.string().max(64), waitHours: z.number().int().min(1).max(24 * 14).optional(),
     cli: z.string().regex(/^[\w:.-]{1,200}$/).optional(), model: z.string().regex(/^[\w./:@-]{1,100}$/).optional(), effort: z.string().regex(/^[a-z]{2,12}$/).optional(),
     loopTo: id.optional(), maxRounds: z.number().int().min(1).max(10).optional(), onTimeout: z.enum(['fail', 'approve']).optional(),
     prompt: z.string().max(10_000), x: z.number().finite(), y: z.number().finite(),

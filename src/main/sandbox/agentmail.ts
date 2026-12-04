@@ -107,17 +107,51 @@ export class AgentMail {
   // ---- what agents do -------------------------------------------------------
 
   /** Write to the user. Agents can only write to the owner, so a page they read can't turn the inbox against someone else. */
-  async send(subject: string, body: string, taskId?: string): Promise<string> {
+  async send(subject: string, body: string, taskId?: string, options?: { threadId?: string; replyToMessageId?: string }): Promise<string> {
+    const result = await this.sendWithMeta(subject, body, taskId, options);
+    return result.summary;
+  }
+
+  /** Send (or reply inside an existing thread) and return the thread/message ids so a workflow run stays in one thread. */
+  async sendWithMeta(
+    subject: string,
+    body: string,
+    taskId?: string,
+    options?: { threadId?: string; replyToMessageId?: string },
+  ): Promise<{ summary: string; threadId: string; messageId: string }> {
     const saved = this.need();
     if (saved.owner === '') throw new Error('No address to write to is set.');
-    const sent = await this.api('POST', `/inboxes/${encodeURIComponent(saved.inboxId)}/messages/send`, saved.apiKey, { to: saved.owner, subject: subject.slice(0, 200) || '(no subject)', text: body.slice(0, 60_000) });
-    const thread = text(sent['thread_id']);
-    if (taskId !== undefined && thread !== '') {
-      saved.threads[taskId] = [...new Set([...(saved.threads[taskId] ?? []), thread])];
+    let sent: Json;
+    if (options?.replyToMessageId !== undefined && options.replyToMessageId !== '') {
+      try {
+        sent = await this.api(
+          'POST',
+          `/inboxes/${encodeURIComponent(saved.inboxId)}/messages/${encodeURIComponent(options.replyToMessageId)}/reply`,
+          saved.apiKey,
+          { text: body.slice(0, 60_000) },
+        );
+      } catch {
+        sent = await this.api('POST', `/inboxes/${encodeURIComponent(saved.inboxId)}/messages/send`, saved.apiKey, {
+          to: saved.owner,
+          subject: subject.slice(0, 200) || '(no subject)',
+          text: body.slice(0, 60_000),
+        });
+      }
+    } else {
+      sent = await this.api('POST', `/inboxes/${encodeURIComponent(saved.inboxId)}/messages/send`, saved.apiKey, {
+        to: saved.owner,
+        subject: subject.slice(0, 200) || '(no subject)',
+        text: body.slice(0, 60_000),
+      });
+    }
+    const threadId = text(sent['thread_id']) || (options?.threadId ?? '');
+    const messageId = text(sent['message_id']) || (options?.replyToMessageId ?? '');
+    if (taskId !== undefined && threadId !== '') {
+      saved.threads[taskId] = [...new Set([...(saved.threads[taskId] ?? []), threadId])];
       for (const old of Object.keys(saved.threads).slice(0, Math.max(0, Object.keys(saved.threads).length - KEEP_THREADS))) delete saved.threads[old];
       this.persist();
     }
-    return `Sent to ${saved.owner}.`;
+    return { summary: `Sent to ${saved.owner}.`, threadId, messageId };
   }
 
   /** Threads the given tasks started, to tell which reply answers which run. */

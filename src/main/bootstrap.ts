@@ -41,6 +41,8 @@ import { ContextEngine } from './domain/context-engine';
 import { MemoryEngine } from './domain/memory-engine';
 import { Mem0Client } from './domain/mem0-client';
 import { AgentMail } from './sandbox/agentmail';
+import { SlackBot } from './sandbox/slack-bot';
+import { SlackAgentBridge } from './sandbox/slack-agent-bridge';
 import { AGENT_SECRET_ALL, agentSecretOwner, BROWSER_PREFERENCE_KEY, DEVICE_CHROME_PROFILE_KEY, DEVICE_CHROME_VISIBLE_KEY, browserPreferenceOf } from '@shared/sandbox-agents';
 import { DeviceChrome } from './sandbox/device-chrome';
 import { AgentFlowService } from './sandbox/flow-service';
@@ -200,6 +202,7 @@ export async function bootstrap(): Promise<AppServices> {
   const dataControl = new DataControlService(store, settings, audit, externalFlowEvents);
   const context = new ContextEngine(store);
   const agentMail = new AgentMail({ file: join(app.getPath('userData'), 'agentmail.json') });
+  const slackBot = new SlackBot({ file: join(app.getPath('userData'), 'slackbot.json') });
   const mem0 = new Mem0Client({ connectionFile: join(app.getPath('userData'), 'mem0-connection.json') });
   const memory = new MemoryEngine(store, Date.now, mem0);
   const persistentContext = new PersistentContextProvider(store, Date.now, memory);
@@ -352,6 +355,7 @@ export async function bootstrap(): Promise<AppServices> {
     cliAvailable: (id) => registry.has(id) && registry.resolve(id).record.available,
     mem0,
     mail: agentMail,
+    slack: slackBot,
     sharedKnowledge: new SharedKnowledgeSync({ mem0, sources: async () => {
       const out: Array<{ namespace: string; files: Array<{ path: string; content: string }> }> = [];
       for (const volume of await sandboxes.dataVolumes()) {
@@ -733,10 +737,14 @@ export async function bootstrap(): Promise<AppServices> {
   });
   runnerRef = runner;
   sandboxAgents.setTaskCreator((input) => runner.create(input));
-  const flows = new AgentFlowService({ store, mail: agentMail, agents: sandboxAgents, workspaceId: () => sandboxAgents.agentWorkspaceId() });
+  const flows = new AgentFlowService({ store, mail: agentMail, slack: slackBot, agents: sandboxAgents, workspaceId: () => sandboxAgents.agentWorkspaceId() });
   sandboxAgents.setOutsideAgent((taskId) => flows.agentIdForTask(taskId));
   flows.setTaskCanceller((taskId) => canceller.cancelTask(taskId));
   sandboxAgents.setSandboxScope((taskId) => flows.sandboxScopeFor(taskId));
+  sandboxAgents.setRunThread({
+    get: (taskId) => flows.runThreadForTask(taskId),
+    record: (taskId, patch) => { flows.recordRunThread(taskId, patch); },
+  });
   flows.setTaskCreator((input) => runner.create(input));
   sandboxAgents.setMessageQueue((input) => runner.enqueueMessage(input));
   sandboxAgents.setGroupPlanner((prompt) => groupPlanner.ask('Planning a group message', prompt, 'Read-only. Do not use tools, run commands, or edit files. Reply with the JSON object only.'));
@@ -745,12 +753,29 @@ export async function bootstrap(): Promise<AppServices> {
     if (task === undefined) return '';
     return buildTimeline(task, taskQueries.details(taskId)).filter((item) => item.kind === 'assistant').map((item) => item.text).join('\n\n');
   });
+  const slackBridge = new SlackAgentBridge({
+    file: join(app.getPath('userData'), 'slack-agent-threads.json'),
+    slack: slackBot,
+    agents: sandboxAgents,
+    listClis: () => registry.listAdapters().map((entry) => ({ id: entry.id, name: entry.name, available: entry.available })),
+    workspaceId: () => sandboxAgents.agentWorkspaceId(),
+    isWorkflowThread: (threadTs) => flows.handlesSlackThread(threadTs),
+  });
+  slackBridge.setTaskCreator((input) => runner.create(input));
+  slackBridge.setReplyReader((taskId) => {
+    const task = stateMachine.getTask(taskId);
+    return task === undefined ? '' : buildTimeline(task, taskQueries.details(taskId)).filter((item) => item.kind === 'assistant').map((item) => item.text).join('\n\n');
+  });
   // A group's parts that wait on another member start when that member's task ends.
   // The final state arrives as a task update (not when the step settles), so listen for it.
   taskEvents.subscribe((channel, payload) => {
     if (channel !== 'task.updated') return;
     const task = payload as Task | undefined;
-    if (task !== undefined && typeof task.id === 'string') { void sandboxAgents.taskSettled(task).catch(() => undefined); void flows.taskSettled(task).catch(() => undefined); }
+    if (task !== undefined && typeof task.id === 'string') {
+      void sandboxAgents.taskSettled(task).catch(() => undefined);
+      void flows.taskSettled(task).catch(() => undefined);
+      void slackBridge.taskSettled(task).catch(() => undefined);
+    }
   });
   flows.setFeedbackRouter(({ prompt, cli, model, effort }) => groupPlanner.generateText(prompt, 'Route workflow feedback', { agentId: cli, ...(model !== undefined ? { model } : {}), ...(effort !== undefined ? { effort } : {}) }));
   flows.setPlanner((prompt) => groupPlanner.ask('Drafting a flow', prompt, 'Read-only. Do not use tools, run commands, or edit files. Reply with the JSON object only.'));
@@ -758,8 +783,8 @@ export async function bootstrap(): Promise<AppServices> {
     const task = stateMachine.getTask(taskId);
     return task === undefined ? '' : buildTimeline(task, taskQueries.details(taskId)).filter((item) => item.kind === 'assistant').map((item) => item.text).join('\n\n');
   });
-  void flows.reconcile().then(() => { flows.start(); }).catch(() => { flows.start(); });
-  app.once('before-quit', () => { flows.stop(); });
+  void flows.reconcile().then(() => { flows.start(); slackBridge.start(); }).catch(() => { flows.start(); slackBridge.start(); });
+  app.once('before-quit', () => { flows.stop(); slackBridge.stop(); });
   sandboxAgents.setThreadDeleter((threadId) => deleteThread({ store, storage, attachments, audit, flushMemories: () => memory.synchronize() }, threadId));
   // Group threads left behind by a group deleted earlier no longer show up as members' own chats.
   void sandboxAgents.purgeOrphanGroupThreads().then(() => sandboxAgents.reconcileGroupSteps()).catch(() => undefined);
@@ -893,7 +918,7 @@ export async function bootstrap(): Promise<AppServices> {
     sandboxEndpoint: (agentId) => sandboxes.endpoint(agentId),
   });
   app.once('before-quit', () => { void phone.stop(); });
-  registerIntegrationHandlers({router,registry,secrets:secretStore,mcp,cliMcp,sandboxes,phone,tiers,sandboxAgents,flows,mail:agentMail,deviceChrome,remote:remoteHosts,assistant,learning:selfLearning,learningLoop,learningCron,modelCatalogs,workingStyle,workingStyleWriter,startInterview:()=>startWorkingStyleInterview({registry,chat})});
+  registerIntegrationHandlers({router,registry,secrets:secretStore,mcp,cliMcp,sandboxes,phone,tiers,sandboxAgents,flows,mail:agentMail,slack:slackBot,deviceChrome,remote:remoteHosts,assistant,learning:selfLearning,learningLoop,learningCron,modelCatalogs,workingStyle,workingStyleWriter,startInterview:()=>startWorkingStyleInterview({registry,chat})});
   registerAutomationHandlers({router,store,workflows,skills,
     startWorkflow: async (input) => {
       const workflow = workflows.get(input.workflowId,input.version);

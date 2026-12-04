@@ -5,8 +5,9 @@ import type { Store } from '../db/types';
 import { nextCronRun } from './cron';
 import type { TaskCreator, ReplyReader } from './sandbox-agents';
 import { draftPrompt, parseDraft } from './flow-draft';
-import { applyFeedbackDecision, feedbackPrompt, parseFeedbackDecision } from './flow-feedback';
+import { applyFeedbackDecision, feedbackPrompt, feedbackRetryPrompt, safeParseFeedbackDecision } from './flow-feedback';
 import type { AgentMail, MailMessage } from './agentmail';
+import type { SlackBot, SlackMessage } from './slack-bot';
 
 const SETTLED = new Set(['COMPLETED', 'FAILED', 'CANCELLED', 'BLOCKED', 'RECOVERABLE_INTERRUPTION']);
 const MAX_HANDOFF = 6_000;
@@ -20,7 +21,25 @@ export const flowSandboxKey = (flowId: string): string => `${FLOW_SANDBOX_PREFIX
 interface FlowRow { id: string; name: string; input: string; nodes: string; edges: string; schedule: string | null; next_run_at: string | null; last_run_at: string | null; created_at: string; updated_at: string }
 interface RunRow { id: string; flow_id: string; trigger: 'manual' | 'schedule'; status: FlowRun['status']; input: string; definition: string; started_at: string; finished_at: string | null }
 interface NodeRow { run_id: string; node_id: string; status: FlowNodeStatus; task_id: string | null; output: string; note: string; started_at: string | null; rounds: number; branch: string | null; pending_input: string | null }
-interface Definition { name: string; nodes: FlowExecutionNode[]; edges: FlowEdge[]; feedbackMessages?: string[] }
+export interface RunThreadState {
+  mailThreadId?: string;
+  mailReplyMessageId?: string;
+  mailSubject?: string;
+  slackThreadTs?: string;
+}
+
+export interface RunThreadContext extends RunThreadState {
+  runId: string;
+}
+
+interface Definition {
+  name: string;
+  nodes: FlowExecutionNode[];
+  edges: FlowEdge[];
+  feedbackMessages?: string[];
+  /** Shared thread ids for this workflow run so all agent messages & confirmations stay in one thread. */
+  thread?: RunThreadState;
+}
 
 /** Reply and review steps both pause the flow on an email from the user. */
 const isWaitKind = (kind: FlowExecutionNode['kind']): kind is 'reply' | 'review' => kind === 'reply' || kind === 'review';
@@ -61,6 +80,8 @@ export interface FlowServiceDeps {
   workspaceId: () => string;
   /** The email inbox reply steps wait on. */
   mail?: AgentMail;
+  /** Optional Slack bot for posting in workflow threads and receiving review/reply messages. */
+  slack?: SlackBot;
   now?: () => Date;
 }
 
@@ -104,6 +125,7 @@ export class AgentFlowService {
   private readonly runLocks = new Map<string, Promise<void>>();
   private timer: ReturnType<typeof setInterval> | undefined;
   private stopMail: (() => void) | undefined;
+  private stopSlack: (() => void) | undefined;
 
   constructor(private readonly deps: FlowServiceDeps) {}
 
@@ -181,6 +203,8 @@ export class AgentFlowService {
     if (this.timer !== undefined) return;
     this.stopMail = this.deps.mail?.onMessage((message) => { void this.mailArrived(message).catch(() => undefined); });
     this.deps.mail?.listen();
+    this.stopSlack = this.deps.slack?.onMessage((message) => { void this.slackArrived(message).catch(() => undefined); });
+    this.deps.slack?.listen();
     void this.tick();
     this.timer = setInterval(() => { void this.tick(); }, TICK_MS);
     this.timer.unref();
@@ -192,6 +216,9 @@ export class AgentFlowService {
     this.stopMail?.();
     this.stopMail = undefined;
     this.deps.mail?.stop();
+    this.stopSlack?.();
+    this.stopSlack = undefined;
+    this.deps.slack?.stop();
   }
 
   async tick(): Promise<void> {
@@ -222,6 +249,59 @@ export class AgentFlowService {
     if (row === undefined) return undefined;
     const agentId = parse<Definition>(row.definition, { name: '', nodes: [], edges: [] }).nodes.find((node) => node.id === row.node_id)?.agentId;
     return agentId === undefined || agentId === '' ? undefined : agentId;
+  }
+
+  /** Shared thread context for the workflow run owning `taskId`, so all agents post in one thread. */
+  runThreadForTask(taskId: string): RunThreadContext | undefined {
+    const row = this.db.prepare('SELECT r.id, r.definition FROM agent_flow_run_nodes n JOIN agent_flow_runs r ON r.id = n.run_id WHERE n.task_id = ?').get(taskId) as { id: string; definition: string } | undefined;
+    if (row === undefined) return undefined;
+    const def = parse<Definition>(row.definition, { name: '', nodes: [], edges: [] });
+    return { runId: row.id, ...def.thread };
+  }
+
+  /** Persist a workflow run's email/Slack thread ids once any step posts or receives a reply in that run. */
+  recordRunThread(taskId: string, patch: Partial<RunThreadState>): void {
+    const row = this.db.prepare('SELECT r.id FROM agent_flow_run_nodes n JOIN agent_flow_runs r ON r.id = n.run_id WHERE n.task_id = ?').get(taskId) as { id: string } | undefined;
+    if (row === undefined) return;
+    this.updateRunThread(row.id, patch);
+  }
+
+  private updateRunThread(runId: string, patch: Partial<RunThreadState>): void {
+    const row = this.db.prepare('SELECT definition FROM agent_flow_runs WHERE id = ?').get(runId) as { definition: string } | undefined;
+    if (row === undefined) return;
+    const def = parse<Definition>(row.definition, { name: '', nodes: [], edges: [] });
+    const prev = def.thread ?? {};
+    const next: RunThreadState = {
+      ...prev,
+      ...(patch.mailThreadId !== undefined && patch.mailThreadId !== '' ? { mailThreadId: prev.mailThreadId ?? patch.mailThreadId } : {}),
+      ...(patch.mailReplyMessageId !== undefined && patch.mailReplyMessageId !== '' ? { mailReplyMessageId: patch.mailReplyMessageId } : {}),
+      ...(patch.mailSubject !== undefined && patch.mailSubject !== '' ? { mailSubject: prev.mailSubject ?? patch.mailSubject } : {}),
+      ...(patch.slackThreadTs !== undefined && patch.slackThreadTs !== '' ? { slackThreadTs: prev.slackThreadTs ?? patch.slackThreadTs } : {}),
+    };
+    def.thread = next;
+    this.db.prepare('UPDATE agent_flow_runs SET definition = ? WHERE id = ?').run(JSON.stringify(def), runId);
+  }
+
+  /** Send a review step's action confirmation back into the workflow run's active Slack and/or email thread. */
+  private async sendReviewConfirmation(runId: string, definition: Definition, message: string): Promise<void> {
+    const row = this.db.prepare('SELECT definition FROM agent_flow_runs WHERE id = ?').get(runId) as { definition: string } | undefined;
+    const latest = row !== undefined ? parse<Definition>(row.definition, definition) : definition;
+    const thread = latest.thread;
+    const slack = this.deps.slack;
+    if (slack !== undefined && slack.status().configured && thread?.slackThreadTs !== undefined && thread.slackThreadTs !== '') {
+      await slack.send(message, undefined, { threadTs: thread.slackThreadTs }).catch(() => undefined);
+    }
+    const mail = this.deps.mail;
+    if (mail !== undefined && mail.status().configured && thread?.mailThreadId !== undefined && thread.mailThreadId !== '') {
+      const subject = thread.mailSubject !== undefined ? (thread.mailSubject.startsWith('Re:') ? thread.mailSubject : `Re: ${thread.mailSubject}`) : `Re: ${latest.name || 'Workflow review'}`;
+      const sent = await mail.sendWithMeta(subject, message, undefined, {
+        threadId: thread.mailThreadId,
+        ...(thread.mailReplyMessageId !== undefined ? { replyToMessageId: thread.mailReplyMessageId } : {}),
+      }).catch(() => undefined);
+      if (sent !== undefined && sent.messageId !== '') {
+        this.updateRunThread(runId, { mailReplyMessageId: sent.messageId });
+      }
+    }
   }
 
   /** Stop a run: cancel the steps that are working, skip the ones still waiting. */
@@ -360,15 +440,46 @@ export class AgentFlowService {
               void Promise.resolve().then(() => this.replyReceived(target, reply.replace(/^Subject:[^\n]*\n/, ''), reply)).catch(() => undefined);
               continue;
             }
-            // Waiting only makes sense if the step before really emailed the user.
+            // Waiting only makes sense if the step before really messaged the user on email or Slack.
             const sources = incoming.map((edge) => states.get(edge.from)?.task_id).filter((id): id is string => typeof id === 'string');
+            const channel = node.channel ?? 'auto';
             const mail = this.deps.mail;
-            if (mail === undefined || !mail.status().configured) { this.db.prepare("UPDATE agent_flow_run_nodes SET status = 'failed', note = ? WHERE run_id = ? AND node_id = ?").run('Email is not connected, so there is nothing to wait for.', runId, node.id); continue; }
-            if (mail.threadsFor(sources).length === 0) { this.db.prepare("UPDATE agent_flow_run_nodes SET status = 'failed', note = ? WHERE run_id = ? AND node_id = ?").run('The step before this one never sent you an email, so there is no reply to wait for.', runId, node.id); continue; }
+            const slack = this.deps.slack;
+            const mailReady = channel !== 'slack' && mail !== undefined && mail.status().configured;
+            const slackReady = channel !== 'email' && slack !== undefined && slack.status().configured;
+            if (!mailReady && !slackReady) {
+              const label = channel === 'slack' ? 'Slack is' : channel === 'email' ? 'Email is' : 'Neither Email nor Slack is';
+              this.db.prepare("UPDATE agent_flow_run_nodes SET status = 'failed', note = ? WHERE run_id = ? AND node_id = ?").run(`${label} connected, so there is nothing to wait for.`, runId, node.id);
+              continue;
+            }
+            const mailThreads = mailReady ? [...new Set([...(definition.thread?.mailThreadId ? [definition.thread.mailThreadId] : []), ...mail.threadsFor(sources)])] : [];
+            const slackThreads = slackReady ? [...new Set([...(definition.thread?.slackThreadTs ? [definition.thread.slackThreadTs] : []), ...slack.threadsFor(sources)])] : [];
+            if (mailThreads.length === 0 && slackThreads.length === 0) {
+              const targetLabel = channel === 'slack' ? 'a Slack message' : channel === 'email' ? 'an email' : 'an email or Slack message';
+              this.db.prepare("UPDATE agent_flow_run_nodes SET status = 'failed', note = ? WHERE run_id = ? AND node_id = ?").run(`The step before this one never sent you ${targetLabel}, so there is no reply to wait for.`, runId, node.id);
+              continue;
+            }
+            if (mailThreads[0] !== undefined || slackThreads[0] !== undefined) {
+              this.updateRunThread(runId, {
+                ...(mailThreads[0] !== undefined ? { mailThreadId: mailThreads[0] } : {}),
+                ...(slackThreads[0] !== undefined ? { slackThreadTs: slackThreads[0] } : {}),
+              });
+            }
           }
           this.db.prepare("UPDATE agent_flow_run_nodes SET status = 'running', started_at = ? WHERE run_id = ? AND node_id = ?").run(this.now().toISOString(), runId, node.id);
-          if (isWaitKind(node.kind)) this.db.prepare('UPDATE agent_flow_run_nodes SET note = ? WHERE run_id = ? AND node_id = ?').run('Waiting for your reply by email.', runId, node.id);
-          else await this.startNode(run, definition, node, states);
+          if (isWaitKind(node.kind)) {
+            const channel = node.channel ?? 'auto';
+            const waitNote = channel === 'slack'
+              ? 'Waiting for your reply on Slack.'
+              : channel === 'email'
+                ? 'Waiting for your reply by email.'
+                : this.deps.slack?.status().configured === true && this.deps.mail?.status().configured === true
+                  ? 'Waiting for your reply by email or Slack.'
+                  : this.deps.slack?.status().configured === true
+                    ? 'Waiting for your reply on Slack.'
+                    : 'Waiting for your reply by email.';
+            this.db.prepare('UPDATE agent_flow_run_nodes SET note = ? WHERE run_id = ? AND node_id = ?').run(waitNote, runId, node.id);
+          } else await this.startNode(run, definition, node, states);
         } else if (before.length === 0) {
           // Everything ahead settled and no branch led here.
           this.db.prepare("UPDATE agent_flow_run_nodes SET status = 'skipped', note = ? WHERE run_id = ? AND node_id = ?").run('No branch led here.', runId, node.id);
@@ -396,15 +507,27 @@ export class AgentFlowService {
       const source = definition.nodes.find((item) => item.id === edge.from);
       const done = states.get(edge.from);
       if (source === undefined || done === undefined) return [];
-      const who = isWaitKind(source.kind) ? 'The user replied by email' : this.deps.agents.get(source.agentId)?.name ?? 'An earlier step';
+      const who = isWaitKind(source.kind)
+        ? (source.channel === 'slack' || (!done.output.startsWith('Subject:') && definition.thread?.slackThreadTs !== undefined && definition.thread?.mailThreadId === undefined)
+          ? 'The user replied on Slack'
+          : 'The user replied by email')
+        : this.deps.agents.get(source.agentId)?.name ?? 'An earlier step';
       return [`${who} finished and said:\n${done.output.trim() === '' ? '(no written answer; look at the files it saved)' : done.output.slice(0, MAX_HANDOFF)}`];
     });
     // A step a review sent back carries the reviewer's feedback into its next pass.
     const feedback = (states.get(node.id)?.pending_input ?? '').slice(0, MAX_OUTPUT);
     if (feedback !== '') this.db.prepare('UPDATE agent_flow_run_nodes SET pending_input = NULL WHERE run_id = ? AND node_id = ?').run(run.id, node.id);
     const task = node.prompt.replace(/\{\{\s*input\s*\}\}/g, run.input).trim();
+    const threadParts = [
+      definition.thread?.slackThreadTs !== undefined ? `Slack thread_ts=${definition.thread.slackThreadTs}` : '',
+      definition.thread?.mailThreadId !== undefined ? `Email threadId=${definition.thread.mailThreadId}` : '',
+    ].filter(Boolean);
+    const threadNote = threadParts.length > 0
+      ? `Workflow run thread (${threadParts.join(', ')}): any email or Slack messages you send are automatically posted in this same thread so context is preserved across all agents in this run.`
+      : '';
     const objective = [
-      `[Workflow “${definition.name}” — you are ${agent.name}. Do your step; the steps after yours build on what you leave. This is a new run: build everything fresh, and do not reuse files, links or results from earlier runs of this workflow unless your step says to.]`,
+      `[Workflow “${definition.name}” (run ${run.id}) — you are ${agent.name}. Do your step; the steps after yours build on what you leave. This is a new run: build everything fresh, and do not reuse files, links or results from earlier runs of this workflow unless your step says to.]`,
+      threadNote,
       run.input.trim() !== '' && !/\{\{\s*input\s*\}\}/.test(node.prompt) ? `Workflow input:\n${run.input}` : '',
       built.length > 0 ? `Work you build on:\n${built.join('\n\n')}` : '',
       feedback !== '' ? `Reviewer feedback from the last round — address every point before continuing:\n${feedback}` : '',
@@ -443,7 +566,17 @@ export class AgentFlowService {
   // ---- reply steps ----------------------------------------------------------
 
   /** Reply and review steps still waiting, with what is needed to match an answer to them. */
-  private waitingReplies(): Array<{ runId: string; nodeId: string; startedAt: string; upstreamTasks: string[]; waitHours: number; onTimeout: ReviewVerdict | 'fail' }> {
+  private waitingReplies(): Array<{
+    runId: string;
+    nodeId: string;
+    startedAt: string;
+    upstreamTasks: string[];
+    waitHours: number;
+    onTimeout: ReviewVerdict | 'fail';
+    channel: 'auto' | 'email' | 'slack';
+    mailThreadId?: string;
+    slackThreadTs?: string;
+  }> {
     const rows = this.db.prepare(`SELECT n.run_id, n.node_id, n.started_at, r.definition FROM agent_flow_run_nodes n JOIN agent_flow_runs r ON r.id = n.run_id
       WHERE n.status = 'running' AND n.task_id IS NULL AND n.note LIKE 'Waiting for your reply%' AND r.status = 'running'`).all() as Array<{ run_id: string; node_id: string; started_at: string | null; definition: string }>;
     const out: ReturnType<AgentFlowService['waitingReplies']> = [];
@@ -454,7 +587,17 @@ export class AgentFlowService {
       const before = definition.edges.filter((edge) => edge.to === node.id).map((edge) => edge.from);
       const tasks = (this.db.prepare('SELECT node_id, task_id FROM agent_flow_run_nodes WHERE run_id = ?').all(row.run_id) as Array<{ node_id: string; task_id: string | null }>)
         .filter((item) => before.includes(item.node_id) && item.task_id !== null).map((item) => item.task_id as string);
-      out.push({ runId: row.run_id, nodeId: row.node_id, startedAt: row.started_at ?? '', upstreamTasks: tasks, waitHours: node.waitHours ?? DEFAULT_REPLY_HOURS, onTimeout: node.onTimeout ?? 'fail' });
+      out.push({
+        runId: row.run_id,
+        nodeId: row.node_id,
+        startedAt: row.started_at ?? '',
+        upstreamTasks: tasks,
+        waitHours: node.waitHours ?? DEFAULT_REPLY_HOURS,
+        onTimeout: node.onTimeout ?? 'fail',
+        channel: node.channel ?? 'auto',
+        ...(definition.thread?.mailThreadId !== undefined ? { mailThreadId: definition.thread.mailThreadId } : {}),
+        ...(definition.thread?.slackThreadTs !== undefined ? { slackThreadTs: definition.thread.slackThreadTs } : {}),
+      });
     }
     return out;
   }
@@ -463,13 +606,42 @@ export class AgentFlowService {
   async mailArrived(message: MailMessage): Promise<void> {
     const mail = this.deps.mail;
     if (mail === undefined || !mail.isOwner(message)) return;
-    const waiting = this.waitingReplies().filter((item) => item.startedAt <= (message.at || '9999'));
+    const waiting = this.waitingReplies().filter((item) => item.channel !== 'slack' && item.startedAt <= (message.at || '9999'));
     const sorted = waiting.sort((a, b) => a.startedAt.localeCompare(b.startedAt));
-    const byThread = sorted.find((item) => mail.threadsFor(item.upstreamTasks).includes(message.threadId));
-    const target = byThread ?? sorted.find((item) => mail.threadsFor(item.upstreamTasks).length === 0);
+    const byThread = sorted.find((item) => item.mailThreadId === message.threadId || mail.threadsFor(item.upstreamTasks).includes(message.threadId));
+    const target = byThread ?? sorted.find((item) => item.mailThreadId === undefined && mail.threadsFor(item.upstreamTasks).length === 0);
     if (target === undefined) return;
+    this.updateRunThread(target.runId, {
+      mailThreadId: message.threadId,
+      mailReplyMessageId: message.id,
+      ...(message.subject !== '' ? { mailSubject: message.subject } : {}),
+    });
     const reply = `Subject: ${message.subject}\n${message.text}`.slice(0, MAX_OUTPUT);
     await this.replyReceived(target, message.text, reply, `${message.threadId}:${message.id}`);
+  }
+
+  /** True when a running workflow owns or is waiting on this Slack thread. */
+  handlesSlackThread(threadTs: string): boolean {
+    if (threadTs === '') return false;
+    const slack = this.deps.slack;
+    return this.waitingReplies().some((item) =>
+      item.channel !== 'email'
+      && (item.slackThreadTs === threadTs || (slack?.threadsFor(item.upstreamTasks).includes(threadTs) ?? false)),
+    );
+  }
+
+  /** The user replied in Slack: answers the waiting step whose workflow run owns that Slack thread. */
+  async slackArrived(message: SlackMessage): Promise<void> {
+    const slack = this.deps.slack;
+    if (slack === undefined || !slack.isOwner(message)) return;
+    const waiting = this.waitingReplies().filter((item) => item.channel !== 'email' && item.startedAt <= (message.at || '9999'));
+    const sorted = waiting.sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+    const byThread = sorted.find((item) => item.slackThreadTs === message.threadId || slack.threadsFor(item.upstreamTasks).includes(message.threadId));
+    const target = byThread ?? sorted.find((item) => item.slackThreadTs === undefined && slack.threadsFor(item.upstreamTasks).length === 0);
+    if (target === undefined) return;
+    this.updateRunThread(target.runId, { slackThreadTs: message.threadId });
+    const reply = message.text.slice(0, MAX_OUTPUT);
+    await this.replyReceived(target, message.text, reply, `slack:${message.threadId}:${message.id}`);
   }
 
   /**
@@ -517,8 +689,21 @@ export class AgentFlowService {
       if (run.status !== 'running' || state.status !== 'running' || state.pending_input === null || node?.cli === undefined) return;
       if (this.feedbackRouter === undefined) throw new Error('Feedback routing agent is unavailable.');
       const states = this.db.prepare('SELECT * FROM agent_flow_run_nodes WHERE run_id = ?').all(runId) as NodeRow[];
-      const result = await this.feedbackRouter({ prompt: feedbackPrompt(definition, nodeId, state.pending_input, states), cli: node.cli, ...(node.model !== undefined ? { model: node.model } : {}), ...(node.effort !== undefined ? { effort: node.effort } : {}) });
-      if (result === undefined) throw new Error('The selected feedback CLI did not answer.');
+      const routerArgs = { cli: node.cli, ...(node.model !== undefined ? { model: node.model } : {}), ...(node.effort !== undefined ? { effort: node.effort } : {}) };
+      const firstResult = await this.feedbackRouter({ prompt: feedbackPrompt(definition, nodeId, state.pending_input, states), ...routerArgs });
+      if (firstResult === undefined) throw new Error('The selected feedback CLI did not answer.');
+      let decisionResult = safeParseFeedbackDecision(firstResult, definition, nodeId);
+      if (!decisionResult.ok) {
+        const retryResult = await this.feedbackRouter({
+          prompt: feedbackRetryPrompt(definition, nodeId, state.pending_input, firstResult, decisionResult.error),
+          ...routerArgs,
+        });
+        if (retryResult !== undefined) {
+          decisionResult = safeParseFeedbackDecision(retryResult, definition, nodeId);
+        }
+      }
+      if (!decisionResult.ok) throw new Error(decisionResult.error);
+      let confirmation: string | undefined;
       await this.withRunLock(runId, async () => {
         // Re-read and apply under the same lock as advance(), so an old graph
         // snapshot cannot start a consumer while its edges are being replaced.
@@ -528,10 +713,11 @@ export class AgentFlowService {
         const currentNode = currentDefinition.nodes.find((n) => n.id === nodeId);
         const currentState = this.db.prepare('SELECT * FROM agent_flow_run_nodes WHERE run_id = ? AND node_id = ?').get(runId, nodeId) as NodeRow;
         if (currentNode?.kind !== 'review' || currentState.status !== 'running') return;
-        const decision = parseFeedbackDecision(result, currentDefinition, nodeId);
+        const decision = decisionResult.decision;
         const changed = applyFeedbackDecision(currentDefinition, nodeId, decision, () => randomUUID());
         const rewinding = changed.added.length > 0;
-        if (rewinding && currentState.rounds >= (currentNode.maxRounds ?? DEFAULT_MAX_ROUNDS)) throw new Error('The maximum number of feedback revisions was reached.');
+        const maxRounds = currentNode.maxRounds ?? DEFAULT_MAX_ROUNDS;
+        if (rewinding && currentState.rounds >= maxRounds) throw new Error('The maximum number of feedback revisions was reached.');
         const latest = new Map((this.db.prepare('SELECT * FROM agent_flow_run_nodes WHERE run_id = ?').all(runId) as NodeRow[]).map((n) => [n.node_id, n]));
         if (rewinding) {
           for (const id of changed.replaced) {
@@ -561,7 +747,20 @@ export class AgentFlowService {
             if (!other) db.prepare("UPDATE agent_flow_run_nodes SET status = 'skipped', note = 'No branch led here.' WHERE run_id = ? AND node_id = ? AND status = 'waiting'").run(runId, edge.to);
           }
         });
+        const labelFor = (id: string): string => {
+          const targetNode = currentDefinition.nodes.find((n) => n.id === id);
+          if (targetNode === undefined) return id;
+          return this.deps.agents.get(targetNode.agentId)?.name ?? targetNode.id;
+        };
+        const targets = decision.route.next.map(labelFor).join(', ');
+        const instructions = decision.feedback.instructions.map((line) => `- ${line}`).join('\n');
+        confirmation = rewinding
+          ? `Review feedback received — rewinding to ${targets} (round ${rounds} of ${maxRounds}).\nSummary: ${decision.feedback.summary}\nInstructions:\n${instructions}`
+          : `Review feedback received — continuing to ${targets}.\nSummary: ${decision.feedback.summary}`;
       });
+      if (confirmation !== undefined) {
+        await this.sendReviewConfirmation(runId, definition, confirmation);
+      }
     } catch (error) {
       await this.withRunLock(runId, async () => {
         this.db.prepare("UPDATE agent_flow_run_nodes SET status = 'failed', pending_input = NULL, note = ? WHERE run_id = ? AND node_id = ? AND status = 'running'")
@@ -588,6 +787,9 @@ export class AgentFlowService {
         .run(rounds, reply, `Sent back for round ${rounds} of changes.`, runId, nodeId);
       this.db.prepare("UPDATE agent_flow_run_nodes SET status = 'waiting', output = '', note = ?, pending_input = ? WHERE run_id = ? AND node_id = ?")
         .run(`Revision round ${rounds}: address the reviewer’s feedback.`, reply.slice(0, MAX_HANDOFF), runId, node.loopTo);
+      const loopTarget = definition.nodes.find((n) => n.id === node.loopTo);
+      const targetName = loopTarget !== undefined ? (this.deps.agents.get(loopTarget.agentId)?.name ?? loopTarget.id) : node.loopTo;
+      await this.sendReviewConfirmation(runId, definition, `Review feedback received — sending back to ${targetName} for revision round ${rounds} of ${maxRounds}.`);
       await this.advance(runId);
       return;
     }
@@ -595,8 +797,16 @@ export class AgentFlowService {
     // main path continues; a review that only branches keeps its verdict.
     const approved = node.loopTo !== undefined && verdict === 'revise';
     const note = approved ? `${rounds} rounds of feedback came back; proceeding anyway.` : '';
+    const finalBranch = approved ? 'approve' : verdict;
     this.db.prepare("UPDATE agent_flow_run_nodes SET status = 'done', output = ?, note = ?, branch = ?, rounds = ? WHERE run_id = ? AND node_id = ? AND status = 'running'")
-      .run(reply, note, approved ? 'approve' : verdict, rounds, runId, nodeId);
+      .run(reply, note, finalBranch, rounds, runId, nodeId);
+    await this.sendReviewConfirmation(
+      runId,
+      definition,
+      finalBranch === 'approve'
+        ? (approved ? `Review received — max revision rounds (${maxRounds}) reached; continuing workflow.` : 'Review approved — continuing the workflow.')
+        : 'Review feedback received — routing along the revise branch.',
+    );
     await this.advance(runId);
   }
 
@@ -617,10 +827,23 @@ export class AgentFlowService {
       }
     }
     const mail = this.deps.mail;
-    if (mail === undefined || !mail.status().configured) return;
-    const since = waiting.map((item) => item.startedAt).filter((value) => value !== '').sort()[0];
-    if (since === undefined) return;
-    for (const message of await mail.repliesSince(since)) await this.mailArrived(message);
+    if (mail !== undefined && mail.status().configured) {
+      const since = waiting.filter((i) => i.channel !== 'slack').map((item) => item.startedAt).filter((value) => value !== '').sort()[0];
+      if (since !== undefined) {
+        for (const message of await mail.repliesSince(since).catch(() => [])) await this.mailArrived(message);
+      }
+    }
+    const slack = this.deps.slack;
+    if (slack !== undefined && slack.status().configured) {
+      for (const item of waiting) {
+        if (item.channel === 'email') continue;
+        const threadIds = [...new Set([...(item.slackThreadTs !== undefined ? [item.slackThreadTs] : []), ...slack.threadsFor(item.upstreamTasks)])];
+        for (const threadTs of threadIds) {
+          const replies = await slack.repliesInThread(threadTs, item.startedAt || undefined).catch(() => []);
+          for (const msg of replies) await this.slackArrived(msg);
+        }
+      }
+    }
   }
 
   /** After a restart: settle steps whose task ended meanwhile, fail ones that never got a task. */

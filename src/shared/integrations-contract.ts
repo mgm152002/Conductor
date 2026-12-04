@@ -91,6 +91,14 @@ export const INTEGRATION_SCHEMAS = {
   'mail.status': z.void(),
   'mail.connect': z.object({ apiKey: z.string().trim().min(8).max(200), owner: z.string().trim().min(3).max(200) }),
   'mail.disconnect': z.void(),
+  'slack.status': z.void(),
+  'slack.connect': z.object({
+    botToken: z.string().trim().min(10).max(200),
+    channelId: z.string().trim().min(5).max(40),
+    appToken: z.string().trim().max(200).optional(),
+    ownerUserId: z.string().trim().max(40).optional(),
+  }),
+  'slack.disconnect': z.void(),
   'agents.group.create': z.object({ name: z.string().max(60), agentIds: z.array(uuid).min(2).max(12) }),
   'agents.group.remove': z.object({ id: uuid }),
   'agents.group.messages': z.object({ groupId: uuid }),
@@ -261,6 +269,11 @@ export interface IntegrationsBridge {
   mail: {
     status(): Promise<{ configured: boolean; inbox?: string; owner?: string; listening: boolean }>;
     connect(input: IntegrationRequest<'mail.connect'>): Promise<{ configured: boolean; inbox?: string; owner?: string; listening: boolean }>;
+    disconnect(): Promise<void>;
+  };
+  slack: {
+    status(): Promise<{ configured: boolean; channelId?: string; team?: string; botUserId?: string; ownerUserId?: string; socketMode: boolean; listening: boolean }>;
+    connect(input: IntegrationRequest<'slack.connect'>): Promise<{ configured: boolean; channelId?: string; team?: string; botUserId?: string; ownerUserId?: string; socketMode: boolean; listening: boolean }>;
     disconnect(): Promise<void>;
   };
   /** Conductor's own Chrome on this Mac, which agents can browse with. */

@@ -45,6 +45,7 @@ export interface IntegrationDeps {
   sandboxAgents: SandboxAgentService;
   flows: import('../sandbox/flow-service').AgentFlowService;
   mail: import('../sandbox/agentmail').AgentMail;
+  slack?: import('../sandbox/slack-bot').SlackBot;
   deviceChrome: import('../sandbox/device-chrome').DeviceChrome;
   router: IpcRouter;
   registry: Registry;
@@ -153,6 +154,12 @@ export function registerIntegrationHandlers(deps: IntegrationDeps): void {
   router.handle('mail.status', S['mail.status'], () => deps.mail.status());
   router.handle('mail.connect', S['mail.connect'], (_e, input) => deps.mail.connect(input.apiKey, input.owner));
   router.handle('mail.disconnect', S['mail.disconnect'], () => { deps.mail.disconnect(); });
+  router.handle('slack.status', S['slack.status'], () => deps.slack?.status() ?? { configured: false, socketMode: false, listening: false });
+  router.handle('slack.connect', S['slack.connect'], (_e, input) => {
+    if (deps.slack === undefined) throw new Error('Slack integration is unavailable.');
+    return deps.slack.connect(input);
+  });
+  router.handle('slack.disconnect', S['slack.disconnect'], () => { deps.slack?.disconnect(); });
   router.handle('agents.sandbox.list', S['agents.sandbox.list'], () => deps.sandboxAgents.list());
   router.handle('agents.sandbox.create', S['agents.sandbox.create'], (_e, input) => deps.sandboxAgents.create(input));
   router.handle('agents.sandbox.update', S['agents.sandbox.update'], (_e, { id, ...input }) => deps.sandboxAgents.update(id, input));

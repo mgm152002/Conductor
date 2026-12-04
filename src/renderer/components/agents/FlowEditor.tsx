@@ -9,6 +9,7 @@ import { Alert, Button, Switch, inputClassName, textareaClassName } from '../ui/
 import { ClockIcon, GlobeIcon, ListChecksIcon, MailIcon, SparklesIcon, PlayIcon, PlusIcon, Spinner, TrashIcon } from '../ui/icons';
 import { message } from './AgentDialog';
 import { MailPanel } from './MailPanel';
+import { SlackPanel } from './SlackPanel';
 import { ModelEffortPicker } from '../chat/ModelEffortPicker';
 import { MenuSelect } from '../ui/MenuSelect';
 import { AgentMark } from '../chat/AgentMark';
@@ -89,7 +90,9 @@ export function FlowEditor({ flow, agents, sandboxRunning = false, onSaved, onDe
   const [busy, setBusy] = useState<'save' | 'run' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [mailReady, setMailReady] = useState(false);
+  const [slackReady, setSlackReady] = useState(false);
   const onMailChange = useCallback((status: { configured: boolean }) => { setMailReady(status.configured); }, []);
+  const onSlackChange = useCallback((status: { configured: boolean }) => { setSlackReady(status.configured); }, []);
   const [clis, setClis] = useState<AgentOption[]>([]);
   const [describe, setDescribe] = useState('');
   const [drafting, setDrafting] = useState(false);
@@ -110,6 +113,7 @@ export function FlowEditor({ flow, agents, sandboxRunning = false, onSaved, onDe
   useEffect(() => { void loadRuns(); }, [loadRuns]);
   useEffect(() => { void window.conductor.agents.list().then(setClis).catch(() => undefined); }, []);
   useEffect(() => { void window.conductor.mail.status().then((status) => { setMailReady(status.configured); }).catch(() => undefined); }, []);
+  useEffect(() => { void window.conductor.slack.status().then((status) => { setSlackReady(status.configured); }).catch(() => undefined); }, []);
   useEffect(() => {
     if (flow === null) return undefined;
     const timer = window.setInterval(() => { void loadRuns(); }, live ? 2_000 : 10_000);
@@ -367,8 +371,15 @@ export function FlowEditor({ flow, agents, sandboxRunning = false, onSaved, onDe
               {node.kind === 'reply' || node.kind === 'review' ? (
                 <>
                   <p className="text-xs text-muted-foreground">{node.kind === 'review'
-                    ? 'Waits for your email feedback, then routes the workflow to the next step or a revision.'
-                    : 'Waits for your email reply, then passes it on.'}</p>
+                    ? 'Waits for your email or Slack feedback, confirms its action in the same thread, then routes the workflow.'
+                    : 'Waits for your email or Slack reply in the workflow thread, then passes it on.'}</p>
+                  <MenuSelect variant="box" label="Channel" value={node.channel ?? 'auto'}
+                    onChange={(value) => { patchNode(node.id, { channel: value === 'auto' ? undefined : (value as 'email' | 'slack') }); }}
+                    options={[
+                      { value: 'auto', label: 'Email or Slack (auto)' },
+                      { value: 'email', label: 'Email (AgentMail)' },
+                      { value: 'slack', label: 'Slack thread' },
+                    ]} />
                   <label className="flex items-center gap-2 text-xs text-muted-foreground">Give up after<input type="number" min={1} max={336} aria-label="Hours to wait" className={cn(inputClassName, 'w-20')} value={node.waitHours ?? DEFAULT_REPLY_HOURS} onChange={(e) => { patchNode(node.id, { waitHours: Math.max(1, Math.round(Number(e.target.value)) || DEFAULT_REPLY_HOURS) }); }} />hours</label>
                   {node.kind === 'review' ? (
                     <>
@@ -399,10 +410,17 @@ export function FlowEditor({ flow, agents, sandboxRunning = false, onSaved, onDe
                       )}
                     </>
                   ) : null}
-                  {!mailReady ? (
+                  {((node.channel === 'email' && !mailReady) || (node.channel === 'slack' && !slackReady) || ((node.channel ?? 'auto') === 'auto' && !mailReady && !slackReady)) ? (
                     <>
-                      <Alert tone="warning">Email isn’t connected yet, so this step can’t be answered. Connect AgentMail here.</Alert>
-                      <MailPanel onChange={onMailChange} />
+                      <Alert tone="warning">
+                        {node.channel === 'slack'
+                          ? 'Slack isn’t connected yet, so this step can’t be answered. Connect your Slack bot here.'
+                          : node.channel === 'email'
+                            ? 'Email isn’t connected yet, so this step can’t be answered. Connect AgentMail here.'
+                            : 'Connect Email (AgentMail) or Slack below so this step can receive your reply.'}
+                      </Alert>
+                      {node.channel !== 'slack' ? <MailPanel onChange={onMailChange} /> : null}
+                      {node.channel !== 'email' ? <SlackPanel onChange={onSlackChange} /> : null}
                     </>
                   ) : null}
                 </>
@@ -467,6 +485,7 @@ export function FlowEditor({ flow, agents, sandboxRunning = false, onSaved, onDe
               </section>
               <SchedulePanel schedule={draft.schedule} nextRunAt={flow?.nextRunAt ?? null} onChange={(schedule) => { update({ schedule }); }} />
               <MailPanel onChange={onMailChange} />
+              <SlackPanel onChange={onSlackChange} />
             </>
           )}
           {flow !== null ? (
