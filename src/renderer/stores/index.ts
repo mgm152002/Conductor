@@ -13,3 +13,4 @@ export { useUiStore } from './ui-store';
 export { useComposerStore } from './composer-store';
 export { useThreadTierStore } from './thread-tier-store';
 export { usePrStore } from './pr-store';
+export { useVisualTemplatesStore } from './visual-templates-store';

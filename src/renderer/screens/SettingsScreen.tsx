@@ -1,7 +1,7 @@
 import { useMemo, useState, type ComponentType } from 'react';
 import { Navigate, useNavigate, useParams } from 'react-router-dom';
 import {
-  BotIcon, CodeXmlIcon, GitBranchIcon, GlobeIcon, KeyRoundIcon, PaletteIcon, PlugIcon, RefreshCwIcon, SearchIcon, ShieldIcon, SparklesIcon, XIcon,
+  BotIcon, CodeXmlIcon, GitBranchIcon, GlobeIcon, KeyRoundIcon, LayoutTemplateIcon, PaletteIcon, PlugIcon, RefreshCwIcon, SearchIcon, ShieldIcon, SparklesIcon, XIcon,
   type LucideIcon,
 } from 'lucide-react';
 import { AgentModels } from '../components/settings/AgentModels';
@@ -11,6 +11,7 @@ import { ExecutionSettings } from '../components/settings/ExecutionSettings';
 import { GitHubSettings } from '../components/settings/GitHubSettings';
 import { ProactiveSettings } from '../components/settings/ProactiveSettings';
 import { UpdateSettings } from '../components/settings/UpdateSettings';
+import { VisualTemplatesSettings } from '../components/settings/VisualTemplatesSettings';
 import { IntegrationSettings } from '../components/settings/IntegrationSettings';
 import { SettingsGroup, SettingsPage, SettingsSection } from '../components/settings/SettingsLayout';
 import { WorkspaceManager } from '../components/settings/WorkspaceManager';
@@ -40,6 +41,7 @@ const GROUPS: Array<{ heading?: string; pages: SettingsPageDef[] }> = [
   {
     pages: [
       { id: 'appearance', label: 'Appearance', Icon: PaletteIcon, keywords: 'theme dark light color scheme', Component: AppearanceSettings },
+      { id: 'visual-templates', label: 'Visual templates', Icon: LayoutTemplateIcon, keywords: 'visual diagram template svg json uml flowchart architecture sequence timeline', Component: VisualTemplatesSettings },
       { id: 'execution', label: 'Execution & data', Icon: ShieldIcon, keywords: 'permissions consent data delete privacy', Component: ExecutionSettings },
       { id: 'updates', label: 'Updates', Icon: RefreshCwIcon, keywords: 'update upgrade version release download install', Component: UpdateSettings },
     ],

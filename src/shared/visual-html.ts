@@ -29,34 +29,30 @@ const ASSEMBLY_CSS = `
   .cv-root svg { max-width: 100%; height: auto; display: block; margin: 0 auto; }
   @keyframes cv-in {
     from { opacity: 0; transform: translateY(10px) scale(0.96); }
-    to { opacity: 1; transform: translateY(0) scale(1); }
   }
-  @keyframes cv-grow {
-    from { opacity: 0; transform: scaleY(0.15); }
-    to { opacity: 1; transform: scaleY(1); }
+  @keyframes cv-fade {
+    from { opacity: 0; }
   }
-  .cv-root > * { animation: cv-in 0.45s cubic-bezier(0.22, 0.9, 0.3, 1) both; transform-box: fill-box; transform-origin: center; }
+  .cv-root > * { animation: cv-in 0.45s cubic-bezier(0.22, 0.9, 0.3, 1) backwards; }
   .cv-root > *:nth-child(2) { animation-delay: 0.07s; }
   .cv-root > *:nth-child(3) { animation-delay: 0.14s; }
   .cv-root > *:nth-child(4) { animation-delay: 0.21s; }
   .cv-root > *:nth-child(5) { animation-delay: 0.28s; }
   .cv-root > *:nth-child(6) { animation-delay: 0.35s; }
   .cv-root > *:nth-child(n+7) { animation-delay: 0.42s; }
-  .cv-root svg :where(path, circle, rect, line, polyline, polygon, ellipse, text, g) {
-    animation: cv-in 0.4s cubic-bezier(0.22, 0.9, 0.3, 1) both;
-    transform-box: fill-box; transform-origin: center;
+  .cv-root svg :where(path, circle, rect, line, polyline, polygon, ellipse, text, g):not(defs *, marker *, clipPath *, mask *, pattern *, symbol *) {
+    animation: cv-fade 0.35s cubic-bezier(0.22, 0.9, 0.3, 1) backwards;
   }
-  .cv-root svg :nth-child(2) { animation-delay: 0.06s; }
-  .cv-root svg :nth-child(3) { animation-delay: 0.12s; }
-  .cv-root svg :nth-child(4) { animation-delay: 0.18s; }
-  .cv-root svg :nth-child(5) { animation-delay: 0.24s; }
-  .cv-root svg :nth-child(6) { animation-delay: 0.30s; }
-  .cv-root svg :nth-child(7) { animation-delay: 0.36s; }
-  .cv-root svg :nth-child(8) { animation-delay: 0.42s; }
-  .cv-root svg :nth-child(9) { animation-delay: 0.48s; }
-  .cv-root svg :nth-child(10) { animation-delay: 0.54s; }
-  .cv-root svg :nth-child(n+11) { animation-delay: 0.6s; }
-  .cv-root svg rect { animation-name: cv-grow; transform-origin: bottom; }
+  .cv-root svg :nth-child(2) { animation-delay: 0.05s; }
+  .cv-root svg :nth-child(3) { animation-delay: 0.10s; }
+  .cv-root svg :nth-child(4) { animation-delay: 0.15s; }
+  .cv-root svg :nth-child(5) { animation-delay: 0.20s; }
+  .cv-root svg :nth-child(6) { animation-delay: 0.25s; }
+  .cv-root svg :nth-child(7) { animation-delay: 0.30s; }
+  .cv-root svg :nth-child(8) { animation-delay: 0.35s; }
+  .cv-root svg :nth-child(9) { animation-delay: 0.40s; }
+  .cv-root svg :nth-child(10) { animation-delay: 0.45s; }
+  .cv-root svg :nth-child(n+11) { animation-delay: 0.50s; }
   @media (prefers-reduced-motion: reduce) {
     .cv-root *, .cv-root svg * { animation: none !important; }
   }

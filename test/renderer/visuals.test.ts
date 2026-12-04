@@ -37,6 +37,14 @@ describe('splitVisualBlocks', () => {
     const segments = splitVisualBlocks('```ts\nconst x = 1;\n```');
     expect(segments).toEqual([{ type: 'markdown', text: '```ts\nconst x = 1;\n```' }]);
   });
+
+  it('routes JSON ```visual blocks to visual and legacy HTML ```visual blocks to html', () => {
+    const jsonSegments = splitVisualBlocks('```visual\n{"template":"uml-class","classes":[]}\n```');
+    expect(jsonSegments).toMatchObject([{ type: 'visual', complete: true }]);
+
+    const htmlSegments = splitVisualBlocks('```visual\n<svg viewBox="0 0 100 50"></svg>\n```');
+    expect(htmlSegments).toMatchObject([{ type: 'html', complete: true }]);
+  });
 });
 
 describe('sanitizeVisualHtml', () => {

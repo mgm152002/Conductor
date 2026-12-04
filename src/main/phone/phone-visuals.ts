@@ -2,6 +2,7 @@ import { splitA2uiActionReply } from '@shared/a2ui';
 import { chartSourceToSvg, chartToSvg } from '@shared/chart/draw';
 import { chartRows, parseChartSpec } from '@shared/chart/spec';
 import { buildVisualSrcDoc } from '@shared/visual-html';
+import { parseVisualSpec, renderVisualTemplate } from '@shared/visual';
 import { phoneMarkdown } from './phone-markdown';
 
 // The phone web app is a tiny vanilla page with no chart, diagram or A2UI
@@ -119,6 +120,15 @@ export function visualDocument(id: string, visual: PhoneVisual, dark: boolean, n
       + `<script nonce="${nonce}" src="/v/mermaid.js"></script><script nonce="${nonce}">(async()=>{const code=document.getElementById('src').textContent;const box=document.getElementById('d');`
       + `try{mermaid.initialize({startOnLoad:false,securityLevel:'strict',theme:'base',themeVariables:${JSON.stringify(dark ? MERMAID_VARS.dark : MERMAID_VARS.light)},fontFamily:'-apple-system, system-ui, sans-serif'});`
       + `const r=await mermaid.render('m'+Math.random().toString(36).slice(2),code);box.innerHTML=r.svg;}catch(e){document.getElementById('src').hidden=false;box.remove();}})();</script>`);
+  }
+  if (visual.code.trimStart().startsWith('{')) {
+    const parsed = parseVisualSpec(visual.code);
+    if (parsed.ok) {
+      const rendered = renderVisualTemplate(parsed.value, dark);
+      return rendered.format === 'svg'
+        ? page(`<div id="d">${rendered.content}</div>`)
+        : buildVisualSrcDoc(rendered.content, dark).replace('</body>', `${measure}</body>`);
+    }
   }
   return buildVisualSrcDoc(visual.code, dark).replace('</body>', `${measure}</body>`);
 }

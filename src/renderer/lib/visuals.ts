@@ -6,8 +6,14 @@
 // markdown. This module is the pure, testable half: splitting and making a
 // fragment safe to place in a sandboxed frame.
 
+import { sanitizeVisualHtml } from '@shared/visual-html';
+import { parseVisualSpec, renderVisualTemplate, type VisualTemplateConfig } from '@shared/visual';
+
+export { buildVisualSrcDoc, sanitizeVisualHtml } from '@shared/visual-html';
+
 export type VisualSegment =
   | { type: 'markdown'; text: string }
+  | { type: 'visual'; code: string; complete: boolean }
   | { type: 'html'; code: string; complete: boolean }
   | { type: 'mermaid'; code: string; complete: boolean }
   | { type: 'chart'; code: string; complete: boolean }
@@ -33,16 +39,28 @@ export function splitVisualBlocks(input: string): VisualSegment[] {
     // still streaming in; the UI shows it assembling instead of half a diagram.
     const complete = match[0].endsWith('```');
     const lang = match[1];
-    segments.push({ type: lang === 'mermaid' || lang === 'chart' || lang === 'a2ui' ? lang : 'html', code, complete });
+    const trimmed = code.trimStart();
+    const isJsonVisual = (lang === 'visual' || lang === 'diagram') && !trimmed.startsWith('<');
+    const type: Exclude<VisualSegment['type'], 'markdown'> =
+      lang === 'mermaid' || lang === 'chart' || lang === 'a2ui'
+        ? lang
+        : isJsonVisual
+          ? 'visual'
+          : 'html';
+    segments.push({ type, code, complete });
     last = start + match[0].length;
   }
   if (last < text.length) segments.push({ type: 'markdown', text: text.slice(last) });
   return segments.filter((s) => s.type !== 'markdown' || s.text.trim() !== '');
 }
 
-import { sanitizeVisualHtml } from '@shared/visual-html';
-
-export { buildVisualSrcDoc, sanitizeVisualHtml } from '@shared/visual-html';
+/** Render a ```visual JSON block to standalone SVG for document/artifact embedding. */
+export function visualSourceToSvg(code: string, templates?: readonly VisualTemplateConfig[]): string | null {
+  const parsed = parseVisualSpec(code, templates);
+  if (!parsed.ok) return null;
+  const rendered = renderVisualTemplate(parsed.value, false);
+  return rendered.format === 'svg' ? rendered.content : null;
+}
 
 /**
  * Make an agent-supplied SVG loadable as an <img> (for rasterizing into

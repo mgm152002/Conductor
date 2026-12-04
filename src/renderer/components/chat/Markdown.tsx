@@ -4,9 +4,10 @@ import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markd
 import { LocalFileLink, isLocalFileHref } from './LocalFileLink';
 import remarkGfm from 'remark-gfm';
 import { cn } from '../../lib/cn';
-import { splitVideoUrls, splitVisualBlocks } from '../../lib/visuals';
+import { splitVideoUrls, splitVisualBlocks, visualSourceToSvg } from '../../lib/visuals';
 import { splitArtifactBlocks } from '@shared/generated-artifacts';
 import { HtmlVisual } from './HtmlVisual';
+import { TemplateVisual } from './TemplateVisual';
 import { MermaidDiagram } from './MermaidDiagram';
 import { chartSourceToSvg } from '@shared/chart/draw';
 import { ChartVisual } from './ChartVisual';
@@ -314,7 +315,9 @@ function MarkdownView({ text, children, className, live = false }: MarkdownProps
   const replyVisuals = splitVisualBlocks(content)
     .map((s) => s.type === 'html'
       ? /<svg[\s\S]*?<\/svg>/i.exec(s.code)?.[0]
-      : s.type === 'chart' && s.complete ? chartSourceToSvg(s.code) ?? undefined : undefined)
+      : s.type === 'visual' && s.complete
+        ? visualSourceToSvg(s.code) ?? undefined
+        : s.type === 'chart' && s.complete ? chartSourceToSvg(s.code) ?? undefined : undefined)
     .filter((svg): svg is string => svg !== undefined);
   const specHasVisual = (spec: (typeof artifactSegments)[number]): boolean =>
     spec.type === 'artifact' && spec.spec !== null
@@ -348,8 +351,10 @@ function MarkdownView({ text, children, className, live = false }: MarkdownProps
             </VisualErrorBoundary>
           );
         }
-        return splitVisualBlocks(segment.text).map((visual, visualIndex) => visual.type === 'html'
-          ? <VisualErrorBoundary key={`${index}:${visualIndex}`} label="visual" source={visual.code}><HtmlVisual code={visual.code} complete={visual.complete} /></VisualErrorBoundary>
+        return splitVisualBlocks(segment.text).map((visual, visualIndex) => visual.type === 'visual'
+          ? <VisualErrorBoundary key={`${index}:${visualIndex}`} label="visual" source={visual.code}><TemplateVisual code={visual.code} complete={visual.complete} /></VisualErrorBoundary>
+          : visual.type === 'html'
+            ? <VisualErrorBoundary key={`${index}:${visualIndex}`} label="visual" source={visual.code}><HtmlVisual code={visual.code} complete={visual.complete} /></VisualErrorBoundary>
           : visual.type === 'chart'
             ? <VisualErrorBoundary key={`${index}:${visualIndex}`} label="chart" source={visual.code}><ChartVisual code={visual.code} complete={visual.complete} /></VisualErrorBoundary>
           : visual.type === 'a2ui'
