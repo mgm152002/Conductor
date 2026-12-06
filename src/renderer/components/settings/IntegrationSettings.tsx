@@ -4,6 +4,7 @@ import type { SecretInfo } from '@shared/integrations-contract';
 import { relativeTime } from '../../lib/time';
 import { Button, EmptyState } from '../ui/primitives';
 import { KeyIcon } from '../ui/icons';
+import { MailPanel } from '../agents/MailPanel';
 import { SlackPanel } from '../agents/SlackPanel';
 
 // Stored credentials (Keychain items Conductor created; values are never
@@ -28,6 +29,9 @@ export function IntegrationSettings(): React.JSX.Element {
     <div className="flex flex-col gap-8">
       <section aria-label="Slack Bot" className="rounded-xl border border-border bg-card/40 p-4">
         <SlackPanel />
+      </section>
+      <section aria-label="AgentMail" className="rounded-xl border border-border bg-card/40 p-4">
+        <MailPanel />
       </section>
       <section aria-label="Stored credentials" className="flex flex-col gap-3">
         <div>

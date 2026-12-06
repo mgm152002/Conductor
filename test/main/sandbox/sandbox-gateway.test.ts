@@ -111,6 +111,23 @@ describe('isLookOnly', () => {
 });
 
 describe('SandboxGateway', () => {
+  it('passes Markdown and explicitly chosen attachment paths through the Slack tool', async () => {
+    const opened = await gateway.open({
+      agentName: 'Researcher', tools: ['files'], approval: 'risky',
+      sandbox: async () => ({ baseUrl: upstreamUrl, apiKey: API_KEY }),
+      decide: async () => 'accept',
+      slack: {
+        send: async (markdown: string, paths?: readonly string[]) => JSON.stringify({ markdown, paths }),
+        readThread: async () => '',
+      },
+    });
+    const cli = await connect(opened.url);
+    try {
+      const result = await cli.callTool({ name: 'slack_send', arguments: { text: '**Report ready**', attachments: ['/workspace/report.pdf'] } });
+      expect(JSON.parse(text(result))).toEqual({ markdown: '**Report ready**', paths: ['/workspace/report.pdf'] });
+    } finally { await cli.close(); }
+  });
+
   it('reports when the CLI has fetched the tool list, so a first prompt can wait for it', async () => {
     const { session } = open({ tools: ['browser'] });
     const opened = await session;

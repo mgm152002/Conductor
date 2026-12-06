@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import type { FlowNodeStatus, FlowRun } from '@shared/agent-flows';
 import { relativeTime } from '../../lib/time';
 import { cn } from '../../lib/cn';
+import { useApprovalStore } from '../../stores';
+import { ScopedPendingApprovals } from '../chat/PendingApprovalPanel';
 import { Alert, Button, EmptyState } from '../ui/primitives';
 import { ArrowLeftIcon, ChevronRightIcon, GlobeIcon, PlayIcon, Spinner } from '../ui/icons';
 import { RunMarkdown } from './RunMarkdown';
@@ -25,6 +27,8 @@ export function FlowHistory({ onOpenFlow, onBack }: { onOpenFlow: (flowId: strin
   const [stopping, setStopping] = useState<string | null>(null);
   const [rerunning, setRerunning] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const approvals = useApprovalStore((s) => s.pending);
+  const awaitingApproval = new Set(approvals.map((request) => request.taskId));
 
   const load = useCallback(async () => {
     try { setRuns(await window.conductor.flows.history()); } catch (err) { setError(message(err)); }
@@ -67,6 +71,7 @@ export function FlowHistory({ onOpenFlow, onBack }: { onOpenFlow: (flowId: strin
                 <ul className="overflow-hidden rounded-xl border border-border/60 bg-card/40 shadow-xs/5 *:not-first:border-t *:not-first:border-border/50">
                   {runs.map((run) => {
                     const expanded = open === run.id;
+                    const needsApproval = run.nodes.some((node) => node.status === 'running' && node.taskId !== null && awaitingApproval.has(node.taskId));
                     return (
                       <li key={run.id} className="group/run">
                         <div className="flex min-h-14 items-center gap-3 px-3 py-2 sm:px-4">
@@ -76,7 +81,7 @@ export function FlowHistory({ onOpenFlow, onBack }: { onOpenFlow: (flowId: strin
                             <span className="min-w-0 flex-1">
                               <span className="block truncate text-sm font-medium text-foreground">{run.flowName}</span>
                               <span className="block truncate text-xs text-muted-foreground">
-                                {run.status === 'running' ? 'Running' : run.status === 'done' ? 'Finished' : 'Failed or stopped'} · {run.trigger === 'schedule' ? 'scheduled' : 'by hand'} · {relativeTime(run.startedAt)} · {duration(run)}
+                                {needsApproval ? 'Approval needed' : run.status === 'running' ? 'Running' : run.status === 'done' ? 'Finished' : 'Failed or stopped'} · {run.trigger === 'schedule' ? 'scheduled' : 'by hand'} · {relativeTime(run.startedAt)} · {duration(run)}
                               </span>
                             </span>
                           </button>
@@ -97,6 +102,7 @@ export function FlowHistory({ onOpenFlow, onBack }: { onOpenFlow: (flowId: strin
                                   <span className="text-muted-foreground">{STATUS_TEXT[node.status]}</span>
                                 </span>
                                 {node.note !== '' ? <span className="ps-3.5 text-xs text-muted-foreground">{node.note}</span> : null}
+                                {node.status === 'running' && node.taskId !== null ? <ScopedPendingApprovals taskId={node.taskId} /> : null}
                                 {node.output !== '' ? <div className="ms-3.5 max-h-80 overflow-y-auto border-s border-border ps-4"><RunMarkdown text={node.output} /></div> : null}
                               </li>
                             ))}

@@ -289,7 +289,7 @@ export class AgentFlowService {
     const thread = latest.thread;
     const slack = this.deps.slack;
     if (slack !== undefined && slack.status().configured && thread?.slackThreadTs !== undefined && thread.slackThreadTs !== '') {
-      await slack.send(message, undefined, { threadTs: thread.slackThreadTs }).catch(() => undefined);
+      await slack.sendReply(message, undefined, { threadTs: thread.slackThreadTs }).catch(() => undefined);
     }
     const mail = this.deps.mail;
     if (mail !== undefined && mail.status().configured && thread?.mailThreadId !== undefined && thread.mailThreadId !== '') {

@@ -221,8 +221,10 @@ export class AntigravityAdapter extends GatedAgentAdapter {
     const { header, body } = promptParts(data);
     // Effort is part of the model id (e.g. "gemini-3.8-flash-high"); a separate
     // --effort flag conflicts with --model, so it is never passed.
+    // Prompts include Conductor guidance and reference data. A mention of
+    // /learn in that text must not invoke Antigravity's own command.
     const args = [...(model !== undefined ? ['--model', model] : []), '--sandbox', '--dangerously-skip-permissions',
-      '--mode', readOnly ? 'plan' : 'accept-edits', '--output-format', 'stream-json', '--print-timeout', '0'];
+      '--mode', readOnly ? 'plan' : 'accept-edits', '--output-format', 'stream-json', '--print-timeout', '0', '--disable-slash-commands'];
 
     if (data.mode !== 'trusted_automation') {
       const session = await this.bridge.open({

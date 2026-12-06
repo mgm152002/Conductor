@@ -758,7 +758,7 @@ export class SandboxAgentService {
       lockOwner: { id: task.id, name: agent.name },
       ...(this.deps.mem0 !== undefined ? { memory: agentMemory(this.deps.mem0, agent.id) } : {}),
       ...(this.deps.mail?.status().configured === true ? { mail: this.mailFor(task.id) } : {}),
-      ...(this.deps.slack?.status().configured === true ? { slack: this.slackFor(task.id) } : {}),
+      ...(this.deps.slack?.status().configured === true ? { slack: this.slackFor(task.id, !noSandbox && tools.includes('files') ? sandbox : undefined) } : {}),
       ...(sandboxKey.startsWith(GROUP_KEY_PREFIX) ? { workspaceIsShared: true } : {}),
       returnFile: async (input, endpoint) => {
         const bytes = await readSandboxFile(endpoint, input.path);
@@ -880,14 +880,20 @@ export class SandboxAgentService {
     };
   }
 
-  private slackFor(taskId: string): NonNullable<import('./sandbox-gateway').GatewaySessionConfig['slack']> {
+  private slackFor(taskId: string, sandbox?: () => Promise<SandboxEndpoint>): NonNullable<import('./sandbox-gateway').GatewaySessionConfig['slack']> {
     const slack = this.deps.slack!;
     const line = (m: import('./slack-bot').SlackMessage): string => `${m.at} · ${m.botId !== '' ? 'bot' : m.userId} · ${m.text}`;
     return {
-      send: async (text) => {
+      send: async (text, paths = []) => {
+        if (paths.length > 0 && sandbox === undefined) throw new Error('Sandbox file access is unavailable. Use an artifact block in the message to attach a generated file.');
+        const taken = new Set<string>();
+        const files = sandbox === undefined ? [] : paths.map((path) => ({
+          name: sandboxName(path, taken), read: async () => readSandboxFile(await sandbox(), path),
+        }));
         const existing = this.runThreadBridge?.get(taskId);
-        const sent = await slack.send(text, taskId, {
+        const sent = await slack.sendReply(text, taskId, {
           ...(existing?.slackThreadTs !== undefined ? { threadTs: existing.slackThreadTs } : {}),
+          files,
         });
         if (sent.threadTs !== '') {
           this.runThreadBridge?.record(taskId, { slackThreadTs: sent.threadTs });

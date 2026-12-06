@@ -43,7 +43,7 @@ afterEach(() => {
   for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true });
 });
 
-async function setup(agent: AgentId, mode: PermissionProfile = 'assisted_execution', options: { autoApprove?: () => boolean } = {}) {
+async function setup(agent: AgentId, mode: PermissionProfile = 'assisted_execution', options: { autoApprove?: () => boolean; guidance?: string } = {}) {
   const root = mkdtempSync(join(tmpdir(), `conductor-${agent}-`));
   roots.push(root);
   const binary = join(root, `${agent}-bin`);
@@ -67,7 +67,7 @@ async function setup(agent: AgentId, mode: PermissionProfile = 'assisted_executi
   const emitter = new RecordingTaskEventEmitter();
   const orchestrator = new Orchestrator(store, machine, workspaces, canceller, audit, {
     registry, permissions, emitter, maxStepRetries: 0, criterionEvaluator: evidenceEvaluator(store), usage: new UsageRecorder(store),
-    executionInput: (task) => ({ objective: task.objective, rootPath: root, mode, models: { opencode: 'm/pinned' } }),
+    executionInput: (task) => ({ objective: task.objective, rootPath: root, mode, models: { opencode: 'm/pinned' }, guidance: options.guidance }),
   });
   const runner = new TaskRunner({ store, orchestrator, stateMachine: machine, permissions, registry, audit, emitter, toolApprovals: broker });
   return { store, runner, machine, permissions, workspace, orchestrator, root, registry };
@@ -152,6 +152,14 @@ describe('trusted automation never asks', () => {
     const asked = store.db.prepare('SELECT COUNT(*) AS n FROM approval_requests WHERE task_id = ?').get(task.id) as { n: number };
     expect(asked.n).toBe(0);
   }, 30_000);
+});
+
+it('keeps /learn in hidden guidance literal when launching Antigravity', async () => {
+  const guidance = 'To save a working preference, use /learn followed by the preference.';
+  const { runner, workspace, store } = await setup('antigravity', 'assisted_execution', { autoApprove: () => true, guidance });
+  const task = await runner.create({ workspaceId: workspace.id, objective: 'make notes', acceptanceCriteria: ['contains: read=allow'] });
+  await runner.waitForIdle(task.id);
+  expect(replyFor(store, task.id)).toContain(`guidance=${guidance} slashCommands=disabled`);
 });
 
 describe('auto-approve everything never asks', () => {

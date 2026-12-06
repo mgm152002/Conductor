@@ -94,6 +94,51 @@ describe('SlackBot client', () => {
     expect(replies).toHaveLength(1);
     expect(replies[0]?.text).toBe('Looks good, approve!');
   });
+
+  it('keeps long code readable and shares the remaining files when an upload fails', async () => {
+    const messages: Record<string, unknown>[] = [];
+    const threadTs = '1700000010.000100';
+    const shared: Record<string, unknown>[] = [];
+    let rateLimited = false;
+    const slack = new SlackBot({ file: tempFile('slackbot.json'), fetch: async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/auth.test')) return Response.json({ ok: true });
+      if (url.endsWith('/chat.postMessage')) {
+        if (!rateLimited) {
+          rateLimited = true;
+          return new Response(null, { status: 429, headers: { 'Retry-After': '0' } });
+        }
+        messages.push(JSON.parse(String(init?.body)));
+        return Response.json({ ok: true, ts: threadTs });
+      }
+      if (url.endsWith('/files.getUploadURLExternal')) {
+        const name = new URLSearchParams(String(init?.body)).get('filename');
+        return Response.json({ ok: true, file_id: name, upload_url: `https://files.slack.com/upload/v1/${name}` });
+      }
+      if (url.endsWith('/upload/v1/missing.txt')) return new Response(null, { status: 503 });
+      if (url.endsWith('/upload/v1/result.txt')) return new Response('OK');
+      if (url.endsWith('/files.completeUploadExternal')) {
+        shared.push(JSON.parse(String(init?.body)));
+        return Response.json({ ok: true });
+      }
+      throw new Error(`Unexpected URL ${url}`);
+    } });
+    await slack.connect({ botToken: 'xoxb-test', channelId: 'C0123456789' });
+    const source = Array.from({ length: 1_500 }, (_, i) => `console.log(${i});`).join('\n');
+    const result = await slack.sendReply(`## Example\n\n\`\`\`js\n${source}\n\`\`\``, 'task-1', { files: [
+      { name: 'missing.txt', read: () => Buffer.from('missing') },
+      { name: 'result.txt', read: () => Buffer.from('result') },
+    ] });
+
+    const chunks = messages.slice(0, -1).map((message) => String(message['markdown_text']));
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks.every((chunk) => chunk.length <= 12_000 && chunk.includes('```js\n') && chunk.endsWith('```'))).toBe(true);
+    expect(chunks.map((chunk) => chunk.split('```js\n')[1]!.slice(0, -3).trim()).join('\n')).toBe(source);
+    expect(messages.slice(1).every((message) => message['thread_ts'] === threadTs)).toBe(true);
+    expect(shared).toEqual([{ files: [{ id: 'result.txt', title: 'result.txt' }], channel_id: 'C0123456789', thread_ts: threadTs }]);
+    expect(result.summary).toContain('missing.txt (File upload failed (HTTP 503).)');
+    expect(messages.at(-1)?.['text']).toContain('missing.txt');
+  });
 });
 
 describe('AgentFlowService Slack thread continuity, feedback retry, and review confirmation', () => {
@@ -106,7 +151,7 @@ describe('AgentFlowService Slack thread continuity, feedback retry, and review c
       const body = typeof init?.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : undefined;
       if (url.endsWith('/auth.test')) return new Response(JSON.stringify({ ok: true, user_id: 'U_BOT', team: 'Acme' }));
       if (url.endsWith('/chat.postMessage')) {
-        posted.push({ text: String(body?.['text'] ?? ''), ...(typeof body?.['thread_ts'] === 'string' ? { thread_ts: body['thread_ts'] } : {}) });
+        posted.push({ text: String(body?.['markdown_text'] ?? body?.['text'] ?? ''), ...(typeof body?.['thread_ts'] === 'string' ? { thread_ts: body['thread_ts'] } : {}) });
         return new Response(JSON.stringify({ ok: true, ts: body?.['thread_ts'] !== undefined ? '1700000005.000100' : '1700000000.000100' }));
       }
       return new Response(JSON.stringify({ ok: true }));
@@ -207,6 +252,81 @@ describe('SlackAgentBridge (interact with any agent via Slack)', () => {
     { id: 'codex', name: 'Codex', available: true },
   ];
 
+  it('passes Slack files to the agent and posts formatted replies and files in the originating thread', async () => {
+    const threadTs = '1700000010.000100';
+    const channel = 'C0123456789';
+    const posted: Record<string, unknown>[] = [];
+    const shared: Record<string, unknown>[] = [];
+    const uploaded: string[] = [];
+    const ok = (body: object) => Response.json({ ok: true, ...body });
+    const slack = new SlackBot({ file: tempFile('slackbot.json'), fetch: async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/auth.test')) return ok({ user_id: 'U_BOT' });
+      if (url.includes('/conversations.history')) return ok({ messages: [{ ts: threadTs, user: 'U_USER', subtype: 'file_share', files: [
+        { id: 'F1', name: 'input.txt', size: 5, url_private_download: 'https://files.slack.com/files-pri/input.txt' },
+      ] }] });
+      if (url.endsWith('/files-pri/input.txt')) {
+        expect(new Headers(init?.headers).get('authorization')).toBe('Bearer xoxb-test');
+        return new Response('hello');
+      }
+      if (url.endsWith('/chat.postMessage')) {
+        posted.push(JSON.parse(String(init?.body)));
+        return ok({ ts: '1700000011.000100' });
+      }
+      if (url.endsWith('/files.getUploadURLExternal')) {
+        const form = new URLSearchParams(String(init?.body));
+        const name = form.get('filename');
+        expect(Number(form.get('length'))).toBeGreaterThan(0);
+        return ok({ file_id: name, upload_url: `https://files.slack.com/upload/v1/${name}` });
+      }
+      if (url.includes('/upload/v1/')) {
+        expect(new Headers(init?.headers).has('authorization')).toBe(false);
+        uploaded.push(Buffer.from(init?.body as Uint8Array).toString());
+        return new Response('OK');
+      }
+      if (url.endsWith('/files.completeUploadExternal')) {
+        shared.push(JSON.parse(String(init?.body)));
+        return ok({});
+      }
+      throw new Error(`Unexpected URL ${url}`);
+    } });
+    await slack.connect({ botToken: 'xoxb-test', channelId: channel });
+    const bridge = new SlackAgentBridge({
+      file: tempFile('bridge.json'), slack,
+      agents: { list: () => sandboxAgents, startingCli: () => 'claude', bindThread: () => undefined },
+      workspaceId: () => 'ws-1',
+      attachments: {
+        ingest: async ({ name, bytes }) => {
+          expect(name).toBe('input.txt');
+          expect(Buffer.from(bytes).toString()).toBe('hello');
+          return { attachments: [{ id: 'input-id' }], rejected: [] };
+        },
+        discard: () => undefined,
+      },
+    });
+    const task = { id: 't-1' } as import('@shared/domain').Task;
+    const create = vi.fn(async (input: Parameters<Parameters<typeof bridge.setTaskCreator>[0]>[0]) => { input.onCreated?.(task); return task; });
+    bridge.setTaskCreator(create);
+    bridge.setReplyReader(() => ({
+      text: '# Results\n\n**Done.**\n\n| Name | Value |\n| --- | --- |\n| Sample | 42 |\n\n```artifact\n{"kind":"file","title":"Report","fileName":"report.csv","content":"name,value\\nSample,42"}\n```',
+      files: [{ name: 'returned.txt', read: () => Buffer.from('returned file') }],
+    }));
+
+    await bridge.handleMessage((await slack.recent())[0]!);
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ attachmentIds: ['input-id'], objective: expect.stringMatching(/attached files/i) }));
+    await bridge.taskSettled({ id: task.id, state: 'COMPLETED' });
+
+    const message = posted.find((item) => typeof item['markdown_text'] === 'string');
+    expect(message).toMatchObject({ channel, thread_ts: threadTs });
+    expect(message?.['markdown_text']).toContain('# Results\n\n**Done.**\n\n| Name | Value |');
+    expect(message?.['markdown_text']).not.toContain('```artifact');
+    expect(uploaded).toEqual(expect.arrayContaining(['name,value\nSample,42', 'returned file']));
+    expect(shared.flatMap((item) => item['files'])).toEqual(expect.arrayContaining([
+      { id: 'report.csv', title: 'report.csv' }, { id: 'returned.txt', title: 'returned.txt' },
+    ]));
+    expect(shared.every((item) => item['channel_id'] === channel && item['thread_ts'] === threadTs)).toBe(true);
+  });
+
   it('resolves @AgentName, AgentName:, CLI names, and thread fallback cleanly', () => {
     expect(resolveSlackAgentTarget('@Coder fix the tests', sandboxAgents, clis)).toMatchObject({
       kind: 'sandbox', id: 'agent-2', name: 'Coder', prompt: 'fix the tests', explicit: true,
@@ -229,7 +349,7 @@ describe('SlackAgentBridge (interact with any agent via Slack)', () => {
       const body = typeof init?.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : undefined;
       if (url.endsWith('/auth.test')) return new Response(JSON.stringify({ ok: true, user_id: 'U_BOT', team: 'Acme' }));
       if (url.endsWith('/chat.postMessage')) {
-        posted.push({ text: String(body?.['text'] ?? ''), ...(typeof body?.['thread_ts'] === 'string' ? { thread_ts: body['thread_ts'] } : {}) });
+        posted.push({ text: String(body?.['markdown_text'] ?? body?.['text'] ?? ''), ...(typeof body?.['thread_ts'] === 'string' ? { thread_ts: body['thread_ts'] } : {}) });
         return new Response(JSON.stringify({ ok: true, ts: '1700000099.000100' }));
       }
       return new Response(JSON.stringify({ ok: true }));
@@ -262,7 +382,7 @@ describe('SlackAgentBridge (interact with any agent via Slack)', () => {
       onCreated?.(task);
       return task;
     });
-    bridge.setReplyReader((taskId) => `Answer for ${taskId}`);
+    bridge.setReplyReader((taskId) => ({ text: `Answer for ${taskId}` }));
 
     // Workflow thread is ignored by the agent chat bridge.
     await bridge.handleMessage({ id: '1700000001.000100', threadId: '1700000000.999999', channelId: 'C0123456789', userId: 'U_USER', botId: '', text: 'approve', at: new Date().toISOString() });
