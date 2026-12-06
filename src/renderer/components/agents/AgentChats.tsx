@@ -10,6 +10,9 @@ import type { TurnRun } from '../../lib/timeline';
 import { isWorkingState, threadTitle } from '../../lib/thread-status';
 import { cn } from '../../lib/cn';
 import { AgentAvatar } from '../ui/AgentAvatar';
+import { HostBadge } from '../ui/HostBadge';
+import { DelegateToCloudButton } from '../phone/DelegateToCloudButton';
+import { useHostContextStore } from '../../stores/host-context-store';
 import { MenuSelect } from '../ui/MenuSelect';
 import { AttachButton, AttachmentTray, useAttachmentDraft } from '../attachments';
 import { Alert, Button } from '../ui/primitives';
@@ -305,6 +308,7 @@ export function AgentChat({ agent, onEdit, onDelete, sandboxRunning }: {
   const groupThreads = useSandboxAgentStore((s) => s.groupThreads);
   const focusThread = useSandboxAgentStore((s) => s.focusThread);
   const tasks = useTaskStore((s) => s.tasks);
+  const isDelegated = useHostContextStore((s) => s.delegations[`agent:${agent.id}`] !== undefined);
   // This agent's own chats (not its group threads), newest first.
   const chats = useMemo(() => {
     const ids = Object.entries(threads).filter(([threadId, id]) => id === agent.id && !(threadId in groupThreads)).map(([threadId]) => threadId);
@@ -421,6 +425,8 @@ export function AgentChat({ agent, onEdit, onDelete, sandboxRunning }: {
       <header className="window-header flex shrink-0 items-center gap-2 border-b border-border px-4">
         <AgentAvatar agent={agent} size={22} mood={latest !== undefined && isWorkingState(latest.state) ? 'working' : 'idle'} />
         <h2 className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground" title={agent.description || agent.clis.join(' → ')}>{agent.name}</h2>
+        <HostBadge />
+        <DelegateToCloudButton align="right" target={{ kind: 'agent', sandboxAgentId: agent.id, agentName: agent.name }} />
         {chats.length > 1 || (fresh && chats.length > 0) ? (
           <MenuSelect
             label="Earlier chats"
@@ -433,7 +439,9 @@ export function AgentChat({ agent, onEdit, onDelete, sandboxRunning }: {
           />
         ) : null}
         {sandboxRunning ? (
-          <Button size="sm" variant="ghost" title="Watch its browser live" onClick={() => { void window.conductor.sandbox.openViewer(agent.id).catch(() => undefined); }}><GlobeIcon size={13} />Watch</Button>
+          <Button size="sm" variant="ghost" title={isDelegated ? 'Watch its browser live on Cloud' : 'Watch its browser live'} onClick={() => {
+            void window.conductor.sandbox.openViewer(agent.id).catch(() => undefined);
+          }}><GlobeIcon size={13} />Watch</Button>
         ) : null}
         <Button size="icon" variant="ghost" aria-label="New chat" title="New chat" onClick={() => { setFresh(true); }}><SquarePenIcon size={15} /></Button>
         <Button size="icon" variant="ghost" aria-label={`Edit ${agent.name}`} title="Edit" onClick={onEdit}><PencilIcon size={14} /></Button>
@@ -585,6 +593,7 @@ export function GroupChat({ group, agents, sandboxRunning, onDelete }: {
       <header className="window-header flex shrink-0 items-center gap-2 border-b border-border px-4">
         <GroupAvatar members={members} size={22} />
         <h2 className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground" title={members.map((member) => member.name).join(', ')}>{group.name}</h2>
+        <HostBadge />
         {sandboxRunning ? (
           <Button size="sm" variant="ghost" title="Watch the group’s browsers live" onClick={() => { void window.conductor.sandbox.openGroupViewer(group.id).catch(() => undefined); }}><GlobeIcon size={13} />Watch</Button>
         ) : null}

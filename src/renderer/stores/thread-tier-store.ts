@@ -97,21 +97,32 @@ export const useThreadTierStore = create<ThreadTierState>((set) => ({
 }));
 
 // Keep this window in step with the app's copy: adopt what this window had
-// before the move once, then follow changes made on the phone.
+// before the move once (only on Local so local tiers never leak into a Cloud
+// host and Cloud tiers never wipe Local localStorage), then follow changes.
 let synced = false;
 function syncFromApp(): void {
   const bridge = typeof window === 'undefined' ? undefined : window.conductor?.threadTiers;
   if (bridge === undefined) return;
+  let isRemote = false;
   const apply = (prefs: ThreadTierPrefs): void => {
     if (JSON.stringify(prefs) === JSON.stringify(useThreadTierStore.getState().prefs)) return;
-    savePrefs(prefs);
+    if (!isRemote) savePrefs(prefs);
     useThreadTierStore.setState({ prefs });
   };
   const pull = (): void => { void bridge.get().then((prefs) => { apply(prefs as ThreadTierPrefs); }).catch(() => undefined); };
   if (!synced) {
     synced = true;
-    void bridge.adopt(useThreadTierStore.getState().prefs).then((prefs) => { apply(prefs as ThreadTierPrefs); }).catch(() => undefined);
-    setInterval(pull, 4000);
+    void (window.conductor?.remoteConductor?.status().then((s) => s.active !== null).catch(() => false) ?? Promise.resolve(false))
+      .then((remote) => {
+        isRemote = remote;
+        if (remote) {
+          useThreadTierStore.setState({ prefs: {} });
+          pull();
+        } else {
+          void bridge.adopt(useThreadTierStore.getState().prefs).then((prefs) => { apply(prefs as ThreadTierPrefs); }).catch(() => undefined);
+        }
+        setInterval(pull, 4000);
+      });
   }
 }
 syncFromApp();

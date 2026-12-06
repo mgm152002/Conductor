@@ -4,12 +4,14 @@ import type { TaskDetails } from '@shared/task-view';
 import type { PlanTask } from '@shared/plan';
 import { useWorkspaceChanges } from '../../hooks/useWorkspaceChanges';
 import { useUiStore } from '../../stores';
+import { resolveExecutionHost, useHostContextStore } from '../../stores/host-context-store';
+import { useThreadSandboxAgent } from '../../stores/sandbox-agent-store';
 import { isWorkingState } from '../../lib/thread-status';
 import { stepFallbacks } from '../../lib/timeline';
 import { formatDuration } from '../../lib/time';
 import { agentLabel } from '../../lib/usage-format';
 import { cn } from '../../lib/cn';
-import { BotIcon, ChevronDownIcon, ChevronRightIcon, GitBranchIcon, LayersIcon, MonitorIcon, Spinner } from '../ui/icons';
+import { BotIcon, ChevronDownIcon, ChevronRightIcon, GitBranchIcon, LayersIcon, MonitorIcon, ServerIcon, Spinner } from '../ui/icons';
 import { Dialog } from '../ui/primitives';
 import { AgentMark } from './AgentMark';
 import { PlanTaskRow, STATUS, agentChain } from './PlanCard';
@@ -79,9 +81,17 @@ function WaveGroup({ index, total, count, done, failed, live, children }: { inde
 
 export function ThreadDetailsCard({ task, project, details, className }: { task: Task; project: Workspace | undefined; details: TaskDetails | null; className?: string }): React.JSX.Element | null {
   const openDetails = useUiStore((s) => s.openDetails);
+  const activeHost = useHostContextStore((s) => s.active);
+  const profiles = useHostContextStore((s) => s.profiles);
+  const delegations = useHostContextStore((s) => s.delegations);
+  const sandboxAgent = useThreadSandboxAgent(task.threadId ?? task.id);
   const { changes } = useWorkspaceChanges(project?.id ?? null, task.updatedAt, isWorkingState(task.state), task.id);
   const [opened, setOpened] = useState<string | null>(null);
   if (project === undefined) return null;
+  const host = resolveExecutionHost({ active: activeHost, profiles, delegations }, [
+    `thread:${task.threadId ?? task.id}`,
+    sandboxAgent !== undefined ? `agent:${sandboxAgent.id}` : undefined,
+  ]);
   const additions = changes?.files.reduce((sum, f) => sum + (f.additions ?? 0), 0) ?? 0;
   const deletions = changes?.files.reduce((sum, f) => sum + (f.deletions ?? 0), 0) ?? 0;
   const branch = changes?.branch ?? `conductor/${(task.threadId ?? task.id).slice(0, 8)}`;
@@ -100,7 +110,12 @@ export function ThreadDetailsCard({ task, project, details, className }: { task:
       <div className="dropdown-glass isolate flex max-h-[calc(100vh-140px)] flex-col overflow-hidden rounded-2xl shadow-lg/5">
         <div className="min-h-0 overflow-y-auto">
           <Section title="Environment">
-            <div className={ROW} title="This thread runs on this Mac"><MonitorIcon size={16} className="shrink-0 text-muted-foreground" /><span className="truncate">This Mac</span></div>
+            <div className={ROW} title={host.title}>
+              {host.remote
+                ? <ServerIcon size={16} className="shrink-0 text-emerald-600 dark:text-emerald-400" />
+                : <MonitorIcon size={16} className="shrink-0 text-muted-foreground" />}
+              <span className={cn('truncate', host.remote && 'text-emerald-700 dark:text-emerald-300')}>{host.label}</span>
+            </div>
             <div className={ROW} title={branch}>
               <GitBranchIcon size={16} className="shrink-0 text-muted-foreground" />
               <span className="min-w-0 flex-1 truncate font-mono text-xs">{branch}</span>

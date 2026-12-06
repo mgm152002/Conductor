@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefO
 import type { ReplySender } from '../../lib/reply-context';
 import { GENERAL_WORKSPACE_ID, type Task } from '@shared/domain';
 import { useComposerStore, useTaskStore, useUiStore, useWorkspaceStore } from '../../stores';
+import { useHostContextStore } from '../../stores/host-context-store';
 import { isWorkingState } from '../../lib/thread-status';
 import { useThreadNavigation } from '../../hooks/useThreadNavigation';
 import { cn } from '../../lib/cn';
@@ -107,11 +108,13 @@ export function Composer({ task, autoFocus = false, variant = 'docked', currentA
     if (sandboxAgentIdFrom(agentId) !== undefined && (!sandboxLoaded || sandboxAgents.some((agent) => `${SANDBOX_AGENT_PREFIX}${agent.id}` === agentId))) return;
     setAgentId(defaultAgentId ?? '');
   }, [agentId, agents, defaultAgentId, setAgentId, sandboxAgents, sandboxLoaded]);
-  const customSubAgents = Object.values(agentChoices).filter((c) => Object.keys(c).length > 0).length;
+  const availableAgents = agents.filter((a) => a.available);
+  const customSubAgentIds = availableAgents.filter((a) => Object.keys(agentChoices[a.id] ?? {}).length > 0).map((a) => a.id);
+  const customSubAgents = customSubAgentIds.length;
   const mainChoice = effectiveAgent !== undefined ? agentChoices[effectiveAgent.id] ?? {} : {};
   const runOptions: RunOptions = {
     ...(effectiveAgent !== undefined && Object.keys(mainChoice).length > 0 ? { main: mainChoice } : {}),
-    ...(planMode && customSubAgents > 0 ? { agents: Object.fromEntries(Object.entries(agentChoices).filter(([, c]) => Object.keys(c).length > 0)) } : {}),
+    ...(planMode && customSubAgents > 0 ? { agents: Object.fromEntries(customSubAgentIds.map((id) => [id, agentChoices[id]!])) } : {}),
   };
 
   const mentionCommands = useMemo((): MentionCommand[] => [
@@ -226,6 +229,7 @@ export function Composer({ task, autoFocus = false, variant = 'docked', currentA
       });
       useTaskStore.getState().upsert(created);
       useTaskStore.getState().focus(created.id);
+      void useHostContextStore.getState().refresh();
       const issue = seededIssue.current;
       seededIssue.current = null;
       if (issue !== null && issue.workspaceId === created.workspaceId) {
@@ -307,10 +311,21 @@ export function Composer({ task, autoFocus = false, variant = 'docked', currentA
       <div ref={box} className="composer-glass relative rounded-2xl border border-input shadow-composer transition-[border-color,box-shadow] focus-within:border-ring/60">
         {planMode && subAgentsOpen ? (
           <div className="border-b border-border px-4 pt-3 pb-2.5">
-            <p className="flex items-center gap-1.5 text-2xs font-medium text-muted-foreground"><LayersIcon size={12} /> Sub-agents</p>
+            <div className="flex items-center justify-between gap-2">
+              <p className="flex items-center gap-1.5 text-2xs font-medium text-muted-foreground"><LayersIcon size={12} /> Sub-agents ({availableAgents.length})</p>
+              {customSubAgents > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => { for (const id of customSubAgentIds) setAgentChoice(id, {}); }}
+                  className="cursor-pointer text-3xs font-medium text-primary hover:underline"
+                >
+                  Reset to Auto
+                </button>
+              ) : null}
+            </div>
             <p className="mt-0.5 text-3xs text-muted-foreground">Auto matches model and effort to each task.</p>
             <ul className="mt-2 flex flex-col gap-1.5">
-              {agents.filter((a) => a.available).map((agent) => (
+              {availableAgents.map((agent) => (
                 <li key={agent.id} className="flex min-w-0 flex-wrap items-center gap-2">
                   <span className="w-28 shrink-0 truncate text-xs text-foreground">{agent.name}</span>
                   <ModelEffortPicker variant="box" agentId={agent.id} label={agent.name} value={agentChoices[agent.id] ?? {}}
@@ -436,7 +451,7 @@ export function Composer({ task, autoFocus = false, variant = 'docked', currentA
               title="Sub-agent models"
               className={cn('flex h-7 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-xs transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none', subAgentsOpen || customSubAgents > 0 ? 'text-foreground' : 'text-muted-foreground')}
             >
-              Sub-agents{customSubAgents > 0 ? <span className="rounded-full bg-primary/15 px-1.5 text-3xs font-medium text-primary tabular-nums">{customSubAgents}</span> : <span className="text-3xs text-muted-foreground">Auto</span>}
+              Sub-agents{customSubAgents > 0 ? <span className="rounded-full bg-primary/15 px-1.5 text-3xs font-medium text-primary tabular-nums">{customSubAgents} custom</span> : <span className="text-3xs text-muted-foreground">Auto</span>}
             </button>
           ) : null}
           </div>

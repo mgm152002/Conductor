@@ -1,3 +1,5 @@
+import { HostBadge } from '../components/ui/HostBadge';
+
 // Page shell for the non-thread screens: a thin header with the title and the
 // screen's controls, and a scrolling content column below it.
 interface ScreenScaffoldProps {
@@ -27,7 +29,10 @@ export function ScreenScaffold({ title, actions, layout = 'ledger', screen, chil
   return (
     <section data-screen={screen} className="flex h-full min-h-0 flex-col bg-background" aria-labelledby="screen-title">
       <header className="window-header flex shrink-0 items-center gap-3 border-b border-border px-5">
-        <h1 id="screen-title" className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground">{title}</h1>
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          <h1 id="screen-title" className="min-w-0 truncate text-[13px] font-medium text-foreground">{title}</h1>
+          <HostBadge />
+        </div>
         {actions !== undefined ? <div className="flex shrink-0 items-center gap-1.5">{actions}</div> : null}
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto">

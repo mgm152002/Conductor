@@ -12,6 +12,8 @@ import { Button, Dialog } from '../ui/primitives';
 import { CheckIcon, ClockIcon, MonitorIcon, PanelRightIcon, PencilIcon, PlayIcon, PullRequestIcon, RotateIcon } from '../ui/icons';
 import { RenameThreadDialog } from '../threads/RenameThreadDialog';
 import { EntityIcon } from '../ui/EntityIcon';
+import { HostBadge } from '../ui/HostBadge';
+import { DelegateToCloudButton } from '../phone/DelegateToCloudButton';
 import { useThreadSandboxAgent } from '../../stores/sandbox-agent-store';
 import { AgentAvatar } from '../ui/AgentAvatar';
 
@@ -101,6 +103,17 @@ export function ChatHeader({ project, task, title }: { project: Workspace | unde
             <EntityIcon icon={project.icon ?? null} name={project.name} kind="project" size={16} active />
             <span className="max-w-40 truncate">{project.name}</span>
           </span>
+        ) : null}
+        <HostBadge />
+        {project !== undefined || task !== null ? (
+          <DelegateToCloudButton
+            target={{
+              kind: 'project',
+              workspaceId: project?.id ?? task!.workspaceId,
+              projectName: project?.name ?? 'General',
+              ...(task !== null ? { threadId: task.threadId ?? task.id } : {}),
+            }}
+          />
         ) : null}
         {task !== null ? (
           <>

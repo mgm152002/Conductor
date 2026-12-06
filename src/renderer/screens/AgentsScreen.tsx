@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { SANDBOX_AGENT_COLORS, type AgentGroup, type SandboxAgent, type SandboxAgentInput, type SandboxStatus } from '@shared/sandbox-agents';
+import type { CloudHostSandboxStatus } from '@shared/remote-conductor';
 import { useAgents } from '../hooks/useAgents';
 import { useAgentActivity } from '../hooks/useAgentActivity';
 import { useTaskStore, useUiStore } from '../stores';
+import { useHostContextStore } from '../stores/host-context-store';
 import { useSandboxAgentStore } from '../stores/sandbox-agent-store';
 import { threadKey } from '../lib/threads';
 import { relativeTime } from '../lib/time';
@@ -106,6 +108,55 @@ function SandboxBar({ status, onPull, onStop, onClearLogins }: { status: Sandbox
   );
 }
 
+/** Running Docker sandboxes on configured Cloud hosts, with Watch / Clear logins / Stop controls. */
+function CloudSandboxBar({ hosts, onStop, onClearLogins, onWatch }: {
+  hosts: CloudHostSandboxStatus[];
+  onStop: (hostId: string, agentId: string) => void;
+  onClearLogins: (hostId: string, agentId: string) => void;
+  onWatch: (hostId: string, agentId: string, label: string) => void;
+}): React.JSX.Element | null {
+  const [confirming, setConfirming] = useState<string | null>(null);
+  if (hosts.length === 0) return null;
+  const gib = (bytes: number): string => (bytes / 1024 ** 3).toFixed(1);
+  return (
+    <div className="mt-2 flex flex-col gap-2 border-t border-sidebar-border/70 pt-2">
+      {hosts.map((host) => {
+        const running = host.status?.running ?? [];
+        const memory = host.status?.memory;
+        return (
+          <div key={host.hostId} className="flex flex-col gap-1 px-1 text-2xs text-sidebar-muted-foreground">
+            <p className="flex items-center gap-1.5">
+              <span className={cn('size-1.5 rounded-full', host.error !== undefined ? 'bg-warning' : running.length > 0 ? 'bg-emerald-500' : 'bg-sidebar-muted-foreground/50')} />
+              <span className="truncate font-medium text-emerald-700 dark:text-emerald-300">Cloud · {host.hostName}</span>
+              <span className="shrink-0">
+                {host.error !== undefined ? 'offline' : running.length === 0 ? 'idle' : `${running.length} running`}
+              </span>
+              {memory !== undefined ? <span className="ml-auto shrink-0 tabular-nums" title="Cloud Docker memory in use">{gib(memory.used)} / {gib(memory.total)} GB</span> : null}
+            </p>
+            {running.map((run) => {
+              const confirmKey = `${host.hostId}:${run.agentId}`;
+              return (
+                <p key={run.agentId} className="flex items-center gap-1.5 pl-3">
+                  <span className="min-w-0 flex-1 truncate">{run.agentName}{run.state !== 'ready' ? ` (${run.state})` : ''}</span>
+                  {run.state === 'ready' ? (
+                    <button type="button" onClick={() => { onWatch(host.hostId, run.agentId, run.agentName); }} title={`Watch ${run.agentName} live on ${host.hostName}`} className="cursor-pointer rounded px-1 hover:bg-sidebar-row-hover hover:text-sidebar-foreground">Watch</button>
+                  ) : null}
+                  {confirming === confirmKey ? (
+                    <button type="button" onClick={() => { setConfirming(null); onClearLogins(host.hostId, run.agentId); }} title="Stops this Cloud sandbox and signs it out of every site" className="cursor-pointer rounded px-1 text-destructive-foreground hover:bg-sidebar-row-hover">Sign out?</button>
+                  ) : (
+                    <button type="button" onClick={() => { setConfirming(confirmKey); }} title="Forget the logins saved in this Cloud sandbox's browser" className="cursor-pointer rounded px-1 hover:bg-sidebar-row-hover hover:text-sidebar-foreground">Clear</button>
+                  )}
+                  <button type="button" onClick={() => { onStop(host.hostId, run.agentId); }} className="cursor-pointer rounded px-1 hover:bg-sidebar-row-hover hover:text-sidebar-foreground">Stop</button>
+                </p>
+              );
+            })}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function NewGroupDialog({ agents, onClose, onCreated }: { agents: SandboxAgent[]; onClose: () => void; onCreated: (group: AgentGroup) => void }): React.JSX.Element {
   const [name, setName] = useState('');
   const [picked, setPicked] = useState<string[]>([]);
@@ -161,6 +212,10 @@ export function AgentsScreen(): React.JSX.Element {
   const select = useSandboxAgentStore((s) => s.select);
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState<SandboxStatus | null>(null);
+  const [cloudSandboxes, setCloudSandboxes] = useState<CloudHostSandboxStatus[]>([]);
+  const activeRemote = useHostContextStore((s) => s.active);
+  const cloudProfiles = useHostContextStore((s) => s.profiles);
+  const delegations = useHostContextStore((s) => s.delegations);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<{ id: string | null; input: SandboxAgentInput } | null>(null);
   const [creatingGroup, setCreatingGroup] = useState(false);
@@ -174,7 +229,15 @@ export function AgentsScreen(): React.JSX.Element {
       const next = await window.conductor.sandbox.status();
       setStatus((current) => (JSON.stringify(current) === JSON.stringify(next) ? current : next));
     } catch { /* shown as unknown */ }
-  }, []);
+    if (activeRemote === null && cloudProfiles.length > 0) {
+      try {
+        const nextCloud = await window.conductor.remoteConductor.sandboxStatus();
+        setCloudSandboxes((current) => (JSON.stringify(current) === JSON.stringify(nextCloud) ? current : nextCloud));
+      } catch { /* ignore */ }
+    } else {
+      setCloudSandboxes([]);
+    }
+  }, [activeRemote, cloudProfiles.length]);
   useEffect(() => { void refresh(); void loadStatus(); }, [refresh, loadStatus]);
   // Chats without a project live in the hidden agent workspace, which the
   // project loaders skip; load them here.
@@ -295,6 +358,12 @@ export function AgentsScreen(): React.JSX.Element {
           onStop={(agentId) => { void window.conductor.sandbox.stop(agentId).then(loadStatus).catch((err: unknown) => { setError(message(err)); }); }}
           onClearLogins={(agentId) => { void window.conductor.sandbox.clearBrowser(agentId).then(loadStatus).catch((err: unknown) => { setError(message(err)); }); }}
         />
+        <CloudSandboxBar
+          hosts={cloudSandboxes}
+          onStop={(hostId, agentId) => { void window.conductor.remoteConductor.sandboxStop(hostId, agentId).then(loadStatus).catch((err: unknown) => { setError(message(err)); }); }}
+          onClearLogins={(hostId, agentId) => { void window.conductor.remoteConductor.sandboxClearBrowser(hostId, agentId).then(loadStatus).catch((err: unknown) => { setError(message(err)); }); }}
+          onWatch={(hostId, agentId, label) => { void window.conductor.remoteConductor.sandboxWatch(hostId, agentId, label).catch((err: unknown) => { setError(message(err)); }); }}
+        />
       </div>
     </div>
   );
@@ -311,14 +380,20 @@ export function AgentsScreen(): React.JSX.Element {
             onBack={() => { const target = flows.find((flow) => flow.id === lastFlow.current)?.id ?? flows[0]?.id; select(target !== undefined ? { kind: 'flow', id: target } : shownAgents[0] !== undefined ? { kind: 'agent', id: shownAgents[0].id } : null); }} />
         ) : selectedFlowId !== undefined && (selectedFlow !== undefined || selectedFlowId === 'new') ? (
           <FlowEditor key={selectedFlow?.id ?? 'new'} flow={selectedFlow ?? null} agents={agents}
-            sandboxRunning={selectedFlow !== undefined && status?.running.some((run) => run.state === 'ready' && run.agentId === `group-flow-${selectedFlow.id}`) === true}
+            sandboxRunning={selectedFlow !== undefined && (
+              status?.running.some((run) => run.state === 'ready' && run.agentId === `group-flow-${selectedFlow.id}`) === true
+              || cloudSandboxes.some((h) => h.hostId === delegations[`flow:${selectedFlow.id}`] && h.status?.running.some((r) => r.state === 'ready' && r.agentName.toLowerCase() === selectedFlow.name.toLowerCase()) === true)
+            )}
             onSaved={(flow) => { void loadFlows(); if (selectedFlowId === 'new') select({ kind: 'flow', id: flow.id }); }}
             onDeleted={() => { if (selectedFlow !== undefined) setDeleting({ kind: 'flow', id: selectedFlow.id, name: selectedFlow.name }); }}
             onOpenHistory={() => { select({ kind: 'history', id: 'all' }); }} />
         ) : selectedAgent !== undefined ? (
           <AgentChat
             agent={selectedAgent}
-            sandboxRunning={status?.running.some((run) => run.agentId === selectedAgent.id && run.state === 'ready') === true}
+            sandboxRunning={
+              status?.running.some((run) => run.agentId === selectedAgent.id && run.state === 'ready') === true
+              || cloudSandboxes.some((h) => h.hostId === delegations[`agent:${selectedAgent.id}`] && h.status?.running.some((r) => r.state === 'ready' && r.agentName.toLowerCase() === selectedAgent.name.toLowerCase()) === true)
+            }
             onEdit={() => { setEditing({ id: selectedAgent.id, input: { name: selectedAgent.name, description: selectedAgent.description, instructions: selectedAgent.instructions, clis: selectedAgent.clis, models: selectedAgent.models, tools: selectedAgent.tools, approval: selectedAgent.approval, color: selectedAgent.color, icon: selectedAgent.icon } }); }}
             onDelete={() => { setDeleting({ kind: 'agent', id: selectedAgent.id, name: selectedAgent.name }); }}
           />
