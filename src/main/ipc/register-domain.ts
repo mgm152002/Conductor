@@ -119,6 +119,17 @@ export interface DomainHandlerDeps {
   deleteProject?: (workspaceId: string) => Promise<ProjectDeletionResult>;
   /** Deletes a conversation thread and everything stored for its tasks. */
   deleteThread?: (threadId: string) => Promise<ThreadDeletionResult>;
+  /** Optional hook to delegate task creation to a Cloud host while keeping the task in Local UI. */
+  onTaskCreate?: (input: {
+    workspaceId: string;
+    objective: string;
+    acceptanceCriteria?: string[];
+    parentTaskId?: string;
+    agentId?: string;
+    sandboxAgentId?: string;
+    plan?: boolean;
+    runOptions?: unknown;
+  }) => Promise<Task | undefined>;
   /**
    * Token usage overview. The extended summary keeps the legacy totals and
    * breakdowns and adds `clients`: every attached CLI, including zero-usage
@@ -335,7 +346,26 @@ export function registerDomainHandlers(deps: DomainHandlerDeps): void {
       const bindTo = sandboxAgentId ?? forkAgentId;
       const agentId = sandboxAgentId !== undefined && deps.sandboxAgents !== undefined ? deps.sandboxAgents.startingCli(sandboxAgentId, input.agentId) : input.agentId;
       const parentTaskId = input.parentTaskId ?? fork;
-      return deps.runner.create({workspaceId:input.workspaceId ?? generalWorkspaceId(),objective:input.objective,...(input.attachmentIds ? {attachmentIds:input.attachmentIds}:{}),...(input.acceptanceCriteria ? {acceptanceCriteria:input.acceptanceCriteria}:{}),...(parentTaskId ? {parentTaskId}:{}),...(fork !== undefined ? {fork:true}:{}),...(agentId ? {agentId}:{}),...(input.plan === true && bindTo === undefined ? {plan:true}:{}),...(input.runOptions ? {runOptions:parseRunOptions(input.runOptions)}:{}),
+      const parentSource = parentTaskId !== undefined ? deps.orchestrator.getTask(parentTaskId) : undefined;
+      const parentAgentId = parentSource !== undefined ? deps.sandboxAgents?.agentForTask(parentSource)?.id : undefined;
+      const resolvedWorkspaceId = input.workspaceId ?? generalWorkspaceId();
+      const delegated = await deps.onTaskCreate?.({
+        workspaceId: resolvedWorkspaceId,
+        objective: input.objective,
+        ...(input.acceptanceCriteria !== undefined ? { acceptanceCriteria: input.acceptanceCriteria } : {}),
+        ...(parentTaskId !== undefined ? { parentTaskId } : {}),
+        ...(input.agentId !== undefined ? { agentId: input.agentId } : {}),
+        ...((bindTo ?? parentAgentId) !== undefined ? { sandboxAgentId: (bindTo ?? parentAgentId)! } : {}),
+        ...(input.plan === true && (bindTo ?? parentAgentId) === undefined ? { plan: true } : {}),
+        ...(input.runOptions !== undefined ? { runOptions: input.runOptions } : {}),
+      });
+      if (delegated !== undefined) {
+        if (bindTo !== undefined && deps.sandboxAgents !== undefined) {
+          deps.sandboxAgents.bindThread(delegated.threadId ?? delegated.id, bindTo);
+        }
+        return delegated;
+      }
+      return deps.runner.create({workspaceId:resolvedWorkspaceId,objective:input.objective,...(input.attachmentIds ? {attachmentIds:input.attachmentIds}:{}),...(input.acceptanceCriteria ? {acceptanceCriteria:input.acceptanceCriteria}:{}),...(parentTaskId ? {parentTaskId}:{}),...(fork !== undefined ? {fork:true}:{}),...(agentId ? {agentId}:{}),...(input.plan === true && bindTo === undefined ? {plan:true}:{}),...(input.runOptions ? {runOptions:parseRunOptions(input.runOptions)}:{}),
         ...(bindTo !== undefined && deps.sandboxAgents !== undefined ? { onCreated: (task: Task) => { deps.sandboxAgents!.bindThread(task.threadId ?? task.id, bindTo); } } : {})});
     },
   );

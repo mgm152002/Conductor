@@ -62,6 +62,10 @@ export interface IntegrationDeps {
   startInterview: () => Promise<{ threadId: string }>;
   /** Models and effort levels each agent CLI offers. */
   modelCatalogs?: ModelCatalogService;
+  /** Optional hook to delegate a flow run to a Cloud host while staying in Local UI. */
+  onFlowRun?: (flowId: string, input?: string) => Promise<import('@shared/agent-flows').FlowRun | undefined>;
+  /** Optional hook to open the live sandbox viewer for a Cloud-delegated agent or flow. */
+  onSandboxViewer?: (input: { kind: 'agent' | 'flow'; id: string }) => Promise<boolean>;
 }
 
 export interface WorkingStyleHandlerDeps {
@@ -146,7 +150,10 @@ export function registerIntegrationHandlers(deps: IntegrationDeps): void {
   router.handle('flows.list', S['flows.list'], () => deps.flows.list());
   router.handle('flows.save', S['flows.save'], (_e, input) => deps.flows.save(input));
   router.handle('flows.remove', S['flows.remove'], (_e, input) => { deps.flows.remove(input.id); });
-  router.handle('flows.run', S['flows.run'], (_e, input) => deps.flows.run(input.id, 'manual', input.input));
+  router.handle('flows.run', S['flows.run'], async (_e, input) => {
+    const delegated = await deps.onFlowRun?.(input.id, input.input);
+    return delegated !== undefined ? delegated : deps.flows.run(input.id, 'manual', input.input);
+  });
   router.handle('flows.runs', S['flows.runs'], (_e, input) => deps.flows.runs(input.flowId));
   router.handle('flows.stop', S['flows.stop'], (_e, input) => deps.flows.stopRun(input.runId));
   router.handle('flows.history', S['flows.history'], () => deps.flows.history());
@@ -208,12 +215,13 @@ export function registerIntegrationHandlers(deps: IntegrationDeps): void {
   });
   router.handle('sandbox.stop', S['sandbox.stop'], (_e, input) => deps.sandboxes.stop(input.agentId));
   router.handle('sandbox.clearBrowser', S['sandbox.clearBrowser'], (_e, input) => deps.sandboxes.clearBrowser(input.agentId));
-  router.handle('sandbox.viewer', S['sandbox.viewer'], (_e, input) => {
+  router.handle('sandbox.viewer', S['sandbox.viewer'], async (_e, input) => {
+    if (await deps.onSandboxViewer?.({ kind: 'agent', id: input.agentId })) return;
     const endpoint = deps.sandboxes.endpoint(input.agentId);
     if (endpoint === undefined) throw new Error('This agent’s sandbox isn’t running. It starts when the agent first uses a sandbox tool.');
-    openSandboxViewer(endpoint, deps.sandboxAgents.get(input.agentId)?.name);
+    await openSandboxViewer(endpoint, deps.sandboxAgents.get(input.agentId)?.name);
   });
-  router.handle('sandbox.groupViewer', S['sandbox.groupViewer'], (_e, input) => {
+  router.handle('sandbox.groupViewer', S['sandbox.groupViewer'], async (_e, input) => {
     const group = deps.sandboxAgents.listGroups().find((item) => item.id === input.groupId);
     if (group === undefined) throw new Error('That group no longer exists.');
     // Parts that build on each other share one sandbox; independent parts each use their member's own.
@@ -225,14 +233,15 @@ export function registerIntegrationHandlers(deps: IntegrationDeps): void {
         return endpoint === undefined ? [] : [{ endpoint, title: deps.sandboxAgents.get(id)?.name }];
       });
     if (open.length === 0) throw new Error('No sandbox of this group is running. They start when a member first uses a sandbox tool.');
-    for (const view of open) openSandboxViewer(view.endpoint, view.title);
+    for (const view of open) await openSandboxViewer(view.endpoint, view.title);
   });
-  router.handle('sandbox.flowViewer', S['sandbox.flowViewer'], (_e, input) => {
+  router.handle('sandbox.flowViewer', S['sandbox.flowViewer'], async (_e, input) => {
+    if (await deps.onSandboxViewer?.({ kind: 'flow', id: input.flowId })) return;
     const flow = deps.flows.get(input.flowId);
     if (flow === undefined) throw new Error('That flow no longer exists.');
     const endpoint = deps.sandboxes.endpoint(flowSandboxKey(flow.id));
     if (endpoint === undefined) throw new Error('This flow’s sandbox isn’t running. It starts when a step first uses a sandbox tool.');
-    openSandboxViewer(endpoint, flow.name);
+    await openSandboxViewer(endpoint, flow.name);
   });
   router.handle('mcp.cli.overview', S['mcp.cli.overview'], (_e, input) => deps.cliMcp.overview({ sync: input?.sync === true }));
   router.handle('mcp.cli.sync', S['mcp.cli.sync'], () => deps.cliMcp.sync());
