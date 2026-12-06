@@ -40,6 +40,7 @@ import type { GitHubBridge } from '@shared/github-contract';
 import type { UpdateBridge } from '@shared/update-contract';
 import type { ArtifactImageData, GeneratedArtifactSpec, GeneratedFile } from '@shared/generated-artifacts';
 import type { FileBytes, FilePreview } from '@shared/file-preview';
+import type { RemoteConductorBridge } from '@shared/remote-conductor';
 
 // The preload bridge exposes exactly one namespaced object, `window.conductor`.
 // It is the only surface the sandboxed renderer can reach: typed `invoke`
@@ -436,6 +437,34 @@ const conductor = {
     // over the `theme.changed` event channel (subscribe via `on`).
     get: (): Promise<Appearance> => invoke('theme.get'),
   },
+  remoteConductor: {
+    status: () => invoke('remoteConductor.status'),
+    connect: (input) => invoke('remoteConductor.connect', input),
+    connectSaved: (id) => invoke('remoteConductor.connectSaved', { id }),
+    disconnect: () => invoke('remoteConductor.disconnect'),
+    remove: (id) => invoke('remoteConductor.remove', { id }),
+    update: (input) => invoke('remoteConductor.update', input),
+    provisionStart: (input) => invoke('remoteConductor.provisionStart', input),
+    provisionStatus: (id) => invoke('remoteConductor.provisionStatus', { id }),
+    provisionCancel: (id) => invoke('remoteConductor.provisionCancel', { id }),
+    cliAuthStart: (input) => invoke('remoteConductor.cliAuthStart', input),
+    cliAuthStatus: (id) => invoke('remoteConductor.cliAuthStatus', { id }),
+    cliAuthSend: (id, input) => invoke('remoteConductor.cliAuthSend', { id, input }),
+    cliAuthCancel: (id) => invoke('remoteConductor.cliAuthCancel', { id }),
+    cliStatus: (input) => invoke('remoteConductor.cliStatus', input),
+    syncMcp: (id) => invoke('remoteConductor.syncMcp', { id }),
+    linkSharedMemory: (id) => invoke('remoteConductor.linkSharedMemory', { id }),
+    delegateProject: (input) => invoke('remoteConductor.delegateProject', input),
+    pullProject: (input) => invoke('remoteConductor.pullProject', input),
+    delegateAgent: (input) => invoke('remoteConductor.delegateAgent', input),
+    delegateChat: (input) => invoke('remoteConductor.delegateChat', input),
+    getDelegations: () => invoke('remoteConductor.getDelegations'),
+    setDelegation: (key, hostId) => invoke('remoteConductor.setDelegation', { key, hostId }),
+    sandboxStatus: () => invoke('remoteConductor.sandboxStatus'),
+    sandboxStop: (hostId, agentId) => invoke('remoteConductor.sandboxStop', { hostId, agentId }),
+    sandboxClearBrowser: (hostId, agentId) => invoke('remoteConductor.sandboxClearBrowser', { hostId, agentId }),
+    sandboxWatch: (hostId, agentId, label) => invoke('remoteConductor.sandboxWatch', { hostId, agentId, ...(label !== undefined ? { label } : {}) }),
+  } satisfies RemoteConductorBridge,
   dataControl: {
     // User-configurable data-control settings (retention, indexing, sync),
     // local-first by default (Requirement 21.2, 21.5).

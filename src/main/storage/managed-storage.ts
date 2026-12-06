@@ -40,8 +40,15 @@ export class DiskManagedStorage implements ManagedStorage {
   }
 
   put(data: Buffer | string, contentType?: string): BlobMetadata {
+    return this.putWithId(randomUUID(), data, contentType);
+  }
+
+  /** Store a blob under an existing id (e.g. when mirroring a Cloud artifact locally). */
+  putWithId(id: string, data: Buffer | string, contentType?: string): BlobMetadata {
+    if (!/^[a-zA-Z0-9_-]{3,128}$/.test(id)) {
+      throw new Error(`Invalid blob id: ${id}`);
+    }
     const buffer = typeof data === 'string' ? Buffer.from(data, 'utf8') : data;
-    const id = randomUUID();
     const { dir, file } = this.pathFor(id);
     mkdirSync(dir, { recursive: true });
     writeFileSync(file, buffer);

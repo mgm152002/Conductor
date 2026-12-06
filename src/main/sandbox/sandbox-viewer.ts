@@ -1,4 +1,4 @@
-import { BrowserWindow, shell } from 'electron';
+import type { BrowserWindow } from 'electron';
 import type { SandboxEndpoint } from './sandbox-manager';
 
 // A window onto a sandbox's desktop (the AIO image's noVNC page), so the user
@@ -8,13 +8,19 @@ import type { SandboxEndpoint } from './sandbox-manager';
 
 const viewers = new Map<string, BrowserWindow>();
 
-export function openSandboxViewer(endpoint: SandboxEndpoint, title = 'Sandbox'): void {
+export async function openSandboxViewer(endpoint: SandboxEndpoint, title = 'Sandbox'): Promise<void> {
   const existing = viewers.get(endpoint.baseUrl);
   if (existing !== undefined && !existing.isDestroyed()) { existing.show(); existing.focus(); return; }
-  const window = new BrowserWindow({
+  let BrowserWindowCtor: typeof import('electron').BrowserWindow | undefined;
+  let shell: typeof import('electron').shell | undefined;
+  try { ({ BrowserWindow: BrowserWindowCtor, shell } = await import('electron')); } catch { BrowserWindowCtor = undefined; }
+  if (BrowserWindowCtor === undefined || shell === undefined) {
+    throw new Error('Sandbox viewer window is only available in the desktop app. Use the web UI to watch a sandbox remotely.');
+  }
+  const window = new BrowserWindowCtor({
     width: 1280,
     height: 860,
-    title: `${title} — live sandbox`,
+    title: `${title} — live sandbox (Local)`,
     backgroundColor: '#111111',
     webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true },
   });
@@ -39,4 +45,46 @@ export function openSandboxViewer(endpoint: SandboxEndpoint, title = 'Sandbox'):
   void window.loadURL(url.toString());
   viewers.set(endpoint.baseUrl, window);
   window.on('closed', () => { viewers.delete(endpoint.baseUrl); });
+}
+
+/**
+ * Open a remote headless host's proxied noVNC sandbox page (`/w/<token>/vnc/...`)
+ * in a local Electron window, injecting the ngrok interstitial skip header so
+ * free-tier ngrok tunnels load noVNC and its WebSocket cleanly.
+ */
+export async function openRemoteSandboxViewer(remoteUrl: string, title = 'Remote Sandbox'): Promise<void> {
+  const parsed = new URL(remoteUrl);
+  const key = `${parsed.origin}${parsed.pathname}`;
+  const existing = viewers.get(key);
+  if (existing !== undefined && !existing.isDestroyed()) { existing.show(); existing.focus(); return; }
+  let BrowserWindowCtor: typeof import('electron').BrowserWindow | undefined;
+  let shell: typeof import('electron').shell | undefined;
+  try { ({ BrowserWindow: BrowserWindowCtor, shell } = await import('electron')); } catch { BrowserWindowCtor = undefined; }
+  if (BrowserWindowCtor === undefined || shell === undefined) {
+    throw new Error('Sandbox viewer window is only available in the desktop app.');
+  }
+  const window = new BrowserWindowCtor({
+    width: 1280,
+    height: 860,
+    title: `${title} — live sandbox (Cloud)`,
+    backgroundColor: '#111111',
+    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true },
+  });
+  const origin = parsed.origin;
+  window.webContents.session.webRequest.onBeforeSendHeaders(
+    { urls: [`${origin}/*`, `wss://${parsed.host}/*`, `ws://${parsed.host}/*`] },
+    (details, callback) => {
+      callback({ requestHeaders: { ...details.requestHeaders, 'ngrok-skip-browser-warning': 'true' } });
+    },
+  );
+  window.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url) && new URL(url).origin !== origin) void shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  window.webContents.on('will-navigate', (event, url) => {
+    try { if (new URL(url).origin !== origin) event.preventDefault(); } catch { event.preventDefault(); }
+  });
+  void window.loadURL(remoteUrl, { extraHeaders: 'ngrok-skip-browser-warning: true\n' });
+  viewers.set(key, window);
+  window.on('closed', () => { viewers.delete(key); });
 }
