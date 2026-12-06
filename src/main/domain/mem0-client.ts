@@ -82,13 +82,16 @@ export class Mem0Client {
     const apiKey = input.apiKey.trim();
     if (apiKey === '') return { ok: false, detail: 'Enter the Mem0 API key.' };
     try {
-      const health = await this.fetcher(`${base}/health`, { method: 'GET', redirect: 'error', signal: AbortSignal.timeout(Math.min(this.timeoutMs, 5_000)) });
+      const health = await this.fetcher(`${base}/health`, {
+        method: 'GET', redirect: 'error', signal: AbortSignal.timeout(Math.min(this.timeoutMs, 5_000)),
+        headers: { 'ngrok-skip-browser-warning': 'true' },
+      });
       if (!health.ok) return { ok: false, detail: `Mem0 responded with HTTP ${health.status}.` };
     } catch { return { ok: false, detail: 'Mem0 is unreachable. Check the URL and that the service is running.' }; }
     try {
       const auth = await this.fetcher(`${base}/memories?${new URLSearchParams({ user_id: 'conductor-setup-check', top_k: '1' })}`, {
         method: 'GET', redirect: 'error', signal: AbortSignal.timeout(Math.min(this.timeoutMs, 5_000)),
-        headers: { 'X-API-Key': apiKey },
+        headers: { 'X-API-Key': apiKey, 'ngrok-skip-browser-warning': 'true' },
       });
       if (auth.status === 401 || auth.status === 403) return { ok: false, detail: 'Mem0 rejected the API key.' };
       if (!auth.ok) return { ok: false, detail: `Mem0 could not verify the API key (HTTP ${auth.status}).` };
@@ -115,7 +118,7 @@ export class Mem0Client {
     try {
       response = await this.fetcher(`${this.baseUrl}${path}`, {
         method, redirect: 'error', signal: AbortSignal.timeout(this.timeoutMs),
-        headers: { 'Content-Type': 'application/json', ...(this.apiKey ? { 'X-API-Key': this.apiKey } : {}) },
+        headers: { 'Content-Type': 'application/json', 'ngrok-skip-browser-warning': 'true', ...(this.apiKey ? { 'X-API-Key': this.apiKey } : {}) },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       });
     } catch { throw new Mem0Error('Mem0 is unavailable or timed out. Check CONDUCTOR_MEM0_URL and the Mem0 service.'); }

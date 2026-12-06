@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants, closeSync, fstatSync, mkdirSync, openSync, readSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, isAbsolute, join, resolve } from 'node:path';
-import { dialog, nativeImage } from 'electron';
 import {
   AttachmentIdSchema, AttachmentIdsSchema, attachmentBatchError, attachmentSizeError,
   MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_NAME_LENGTH,
@@ -53,6 +52,9 @@ export class AttachmentService {
   constructor(private readonly store: Store, private readonly storage: ManagedStorage) {}
 
   async pick(): Promise<AttachmentPickResult> {
+    let dialog: typeof import('electron').dialog | undefined;
+    try { ({ dialog } = await import('electron')); } catch { dialog = undefined; }
+    if (dialog === undefined) throw new Error('File picker is only available in the desktop app.');
     const result = await dialog.showOpenDialog({ title: 'Attach files', properties: ['openFile', 'multiSelections'] });
     return { cancelled: result.canceled, ...(result.canceled ? { attachments: [], rejected: [] } : await this.ingest(result.filePaths)) };
   }
@@ -108,8 +110,8 @@ export class AttachmentService {
     return { attachments, rejected };
   }
 
-  /** Ingest a sandboxed clipboard image without accepting a renderer filesystem path. */
-  async ingestBytes(input: AttachmentIngestBytesInput): Promise<AttachmentIngestResult> {
+  /** Ingest clipboard bytes, or supported documents downloaded by a main-process integration. */
+  async ingestBytes(input: AttachmentIngestBytesInput, options?: { allowDocuments?: boolean }): Promise<AttachmentIngestResult> {
     const name = safeName(input.name);
     const bytes = Buffer.from(input.bytes);
     const sizeError = attachmentSizeError(bytes.byteLength) ?? attachmentBatchError(1, bytes.byteLength);
@@ -121,7 +123,8 @@ export class AttachmentService {
     // checks remain authoritative.
     const image = format.kind === 'image' && hasImageSignature(bytes);
     const text = (format.kind === 'markdown' || format.kind === 'text') && isUtf8Text(bytes);
-    if (!image && !text) return { attachments: [], rejected: [{ fileName: name, code: 'unsupported', message: 'Only images and text can be added this way. Use Attach files for other documents.' }] };
+    const supported = options?.allowDocuments === true ? format.kind !== 'unsupported' : image || text;
+    if (!supported) return { attachments: [], rejected: [{ fileName: name, code: 'unsupported', message: options?.allowDocuments === true ? 'This file type is not supported.' : 'Only images and text can be added this way. Use Attach files for other documents.' }] };
     try {
       const sha256 = createHash('sha256').update(bytes).digest('hex');
       const existing = this.store.db.prepare('SELECT * FROM attachments WHERE sha256=? LIMIT 1').get(sha256) as Row | undefined;
@@ -129,7 +132,7 @@ export class AttachmentService {
       const id = randomUUID();
       try {
         this.store.db.prepare('INSERT INTO attachments (id,name,kind,mime_type,size_bytes,sha256,blob_id,created_at) VALUES (?,?,?,?,?,?,?,?)')
-          .run(id, name, format.kind, format.mimeType, bytes.byteLength, sha256, blobId, new Date().toISOString());
+        .run(id, name, storedKind(format.kind), format.mimeType, bytes.byteLength, sha256, blobId, new Date().toISOString());
       } catch (error) { if (!existing) this.storage.delete(blobId); throw error; }
       return { attachments: [summary(this.row(id))], rejected: [] };
     } catch {
@@ -166,6 +169,9 @@ export class AttachmentService {
     if (row.thumbnail_blob_id && this.storage.has(row.thumbnail_blob_id)) return `data:image/png;base64,${this.storage.get(row.thumbnail_blob_id).toString('base64')}`;
     const preview = await this.preview(id);
     if (preview.format !== 'image') return null;
+    let nativeImage: typeof import('electron').nativeImage | undefined;
+    try { ({ nativeImage } = await import('electron')); } catch { nativeImage = undefined; }
+    if (nativeImage === undefined) return preview.dataUrl;
     const image = nativeImage.createFromDataURL(preview.dataUrl);
     const { width, height } = image.getSize();
     if (!width || !height) return null;

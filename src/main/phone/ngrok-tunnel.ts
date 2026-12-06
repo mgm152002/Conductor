@@ -1,30 +1,78 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { delimiter, join } from 'node:path';
 
 // Runs `ngrok http <port>` and reads the public address from its JSON log.
 // Conductor never touches the user's ngrok account: the CLI uses the auth
-// token the user already configured with `ngrok config add-authtoken`.
+// token the user already configured with `ngrok config add-authtoken` (or an
+// explicit `NGROK_AUTHTOKEN` provided for headless remote hosts).
 
-const CANDIDATES = ['/opt/homebrew/bin/ngrok', '/usr/local/bin/ngrok', '/usr/bin/ngrok'];
+const CANDIDATES = [
+  '/opt/homebrew/bin/ngrok',
+  '/usr/local/bin/ngrok',
+  '/usr/bin/ngrok',
+  '/snap/bin/ngrok',
+];
 
 export function findNgrok(): string | undefined {
-  return CANDIDATES.find((path) => existsSync(path));
+  const fromEnv = process.env['NGROK_BIN']?.trim();
+  if (fromEnv !== undefined && fromEnv !== '' && existsSync(fromEnv)) return fromEnv;
+
+  const localBin = join(homedir(), '.local', 'bin', 'ngrok');
+  for (const candidate of [...CANDIDATES, localBin]) {
+    if (existsSync(candidate)) return candidate;
+  }
+
+  const pathEnv = process.env['PATH'] ?? '';
+  for (const dir of pathEnv.split(delimiter)) {
+    if (dir === '') continue;
+    const full = join(dir, process.platform === 'win32' ? 'ngrok.exe' : 'ngrok');
+    if (existsSync(full)) return full;
+  }
+  return undefined;
 }
 
 export interface Tunnel { url: string; stop(): void }
 
+export interface StartTunnelOptions {
+  timeoutMs?: number;
+  /** Optional static ngrok domain (`--domain=...`). */
+  domain?: string;
+  /** Optional ngrok region (`--region=...`). */
+  region?: string;
+  /** Optional authtoken passed via NGROK_AUTHTOKEN env (never in argv). */
+  authtoken?: string;
+}
+
 /** Plain-language reason from ngrok's own error text. */
 export function explainNgrokError(text: string): string {
-  if (/ERR_NGROK_4018|authtoken|authentication failed/i.test(text)) return 'ngrok needs an account token. Run “ngrok config add-authtoken <token>” in Terminal once (from dashboard.ngrok.com), then try again.';
+  if (/ERR_NGROK_4018|authtoken|authentication failed/i.test(text)) return 'ngrok needs an account token. Run “ngrok config add-authtoken <token>” once (from dashboard.ngrok.com) or set NGROK_AUTHTOKEN, then try again.';
   if (/ERR_NGROK_108|limited to 1 simultaneous|already online/i.test(text)) return 'Another ngrok tunnel is already running on this account. Close it, then try again.';
+  if (/ERR_NGROK_3200|ERR_NGROK_15013|domain/i.test(text)) return 'ngrok rejected the configured domain. Verify the domain is reserved on your ngrok account.';
   if (/ENOTFOUND|dial tcp|connection refused|no such host|network/i.test(text)) return 'Couldn’t reach ngrok. Check your internet connection.';
   const line = text.split('\n').map((l) => l.trim()).find((l) => /err|fail/i.test(l));
   return line !== undefined ? `ngrok reported: ${line.slice(0, 200)}` : 'ngrok stopped before the tunnel was ready.';
 }
 
-export function startTunnel(binary: string, port: number, onExit: (reason: string) => void, timeoutMs = 25_000): Promise<Tunnel> {
+export function startTunnel(
+  binary: string,
+  port: number,
+  onExit: (reason: string) => void,
+  optionsOrTimeout: number | StartTunnelOptions = 25_000,
+): Promise<Tunnel> {
+  const opts: StartTunnelOptions = typeof optionsOrTimeout === 'number' ? { timeoutMs: optionsOrTimeout } : optionsOrTimeout;
+  const timeoutMs = opts.timeoutMs ?? 25_000;
+  const args = ['http', `127.0.0.1:${port}`, '--log=stdout', '--log-format=json'];
+  if (opts.domain !== undefined && opts.domain.trim() !== '') args.push(`--domain=${opts.domain.trim()}`);
+  if (opts.region !== undefined && opts.region.trim() !== '') args.push(`--region=${opts.region.trim()}`);
+
+  const env = opts.authtoken !== undefined && opts.authtoken.trim() !== ''
+    ? { ...process.env, NGROK_AUTHTOKEN: opts.authtoken.trim() }
+    : process.env;
+
   return new Promise((resolve, reject) => {
-    const child: ChildProcess = spawn(binary, ['http', `127.0.0.1:${port}`, '--log=stdout', '--log-format=json'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const child: ChildProcess = spawn(binary, args, { stdio: ['ignore', 'pipe', 'pipe'], env });
     let settled = false;
     let buffer = '';
     let errors = '';

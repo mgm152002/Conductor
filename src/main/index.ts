@@ -3,6 +3,7 @@ import { pathToFileURL } from 'node:url';
 import { isApplicationUrl } from './navigation-policy';
 import { app, BrowserWindow, shell } from 'electron';
 import { bootstrap, type AppServices } from './bootstrap';
+import { createElectronHost } from './electron-host';
 import { registerThemeRelay } from './ipc/theme';
 
 // electron-vite injects these at build time; in dev the renderer is served by
@@ -55,7 +56,7 @@ function createMainWindow(): BrowserWindow {
 app.whenReady().then(async () => {
   // Compose the main-process services (store, domain, validated IPC router)
   // before opening the window so the renderer's first bridge calls resolve.
-  const services: AppServices = await bootstrap();
+  const services: AppServices = await bootstrap(createElectronHost());
 
   let window = createMainWindow();
 
@@ -74,6 +75,7 @@ app.whenReady().then(async () => {
   // Let the orchestrator stream RUNNING execution events to the renderer.
   services.taskEvents.setWebContentsResolver(getWebContents);
   services.chatEvents.setWebContentsResolver(getWebContents);
+  services.remoteConductor.setWebContentsResolver(getWebContents);
 
   // Let the data-control service surface the external-flow indicator (Req 21.1).
   services.externalFlowEvents.setWebContentsResolver(getWebContents);

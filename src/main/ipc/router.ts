@@ -112,8 +112,18 @@ export function withValidation<TSchema extends z.ZodTypeAny, TOut>(
 }
 
 export interface RouterDeps {
-  ipcMain: IpcMain;
+  /** Electron ipcMain, or omitted in headless Node mode. */
+  ipcMain?: Pick<IpcMain, 'handle'>;
   audit?: AuditSink;
+}
+
+/**
+ * Optional remote proxy installed when the desktop app is controlling a
+ * remote headless Conductor host. Calls for non-local-only channels are
+ * forwarded to the remote host instead of running locally.
+ */
+export interface RemoteRouterProxy {
+  invoke(channel: string, payload: unknown): Promise<IpcResult<unknown>>;
 }
 
 /**
@@ -122,14 +132,21 @@ export interface RouterDeps {
  * channel is refused and audited; the handler is never installed.
  */
 export class IpcRouter {
-  private readonly ipcMain: IpcMain;
+  private readonly ipcMain: Pick<IpcMain, 'handle'> | undefined;
   private readonly audit: AuditSink;
   private readonly registered = new Set<InvokeChannel>();
   private readonly handlers = new Map<string, (event: IpcMainInvokeEvent, payload: unknown) => Promise<IpcResult<unknown>>>();
+  private readonly localOnlyChannels = new Set<string>();
+  private remoteProxy: RemoteRouterProxy | undefined;
 
-  constructor(deps: RouterDeps) {
+  constructor(deps: RouterDeps = {}) {
     this.ipcMain = deps.ipcMain;
     this.audit = deps.audit ?? noopAuditSink;
+  }
+
+  /** Route non-local IPC calls through a connected remote Conductor host. */
+  setRemoteProxy(proxy: RemoteRouterProxy | undefined): void {
+    this.remoteProxy = proxy;
   }
 
   /**
@@ -140,7 +157,7 @@ export class IpcRouter {
     channel: string,
     schema: TSchema,
     handler: ValidatedHandler<z.infer<TSchema>, TOut>,
-    options: { maxPayloadBytes?: number } = {},
+    options: { maxPayloadBytes?: number; localOnly?: boolean } = {},
   ): void {
     if (!isInvokeChannel(channel)) {
       this.audit.append({
@@ -152,13 +169,19 @@ export class IpcRouter {
       return;
     }
     this.registered.add(channel);
+    if (options.localOnly === true) this.localOnlyChannels.add(channel);
     const wrapped = withValidation(schema, handler, { channel, audit: this.audit, ...options });
     this.handlers.set(channel, wrapped);
-    this.ipcMain.handle(channel, wrapped);
+    this.ipcMain?.handle(channel, (event, payload) => {
+      if (this.remoteProxy !== undefined && !this.localOnlyChannels.has(channel)) {
+        return this.remoteProxy.invoke(channel, payload);
+      }
+      return wrapped(event, payload);
+    });
   }
 
   /**
-   * Run a registered handler from the main process (the phone bridge), with
+   * Run a registered handler from the main process (the phone/remote bridge), with
    * the same size limit, validation and error handling as a renderer call.
    * There is no renderer event, so handlers must not rely on one.
    */
@@ -170,6 +193,14 @@ export class IpcRouter {
 
   /** Emit a redacted event to the renderer over an allowlisted event channel. */
   emit(target: WebContents, channel: EventChannel, payload: unknown): void {
+    // While connected to a remote Conductor host, suppress local background
+    // events (except theme changes) so they don't mix into the remote view.
+    if (this.remoteProxy !== undefined && channel !== 'theme.changed') return;
+    target.send(channel, redact(payload));
+  }
+
+  /** Emit a redacted event forwarded from a connected remote Conductor host. */
+  emitRemote(target: WebContents, channel: EventChannel, payload: unknown): void {
     target.send(channel, redact(payload));
   }
 
