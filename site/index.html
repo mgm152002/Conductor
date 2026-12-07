@@ -238,7 +238,7 @@ header.nav {
 .hero h1 {
   margin: 0 auto;
   max-width: 17ch;
-  font-size: clamp(2.65rem, 6vw, 4.75rem);
+  font-size: clamp(2rem, 6.2vw, 4.75rem);
   line-height: 1.1;
   padding-bottom: 0.12em;
   letter-spacing: -0.044em;
@@ -705,11 +705,137 @@ footer a:hover { color: var(--ink); }
 }
 .lightbox.open { display: flex; }
 .lightbox img {
-  max-width: min(92vw, 1360px);
-  max-height: 90vh;
+  max-width: min(94vw, 1360px);
+  max-height: 86vh;
   border-radius: 0.9rem;
   border: 1px solid var(--line-strong);
   box-shadow: 0 40px 120px rgba(0, 0, 0, 0.92);
+}
+.lightbox-close {
+  position: fixed;
+  top: 1rem;
+  right: 1rem;
+  width: 2.4rem;
+  height: 2.4rem;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: rgba(16, 19, 29, 0.9);
+  color: var(--ink);
+  font-size: 1.25rem;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+/* Mobile vertical signal flow (replaces cramped wide SVG on small screens) */
+.signal-mobile {
+  display: none;
+  margin: 1.75rem auto 0;
+  max-width: 26rem;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.65rem;
+}
+.sm-pills {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.4rem;
+}
+.sm-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.3rem 0.65rem;
+  border-radius: 0.55rem;
+  background: var(--bg-panel);
+  border: 1px solid var(--line-strong);
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #dbe3f4;
+}
+.sm-pill i { width: 6px; height: 6px; border-radius: 50%; display: inline-block; }
+.sm-wire {
+  width: 2px;
+  height: 1.35rem;
+  background: linear-gradient(180deg, var(--cobalt), var(--iris), var(--emerald));
+  border-radius: 2px;
+  opacity: 0.8;
+}
+.sm-hub {
+  width: 100%;
+  padding: 0.65rem 1rem;
+  border-radius: 0.85rem;
+  background: #131829;
+  border: 1px solid rgba(91, 140, 255, 0.55);
+  text-align: center;
+}
+.sm-hub strong { display: block; font-size: 0.9rem; }
+.sm-hub span { display: block; font-size: 0.72rem; color: var(--muted); }
+.sm-targets {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.55rem;
+  width: 100%;
+}
+.sm-target {
+  padding: 0.6rem 0.75rem;
+  border-radius: 0.75rem;
+  background: var(--bg-panel);
+  border: 1px solid var(--line-strong);
+  text-align: left;
+}
+.sm-target.local { border-color: rgba(91, 140, 255, 0.45); }
+.sm-target.cloud { border-color: rgba(16, 185, 129, 0.5); }
+.sm-target b { display: block; font-size: 0.8rem; }
+.sm-target span { display: block; font-size: 0.7rem; color: var(--muted); margin-top: 0.15rem; }
+
+/* Prevent grid children & code blocks from causing horizontal overflow */
+.feature-row > *,
+.two-col > *,
+ol.steps li > div { min-width: 0; }
+
+/* Tablet & Mobile breakpoints */
+@media (max-width: 44rem) {
+  .signal-desktop { display: none; }
+  .signal-mobile { display: flex; }
+  .showcase-tabs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+  }
+  .sc-tab {
+    padding: 0.6rem 0.55rem;
+    font-size: 0.78rem;
+    text-align: center;
+  }
+  .live-pill {
+    max-width: 100%;
+    border-radius: 0.85rem;
+    padding: 0.42rem 0.8rem;
+    font-size: 0.78rem;
+    line-height: 1.35;
+    text-align: left;
+  }
+  .pulse-dot { flex: none; }
+  .shot-frame { padding: 0.35rem; border-radius: 0.9rem; }
+  .beam-shell { border-radius: 0.96rem; }
+  .shot-frame img { border-radius: 0.6rem; }
+  pre { font-size: 12px; padding: 0.8rem 3.2rem 0.8rem 0.85rem; }
+  footer .wrap { justify-content: center; text-align: center; }
+}
+
+@media (max-width: 30rem) {
+  .nav-inner { gap: 0.75rem; height: 3.6rem; }
+  .nav-cta .btn:not(.primary) { display: none; }
+  .hero { padding-top: 2.25rem; }
+  .hero-actions { flex-direction: column; align-items: stretch; }
+  .hero-actions .btn { width: 100%; }
+  .sm-targets { grid-template-columns: 1fr; }
+  ol.steps li { grid-template-columns: 1.65rem 1fr; gap: 0.6rem; }
+  ol.steps li::before { width: 1.5rem; height: 1.5rem; font-size: 0.72rem; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -774,8 +900,8 @@ footer a:hover { color: var(--ink); }
         <a class="btn" href="https://github.com/mgm152002/Conductor">View source on GitHub</a>
       </div>
 
-      <!-- Kinetic Signal Flow: 5 CLIs -> Conductor -> Local Mac + Cloud VM -->
-      <div class="signal-wrap" aria-label="Live routing from five underlying CLIs through Conductor to Local Mac and Cloud VMs">
+      <!-- Kinetic Signal Flow: Desktop SVG + Mobile vertical layout -->
+      <div class="signal-wrap signal-desktop" aria-label="Live routing from five underlying CLIs through Conductor to Local Mac and Cloud VMs">
         <svg viewBox="0 0 920 190" role="img">
           <!-- Static tracks -->
           <path class="sig-track" d="M 155 24 C 260 24, 300 95, 390 95"/>
@@ -827,6 +953,32 @@ footer a:hover { color: var(--ink); }
           <text class="sig-label" x="767" y="132">Cloud &middot; GCP / VM</text>
           <text class="sig-sub" x="750" y="149">Sandboxes &middot; Mem0 &middot; 24/7</text>
         </svg>
+      </div>
+
+      <div class="signal-mobile" aria-label="Five underlying CLIs routed through Conductor to Local Mac and Cloud VMs">
+        <div class="sm-pills">
+          <span class="sm-pill"><i style="background:#5b8cff"></i>Codex</span>
+          <span class="sm-pill"><i style="background:#9b6bff"></i>Claude Code</span>
+          <span class="sm-pill"><i style="background:#f0609e"></i>OpenCode</span>
+          <span class="sm-pill"><i style="background:#10b981"></i>Antigravity</span>
+          <span class="sm-pill"><i style="background:#f59e0b"></i>Kiro</span>
+        </div>
+        <div class="sm-wire" aria-hidden="true"></div>
+        <div class="sm-hub">
+          <strong>Conductor</strong>
+          <span class="mono">BYO CLI Control Plane</span>
+        </div>
+        <div class="sm-wire" aria-hidden="true"></div>
+        <div class="sm-targets">
+          <div class="sm-target local">
+            <b>This Mac</b>
+            <span class="mono">Worktrees &middot; Docker</span>
+          </div>
+          <div class="sm-target cloud">
+            <b>Cloud &middot; GCP / VM</b>
+            <span class="mono">Sandboxes &middot; Mem0</span>
+          </div>
+        </div>
       </div>
 
       <!-- Animated Real Screenshot Showcase -->
@@ -1063,6 +1215,7 @@ CONDUCTOR_ACCESS_TOKEN=your-secret npm run start:headless</code></pre>
 </footer>
 
 <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Full-size screenshot">
+  <button type="button" class="lightbox-close" id="lightbox-close" aria-label="Close preview">&times;</button>
   <img id="lightbox-img" src="" alt="">
 </div>
 
@@ -1159,8 +1312,10 @@ CONDUCTOR_ACCESS_TOKEN=your-secret npm run start:headless</code></pre>
   }
   startAuto();
 
-  // Spotlight + subtle 3D hover tilt on screenshot frames & capability cards
+  // Spotlight + subtle 3D hover tilt on desktop pointer devices only
+  const canHover = window.matchMedia('(hover: hover) and (pointer: fine)').matches;
   document.querySelectorAll('.shot-frame').forEach((frame) => {
+    if (!canHover) return;
     frame.addEventListener('pointermove', (e) => {
       const r = frame.getBoundingClientRect();
       const px = ((e.clientX - r.left) / r.width) * 100;
