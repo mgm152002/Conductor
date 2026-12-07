@@ -1,12 +1,12 @@
 const menu = document.querySelector('.menu-toggle');
-const navigation = document.querySelector('.nav-links');
+const primaryNav = document.querySelector('.nav-links');
 function setMenu(open) {
   menu.setAttribute('aria-expanded', String(open));
   menu.setAttribute('aria-label', open ? 'Close navigation' : 'Open navigation');
-  navigation.classList.toggle('open', open);
+  primaryNav.classList.toggle('open', open);
 }
-menu.addEventListener('click', () => setMenu(!navigation.classList.contains('open')));
-navigation.addEventListener('click', () => setMenu(false));
+menu.addEventListener('click', () => setMenu(!primaryNav.classList.contains('open')));
+primaryNav.addEventListener('click', () => setMenu(false));
 
 const heroImage = document.querySelector('#hero-shot');
 const caption = document.querySelector('#hero-caption');

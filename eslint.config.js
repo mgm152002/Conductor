@@ -39,6 +39,13 @@ export default tseslint.config(
     },
   },
   {
+    files: ['site/**/*.js'],
+    languageOptions: {
+      sourceType: 'script',
+      globals: globals.browser,
+    },
+  },
+  {
     files: ['src/renderer/**/*.{ts,tsx}', 'src/preload/**/*.ts', 'test/ui/**/*.{ts,tsx}'],
     plugins: {
       'react-hooks': reactHooks,
