@@ -1,21 +1,51 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 128 128">
+  <title>Conductor routing console</title>
   <defs>
-    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#2a2a30"/>
-      <stop offset="1" stop-color="#0b0b0e"/>
+    <linearGradient id="shell" x1="0" y1="0" x2=".32" y2="1">
+      <stop stop-color="#ebddff"/><stop offset=".38" stop-color="#b296ff"/><stop offset=".85" stop-color="#7650cb"/><stop offset="1" stop-color="#443079"/>
     </linearGradient>
-    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#ffffff" stop-opacity="0.10"/>
-      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0"/>
+    <linearGradient id="panel" x1=".12" y1="0" x2=".82" y2="1">
+      <stop stop-color="#704db5"/><stop offset=".45" stop-color="#493475"/><stop offset="1" stop-color="#302641"/>
     </linearGradient>
+    <linearGradient id="slot" x1="0" y1="0" x2="1" y2="0">
+      <stop stop-color="#191525"/><stop offset=".4" stop-color="#21172d"/><stop offset="1" stop-color="#382b49"/>
+    </linearGradient>
+    <linearGradient id="key" x1="0" y1="0" x2=".16" y2="1">
+      <stop stop-color="#fff4ff"/><stop offset=".32" stop-color="#ddacff"/><stop offset="1" stop-color="#ac79ef"/>
+    </linearGradient>
+    <g id="track">
+      <rect x="-6" y="22" width="12" height="86" rx="6" fill="#9a75b4" opacity=".7"/>
+      <rect x="-6" y="20" width="12" height="86" rx="6" fill="url(#slot)"/>
+    </g>
+    <g id="fader">
+      <rect x="-13" y="-6" width="26" height="22" rx="6" fill="#362581" opacity=".48"/>
+      <rect x="-13" y="-10" width="26" height="23" rx="6" fill="#754ba6"/>
+      <rect x="-13" y="-11" width="26" height="20" rx="6" fill="url(#key)" stroke="#fcf9ff" stroke-opacity=".8" stroke-width=".8"/>
+      <path d="M-7 0H7" stroke="#8a55aa" stroke-width="1.4" stroke-linecap="round"/>
+      <path d="M-7 1H7" stroke="#faf7ff" stroke-width="1.1" stroke-linecap="round"/>
+    </g>
+    <pattern id="calibration" width="8" height="8" patternUnits="userSpaceOnUse">
+      <path d="M8 0H0V8" fill="none" stroke="#e8ccff" stroke-opacity=".085" stroke-width=".7"/>
+    </pattern>
   </defs>
-  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#tile)"/>
-  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#sheen)"/>
-  <rect x="100.5" y="100.5" width="823" height="823" rx="185.5" fill="none" stroke="#ffffff" stroke-opacity="0.08"/>
-  <g fill="none" stroke-width="48" stroke-linecap="round">
-  <path d="M 706.7 336.7 A 262 262 0 1 0 706.7 687.3" stroke="#5b8cff" />
-  <path d="M 631.6 369.5 A 186 186 0 1 0 631.6 654.5" stroke="#9b6bff" />
-  <path d="M 563.6 414.9 A 110 110 0 1 0 563.6 609.1" stroke="#f0609e" />
+  <g transform="scale(2)">
+    <path d="M22.00 3.00 H42 c9.87 0.00 16.17 0.00 18.90 5.67 S63.00 14.55 63.00 24.00 V42 c0.00 9.87 0.00 16.17 -5.67 18.90 S51.45 63.00 42.00 63.00 H22 c-9.87 0.00 -16.17 0.00 -18.90 -5.67 S1.00 51.45 1.00 42.00 V24 c0.00 -9.87 0.00 -16.17 5.67 -18.90 S12.55 3.00 22.00 3.00 Z" fill="#21192e"/>
+    <path d="M22.00 1.00 H42 c9.87 0.00 16.17 0.00 18.90 5.67 S63.00 12.55 63.00 22.00 V40 c0.00 9.87 0.00 16.17 -5.67 18.90 S51.45 61.00 42.00 61.00 H22 c-9.87 0.00 -16.17 0.00 -18.90 -5.67 S1.00 49.45 1.00 40.00 V22 c0.00 -9.87 0.00 -16.17 5.67 -18.90 S12.55 1.00 22.00 1.00 Z" fill="url(#shell)"/>
+    <path d="M22.00 2.00 H42 c9.40 0.00 15.40 0.00 18.00 5.40 S62.00 13.00 62.00 22.00 V40 c0.00 9.40 0.00 15.40 -5.40 18.00 S51.00 60.00 42.00 60.00 H22 c-9.40 0.00 -15.40 0.00 -18.00 -5.40 S2.00 49.00 2.00 40.00 V22 c0.00 -9.40 0.00 -15.40 5.40 -18.00 S13.00 2.00 22.00 2.00 Z" fill="none" stroke="#edddff" stroke-opacity=".8" stroke-width=".65"/>
+    <path d="M22.00 4.00 H42 c8.46 0.00 13.86 0.00 16.20 4.86 S60.00 13.90 60.00 22.00 V41 c0.00 8.46 0.00 13.86 -4.86 16.20 S50.10 59.00 42.00 59.00 H22 c-8.46 0.00 -13.86 0.00 -16.20 -4.86 S4.00 49.10 4.00 41.00 V22 c0.00 -8.46 0.00 -13.86 4.86 -16.20 S13.90 4.00 22.00 4.00 Z" fill="#24192d"/>
+    <path d="M22.00 4.00 H42 c7.99 0.00 13.09 0.00 15.30 4.59 S59.00 13.35 59.00 21.00 V41 c0.00 7.99 0.00 13.09 -4.59 15.30 S49.65 58.00 42.00 58.00 H22 c-7.99 0.00 -13.09 0.00 -15.30 -4.59 S5.00 48.65 5.00 41.00 V21 c0.00 -7.99 0.00 -13.09 4.59 -15.30 S14.35 4.00 22.00 4.00 Z" fill="url(#panel)"/>
+    <path d="M22.00 4.00 H42 c7.99 0.00 13.09 0.00 15.30 4.59 S59.00 13.35 59.00 21.00 V41 c0.00 7.99 0.00 13.09 -4.59 15.30 S49.65 58.00 42.00 58.00 H22 c-7.99 0.00 -13.09 0.00 -15.30 -4.59 S5.00 48.65 5.00 41.00 V21 c0.00 -7.99 0.00 -13.09 4.59 -15.30 S14.35 4.00 22.00 4.00 Z" fill="url(#calibration)" stroke="#d4a5ff" stroke-opacity=".3" stroke-width=".6"/>
   </g>
-  <circle cx="686" cy="512" r="38" fill="#ffffff"/>
+  <g>
+    <use xlink:href="#track" x="32"/><use xlink:href="#track" x="64"/><use xlink:href="#track" x="96"/>
+  </g>
+  <g fill="none" stroke="#ab95ff" stroke-width="3" stroke-linecap="round">
+    <path d="M32 88v11M64 62v37M96 74v25"/>
+  </g>
+  <path d="M45 28h3m-3 12h5m-5 12h3m-3 12h5m-5 12h3m-3 12h5m27-60h3m-3 12h5m-5 12h3m-3 12h5m-5 12h3m-3 12h5" fill="none" stroke="#dbc8ed" stroke-opacity=".45" stroke-width="1.3"/>
+  <g id="perform">
+  <use class="channel-one" xlink:href="#fader" x="32" y="78"/>
+  <use class="channel-two" xlink:href="#fader" x="64" y="39"/>
+  <use class="channel-three" xlink:href="#fader" x="96" y="58"/>
+  </g>
 </svg>

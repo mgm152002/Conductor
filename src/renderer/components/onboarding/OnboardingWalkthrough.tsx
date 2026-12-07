@@ -12,6 +12,8 @@ import { CheckIcon, FolderIcon } from '../ui/icons';
 import { ProviderAvatar, agentBrand } from '../ui/BrandMarks';
 import { SettingsGroup, SettingsRow } from '../settings/SettingsLayout';
 
+const conductorIcon = new URL('../../../../assets/brand/icon-256.png', import.meta.url).href;
+
 // First-run setup: welcome → agents → permissions → project → done. Every
 // change is an explicit click, each step can be skipped, and the walkthrough
 // never reappears once finished or skipped (it can be reopened from the store).
@@ -239,12 +241,7 @@ export function OnboardingWalkthrough(): React.JSX.Element | null {
     <div role="dialog" aria-modal="true" aria-label="Set up Conductor" className="animate-pop-in fixed inset-0 z-50 flex bg-background text-foreground">
       <aside className="hidden w-72 shrink-0 flex-col border-r border-sidebar-border bg-sidebar px-5 py-6 md:flex">
         <div className="flex items-center gap-2.5 px-2">
-          <svg width="26" height="26" viewBox="220 220 584 584" fill="none" strokeWidth="48" strokeLinecap="round" aria-hidden="true">
-            <path d="M 706.7 336.7 A 262 262 0 1 0 706.7 687.3" stroke="#5b8cff" />
-            <path d="M 631.6 369.5 A 186 186 0 1 0 631.6 654.5" stroke="#9b6bff" />
-            <path d="M 563.6 414.9 A 110 110 0 1 0 563.6 609.1" stroke="#f0609e" />
-            <circle cx="686" cy="512" r="38" fill="currentColor" stroke="none" />
-          </svg>
+          <img src={conductorIcon} width={26} height={26} alt="" />
           <span className="text-base font-semibold">Conductor</span>
         </div>
         <p className="mt-6 px-2 text-xs text-muted-foreground">Setup takes about a minute. Every step can be skipped.</p>

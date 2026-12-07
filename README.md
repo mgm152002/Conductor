@@ -1,6 +1,6 @@
 <div align="center">
 
-<img width="128" height="128" alt="Conductor" src="assets/brand/icon-256.png" />
+<img width="128" height="128" alt="Conductor" src="assets/brand/icon.svg" />
 
 # Conductor
 
