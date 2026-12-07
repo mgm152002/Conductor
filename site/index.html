@@ -511,12 +511,12 @@ footer a:hover { color: var(--ink); }
       <!-- Real Product Screenshot Switcher -->
       <div class="showcase">
         <div class="showcase-tabs" role="tablist" aria-label="Conductor screens">
-          <button class="sc-tab" role="tab" aria-selected="true" data-src="screenshots/work-cloud-thread.png" data-caption="Multi-agent Plan mode running Wave 1 and Wave 2 sub-agents on Cloud · GCP-prod while syncing diffs back to your local Git worktree.">Multi-Agent Work</button>
-          <button class="sc-tab" role="tab" aria-selected="false" data-src="screenshots/agents-cloud-sandboxes.png" data-caption="Sandboxed browser agent delivering PDF artifacts locally, with live Watch and Cloud sandbox RAM controls in the sidebar.">Cloud Sandboxes</button>
-          <button class="sc-tab" role="tab" aria-selected="false" data-src="screenshots/flows-editor.png" data-caption="Visual multi-agent Flow DAG with weekday cron schedules, AgentMail/Slack reply checkpoints, and Cloud delegation.">Scheduled Flows</button>
-          <button class="sc-tab" role="tab" aria-selected="false" data-src="screenshots/remote-hosts-settings.png" data-caption="Manage remote Linux and macOS Cloud hosts with one-click SSH provisioning, live CLI OAuth sign-in, MCP sync, and shared Mem0 memory.">Remote Cloud Hosts</button>
+          <button class="sc-tab" role="tab" aria-selected="true" data-shot="work">Multi-Agent Work</button>
+          <button class="sc-tab" role="tab" aria-selected="false" data-shot="agents">Cloud Sandboxes</button>
+          <button class="sc-tab" role="tab" aria-selected="false" data-shot="flows">Scheduled Flows</button>
+          <button class="sc-tab" role="tab" aria-selected="false" data-shot="cloud">Remote Cloud Hosts</button>
         </div>
-        <div class="shot-frame" data-zoom="screenshots/work-cloud-thread.png">
+        <div class="shot-frame" data-shot="work" id="hero-frame">
           <img id="hero-shot" src="screenshots/work-cloud-thread.png" alt="Conductor desktop app running a Cloud-delegated multi-agent engineering thread with Wave 1 and Wave 2 subagents and live worktree changes">
         </div>
         <p id="hero-caption" class="shot-caption">Multi-agent Plan mode running Wave 1 and Wave 2 sub-agents on Cloud &middot; GCP-prod while syncing diffs back to your local Git worktree.</p>
@@ -559,7 +559,7 @@ footer a:hover { color: var(--ink); }
         </ul>
       </div>
       <div class="feature-media">
-        <div class="shot-frame" data-zoom="screenshots/work-cloud-thread.png">
+        <div class="shot-frame" data-shot="work">
           <img src="screenshots/work-cloud-thread.png" alt="Conductor Work thread delegated to Cloud GCP-prod showing Environment card, Wave 1 and Wave 2 subagents, and diff summary" loading="lazy">
         </div>
       </div>
@@ -570,7 +570,7 @@ footer a:hover { color: var(--ink); }
   <section id="sandboxes" class="band">
     <div class="wrap feature-row flip">
       <div class="feature-media">
-        <div class="shot-frame" data-zoom="screenshots/agents-cloud-sandboxes.png">
+        <div class="shot-frame" data-shot="agents">
           <img src="screenshots/agents-cloud-sandboxes.png" alt="Conductor Agents screen with Research Analyst chat, delivered PDF artifact, Watch button, and local plus Cloud sandbox fleet controls" loading="lazy">
         </div>
       </div>
@@ -599,7 +599,7 @@ footer a:hover { color: var(--ink); }
         </ul>
       </div>
       <div class="feature-media">
-        <div class="shot-frame" data-zoom="screenshots/flows-editor.png">
+        <div class="shot-frame" data-shot="flows">
           <img src="screenshots/flows-editor.png" alt="Conductor visual Flow editor with Research Analyst, QA Runner, and Wait for reply nodes on a weekday schedule" loading="lazy">
         </div>
       </div>
@@ -610,7 +610,7 @@ footer a:hover { color: var(--ink); }
   <section id="cloud" class="band">
     <div class="wrap feature-row flip">
       <div class="feature-media">
-        <div class="shot-frame" data-zoom="screenshots/remote-hosts-settings.png">
+        <div class="shot-frame" data-shot="cloud">
           <img src="screenshots/remote-hosts-settings.png" alt="Conductor Settings Remote hosts panel managing GCP-prod and Mac-Studio-Lab Cloud workers" loading="lazy">
         </div>
       </div>
@@ -739,20 +739,38 @@ CONDUCTOR_ACCESS_TOKEN=your-secret npm run start:headless</code></pre>
 
 <script>
 (() => {
+  const SHOTS = {
+    work: {
+      src: 'screenshots/work-cloud-thread.png',
+      caption: 'Multi-agent Plan mode running Wave 1 and Wave 2 sub-agents on Cloud · GCP-prod while syncing diffs back to your local Git worktree.',
+    },
+    agents: {
+      src: 'screenshots/agents-cloud-sandboxes.png',
+      caption: 'Sandboxed browser agent delivering PDF artifacts locally, with live Watch and Cloud sandbox RAM controls in the sidebar.',
+    },
+    flows: {
+      src: 'screenshots/flows-editor.png',
+      caption: 'Visual multi-agent Flow DAG with weekday cron schedules, AgentMail/Slack reply checkpoints, and Cloud delegation.',
+    },
+    cloud: {
+      src: 'screenshots/remote-hosts-settings.png',
+      caption: 'Manage remote Linux and macOS Cloud hosts with one-click SSH provisioning, live CLI OAuth sign-in, MCP sync, and shared Mem0 memory.',
+    },
+  };
+
+  let activeHeroKey = 'work';
   const heroImg = document.getElementById('hero-shot');
   const heroCap = document.getElementById('hero-caption');
-  const heroFrame = heroImg?.closest('.shot-frame');
   const tabs = document.querySelectorAll('.sc-tab');
   tabs.forEach((tab) => {
     tab.addEventListener('click', () => {
-      const src = tab.getAttribute('data-src');
-      const cap = tab.getAttribute('data-caption');
+      const key = tab.getAttribute('data-shot');
+      if (!key || !Object.prototype.hasOwnProperty.call(SHOTS, key)) return;
+      const entry = SHOTS[key];
+      activeHeroKey = key;
       tabs.forEach((t) => t.setAttribute('aria-selected', String(t === tab)));
-      if (heroImg && src) {
-        heroImg.src = src;
-        heroFrame?.setAttribute('data-zoom', src);
-      }
-      if (heroCap && cap) heroCap.textContent = cap;
+      if (heroImg) heroImg.src = entry.src;
+      if (heroCap) heroCap.textContent = entry.caption;
     });
   });
 
@@ -760,9 +778,10 @@ CONDUCTOR_ACCESS_TOKEN=your-secret npm run start:headless</code></pre>
   const lbImg = document.getElementById('lightbox-img');
   document.querySelectorAll('.shot-frame').forEach((frame) => {
     frame.addEventListener('click', () => {
-      const src = frame.getAttribute('data-zoom') || frame.querySelector('img')?.getAttribute('src');
-      if (lb && lbImg && src) {
-        lbImg.src = src;
+      const key = frame.id === 'hero-frame' ? activeHeroKey : frame.getAttribute('data-shot');
+      if (!key || !Object.prototype.hasOwnProperty.call(SHOTS, key)) return;
+      if (lb && lbImg) {
+        lbImg.src = SHOTS[key].src;
         lb.classList.add('open');
       }
     });
