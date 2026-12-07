@@ -10,7 +10,7 @@ import { HandoffDivider } from './AgentMark';
 import { ModelEffortPicker } from './ModelEffortPicker';
 import { Mem0OfflineNotice } from './Mem0OfflineNotice';
 import { PendingQuestionPanel } from './PendingQuestionPanel';
-import { ChatPendingApprovals } from './PendingApprovalPanel';
+import { ScopedPendingApprovals } from './PendingApprovalPanel';
 import { DeleteChatDialog } from '../threads/DeleteChatDialog';
 import { RenameChatDialog } from '../threads/RenameChatDialog';
 import { SpaceNameDialog } from '../threads/SpaceDialogs';
@@ -20,6 +20,8 @@ import { ProviderAvatar, agentBrand } from '../ui/BrandMarks';
 import { MenuSelect } from '../ui/MenuSelect';
 import { AttachButton, AttachmentTray, useAttachmentDraft } from '../attachments';
 import { cn } from '../../lib/cn';
+import { HostBadge } from '../ui/HostBadge';
+import { DelegateToCloudButton } from '../phone/DelegateToCloudButton';
 import { buildChatMessageTimeline, messageShowsCurrentHandoff } from '../../lib/timeline';
 import { hasArtifactBlock, hasDeliveredFileLink, requestedArtifactKind, synthesizeSpec } from '@shared/generated-artifacts';
 import { GeneratedArtifact } from './GeneratedArtifact';
@@ -199,8 +201,14 @@ export function CasualChat(): React.JSX.Element {
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col bg-background">
       <header className={cn('window-header flex shrink-0 items-center gap-2 px-4', hasMessages || conversation !== undefined ? 'border-b border-border' : '')}>
-        <div className="flex min-w-0 flex-1 items-center gap-1">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
           <h1 className={cn('min-w-0 truncate text-[13px] font-medium', conversation === undefined && 'sr-only')}>{conversation?.thread.title ?? 'New chat'}</h1>
+          <HostBadge />
+          <DelegateToCloudButton target={{
+            kind: 'chat',
+            ...(conversation !== undefined ? { threadId: conversation.thread.id, chatTitle: conversation.thread.title } : {}),
+            ...(typeof conversation?.thread.spaceId === 'string' ? { spaceId: conversation.thread.spaceId } : {}),
+          }} />
           {conversation !== undefined ? (
             <>
               <button
@@ -322,7 +330,7 @@ export function CasualChat(): React.JSX.Element {
         {!agents.length ? <p className="composer-glass mb-3 w-fit rounded-lg px-2.5 py-1 text-xs text-muted-foreground">Connect a local agent in <NavLink to="/connected-apps" className="underline">Connections</NavLink> to start chatting. No project is needed.</p> : null}
         <Mem0OfflineNotice />
         {selectedId !== null ? <PendingQuestionPanel scopeId={selectedId} /> : null}
-        {selectedId !== null ? <ChatPendingApprovals threadId={selectedId} /> : null}
+        {selectedId !== null ? <ScopedPendingApprovals taskId={selectedId} /> : null}
         {mentions.menu}
         <form ref={box} onSubmit={(event) => { event.preventDefault(); void send(); }} onDragOver={attachmentDraft.onDragOver} onDrop={attachmentDraft.onDrop} className="composer-glass rounded-2xl border border-input p-2.5 shadow-composer transition-[border-color,box-shadow] focus-within:border-ring/60">
           <label htmlFor="casual-message" className="sr-only">Message</label>

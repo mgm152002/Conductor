@@ -506,7 +506,31 @@ function tabBar() {
 }
 function paint() {
   S.sig = {}; closeMenu();
-  if (!token) { app.innerHTML = '<div class="screen fade-in">' + emptyHtml('phone', 'Not connected', 'On your Mac, open <b style="display:inline;color:var(--fg)">Control on phone</b> and scan the QR code with this phone’s camera.') + '</div>'; $('.screen .empty').style.margin = 'auto'; return; }
+  if (!token) {
+    app.innerHTML = '<div class="screen fade-in"><div class="empty" style="margin:auto;max-width:340px">' + ico('phone')
+      + '<b>Not connected</b>'
+      + '<p>Scan the QR code from Conductor or paste your pairing code / access token below.</p>'
+      + '<form id="tok-form" style="display:flex;flex-direction:column;gap:8px;width:100%;margin-top:14px">'
+      + '<input class="field" id="tok-input" type="password" placeholder="Pairing code or access token" autocomplete="off" style="width:100%;text-align:center">'
+      + '<button class="btn primary" type="submit" id="tok-btn" style="width:100%">Connect</button>'
+      + '<div class="tiny" id="tok-err" style="color:var(--bad-fg);min-height:16px"></div>'
+      + '</form></div></div>';
+    $('#tok-form').addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const code = ($('#tok-input').value || '').trim();
+      if (!code) return;
+      const btn = $('#tok-btn'); const err = $('#tok-err');
+      btn.disabled = true; err.textContent = '';
+      try {
+        const j = await post('/api/pair', { code });
+        token = j.token; ls.set('conductor.phone', token);
+        S.fresh = true; paint();
+        try { S.cli = await rpc('agents.list'); } catch { /* optional */ }
+        refresh();
+      } catch (e) { err.textContent = e.message || 'Could not connect.'; btn.disabled = false; }
+    });
+    return;
+  }
   const v = S.view;
   if (v.t === 'thread' || v.t === 'chat') return paintThreadShell();
   if (v.t === 'group') return paintGroupShell();
@@ -617,6 +641,7 @@ function paintMore() {
   const active = S.active ? S.active.length : null;
   const proj = S.projects.map((p) => '<div class="row" data-act="project" data-id="' + p.id + '">' + ico('folder') + '<div class="grow"><div class="t">' + esc(p.name) + '</div></div><span class="go">' + ICON.right + '</span></div>').join('');
   setList('<div class="group">'
+    + navRow('hoststatus', 'cpu', 'Host status', S.hostStatus ? (esc(S.hostStatus.hostname) + ' · ' + esc(S.hostStatus.mode)) : 'Remote host health, uptime and CLIs')
     + navRow('active', 'bolt', 'Active tasks', 'Everything running right now', active ? '<span class="pill work">' + active + '</span>' : '')
     + navRow('flows', 'flow', 'Workflows', 'Run agent flows and saved workflows')
     + navRow('skills', 'book', 'Skills', 'What your agents know how to do')
@@ -638,6 +663,29 @@ function paintPage(page) {
   refresh();
 }
 const PAGES = {
+  hoststatus: {
+    title: 'Host status',
+    load: async () => { S.hostStatus = await api('/api/status', {}); },
+    paint: () => {
+      const h = S.hostStatus;
+      if (!h) { setList('<div class="empty">Loading host status…</div>', 'hs-load'); return; }
+      const up = h.uptimeSec >= 3600 ? Math.floor(h.uptimeSec / 3600) + 'h ' + Math.floor((h.uptimeSec % 3600) / 60) + 'm' : h.uptimeSec >= 60 ? Math.floor(h.uptimeSec / 60) + 'm ' + (h.uptimeSec % 60) + 's' : h.uptimeSec + 's';
+      const kv = (k, v) => '<div class="row"><div class="grow"><div class="t">' + esc(k) + '</div></div><span class="end mute">' + esc(v) + '</span></div>';
+      const clis = (h.adapters || []).map((a) => '<div class="row"><div class="grow"><div class="t">' + esc(a.name || a.id) + '</div><div class="m">' + esc(a.id) + '</div></div><span class="pill ' + (a.available ? 'ok' : '') + '">' + (a.available ? 'Ready' : 'Unavailable') + '</span></div>').join('');
+      setList('<div class="sec">Host</div><div class="group">'
+        + kv('Hostname', h.hostname)
+        + kv('Mode', h.mode)
+        + kv('Platform', h.platform + ' / ' + h.arch)
+        + kv('Node', h.nodeVersion)
+        + kv('Uptime', up)
+        + kv('Connected sessions', String((h.devices || 0) + (h.remoteClients || 0)))
+        + '</div><div class="sec">Activity</div><div class="group">'
+        + kv('Active tasks', String(h.activeTasks || 0))
+        + kv('Pending approvals', String(h.pendingApprovals || 0))
+        + kv('Pending questions', String(h.pendingQuestions || 0))
+        + '</div>' + (clis ? '<div class="sec">Agent CLIs</div><div class="group">' + clis + '</div>' : ''), JSON.stringify(h));
+    },
+  },
   usage: { title: 'Usage', load: async () => { S.usage = await rpc('usage.summary', { range: S.range }); S.limits = S.usage.clients; S.limitsAt = Date.now(); }, paint: () => paintUsage() },
   appearance: { title: 'Appearance', load: async () => {}, paint: () => paintAppearance() },
   search: {
@@ -1500,10 +1548,10 @@ function newGroup() {
 }
 // ---- start --------------------------------------------------------------------------------------------------------------------------------------
 async function boot() {
-  const m = /pair=([0-9a-f]+)/.exec(location.hash);
+  const m = /(?:pair|token)=([^\s&]+)/.exec(location.hash);
   if (m) {
     history.replaceState(null, '', location.pathname);
-    try { const j = await post('/api/pair', { code: m[1] }); token = j.token; ls.set('conductor.phone', token); } catch (e) { app.innerHTML = '<div class="screen fade-in"><div class="empty" style="margin:auto">' + ico('x') + '<b>Couldn’t connect</b>' + esc(e.message) + '</div></div>'; return; }
+    try { const j = await post('/api/pair', { code: decodeURIComponent(m[1]) }); token = j.token; ls.set('conductor.phone', token); } catch (e) { app.innerHTML = '<div class="screen fade-in"><div class="empty" style="margin:auto">' + ico('x') + '<b>Couldn’t connect</b>' + esc(e.message) + '</div></div>'; return; }
   }
   history.replaceState({ d: 0 }, '');
   enter = 'fade'; S.fresh = true;

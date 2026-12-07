@@ -1,10 +1,12 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { arch as osArch, hostname as osHostname, platform as osPlatform } from 'node:os';
 import type { Duplex } from 'node:stream';
 import type { IpcResult } from '@shared/ipc-contract';
+import { decodeRpcValue, encodeRpcValue } from '@shared/rpc-codec';
 import type { Task } from '@shared/domain';
 import type { TaskDetails } from '@shared/task-view';
 import { parseArtifactSpec } from '@shared/generated-artifacts';
@@ -58,6 +60,15 @@ const STRIPPED_FIELDS: Readonly<Record<string, readonly string[]>> = {
   'suggestion.confirm': ['always'],
 };
 
+/** Channels that require a local Electron window/dialog and cannot run remotely. */
+const REMOTE_BLOCKED_CHANNELS: ReadonlySet<string> = new Set([
+  'system.pickDirectory',
+  'attachment.pick',
+  'sandbox.viewer',
+  'sandbox.groupViewer',
+  'sandbox.flowViewer',
+]);
+
 const PAIR_TTL_MS = 10 * 60_000;
 const SESSION_IDLE_MS = 24 * 3_600_000;
 const WATCH_MS = 30 * 60_000;
@@ -70,6 +81,7 @@ const FAIL_WINDOW_MS = 60_000;
 const FAIL_LIMIT = 8;
 /** Visuals kept for phones to load; the oldest go first. */
 const MAX_VISUALS = 400;
+const SSE_HEARTBEAT_MS = 20_000;
 
 /** The Mermaid build the app ships, served to the phone's diagram frames. */
 function mermaidScript(): string | undefined {
@@ -80,8 +92,14 @@ export interface PhoneServerDeps {
   invoke(channel: string, payload: unknown): Promise<IpcResult<unknown>>;
   /** Where a sandbox's live desktop is, while it runs. */
   sandboxEndpoint?: (agentId: string) => SandboxEndpointLike | undefined;
+  /** Local Mem0 endpoint to proxy at `/api/mem0/*` for shared memory across Local & Cloud. */
+  mem0Endpoint?: () => { url: string; apiKey: string } | undefined;
   tiers?: ThreadTierStore;
   now?: () => number;
+  /** Enable full RPC + SSE endpoints for remote Conductor desktop control (headless mode). */
+  allowFullRpc?: boolean;
+  /** Optional static access token (e.g. CONDUCTOR_ACCESS_TOKEN) for unattended remote access. */
+  accessToken?: string;
 }
 
 interface Session { hash: string; lastSeen: number; label: string }
@@ -89,14 +107,25 @@ interface Watch { agentId: string; session: string; expires: number }
 interface TurnFile { id: string; name: string; mimeType?: string; sizeBytes?: number }
 interface Turn { id: string; state: string; working: boolean; activity?: string; files: TurnFile[]; messages: Array<{ role: 'user' | 'agent' | 'error'; text: string; html?: string; at: string }> }
 
-const sha = (value: string): string => createHash('sha256').update(value).digest('hex');
-const safeEqual = (a: string, b: string): boolean => timingSafeEqual(Buffer.from(sha(a)), Buffer.from(sha(b)));
+const SESSION_HMAC_KEY = randomBytes(32);
+const sha = (value: string): string => createHmac('sha256', SESSION_HMAC_KEY).update(value).digest('hex');
+const safeEqual = (a: string, b: string): boolean => {
+  const ba = Buffer.from(a, 'utf8');
+  const bb = Buffer.from(b, 'utf8');
+  if (ba.length !== bb.length) return false;
+  return timingSafeEqual(ba, bb);
+};
+const ALLOWED_MEM0_PATH = /^\/(?:health|memories(?:\/[a-zA-Z0-9_-]{1,128})?|v1\/memories(?:\/[a-zA-Z0-9_-]{1,128})?(?:\/search)?|search|reset)$/;
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
 export class PhoneServer {
   private server: Server | undefined;
   private pairCode: { code: string; expires: number } | undefined;
   private readonly sessions = new Map<string, Session>();
   private readonly watches = new Map<string, Watch>();
+  private readonly sseClients = new Set<ServerResponse>();
+  private sseHeartbeat: ReturnType<typeof setInterval> | undefined;
+  private readonly startedAt = Date.now();
   private failures: number[] = [];
   private readonly now: () => number;
   /** Visuals from replies, by an HMAC of their content: unguessable, and stable across polls. */
@@ -115,14 +144,27 @@ export class PhoneServer {
 
   get devices(): number { this.prune(); return this.sessions.size; }
 
-  async listen(port = 0): Promise<number> {
+  async listen(port = 0, host = '127.0.0.1'): Promise<number> {
     this.server = createServer((req, res) => { void this.handle(req, res).catch(() => this.send(res, 500, { error: 'Something went wrong.' })); });
     this.server.on('upgrade', (req, socket, head) => { this.upgrade(req, socket, head); });
-    await new Promise<void>((resolve, reject) => { this.server!.once('error', reject); this.server!.listen(port, '127.0.0.1', resolve); });
+    await new Promise<void>((resolve, reject) => { this.server!.once('error', reject); this.server!.listen(port, host, resolve); });
     return (this.server.address() as AddressInfo).port;
   }
 
+  /** Push a live main-process event to every connected remote Conductor SSE client. */
+  broadcastEvent(channel: string, payload: unknown): void {
+    if (this.sseClients.size === 0) return;
+    const frame = `data: ${JSON.stringify(encodeRpcValue({ channel, payload }))}\n\n`;
+    for (const res of this.sseClients) {
+      if (res.writableEnded || res.destroyed) { this.sseClients.delete(res); continue; }
+      try { res.write(frame); } catch { this.sseClients.delete(res); }
+    }
+  }
+
   async close(): Promise<void> {
+    if (this.sseHeartbeat !== undefined) { clearInterval(this.sseHeartbeat); this.sseHeartbeat = undefined; }
+    for (const res of this.sseClients) { try { res.end(); } catch { /* ignore */ } }
+    this.sseClients.clear();
     this.sessions.clear();
     this.watches.clear();
     this.visuals.clear();
@@ -181,19 +223,38 @@ export class PhoneServer {
     });
   }
 
+  private matchesStaticToken(token: string): boolean {
+    const configured = this.deps.accessToken;
+    return configured !== undefined && configured !== '' && token !== '' && safeEqual(token, configured);
+  }
+
   private authorised(req: IncomingMessage): Session | undefined {
     this.prune();
     const header = req.headers.authorization ?? '';
-    const token = header.startsWith('Bearer ') ? header.slice(7) : '';
-    if (token === '') return undefined;
-    const session = this.sessions.get(sha(token));
-    if (session === undefined) return undefined;
-    session.lastSeen = this.now();
-    return session;
+    const bearer = header.startsWith('Bearer ') ? header.slice(7) : '';
+    if (bearer !== '') {
+      const session = this.sessions.get(sha(bearer));
+      if (session !== undefined) {
+        session.lastSeen = this.now();
+        return session;
+      }
+      if (this.matchesStaticToken(bearer)) {
+        return { hash: 'static', lastSeen: this.now(), label: (req.headers['user-agent'] ?? 'Remote').slice(0, 80) };
+      }
+    }
+    const apiKeyHeader = req.headers['x-api-key'];
+    if (typeof apiKeyHeader === 'string' && apiKeyHeader !== '' && this.matchesStaticToken(apiKeyHeader)) {
+      return { hash: 'static', lastSeen: this.now(), label: (req.headers['user-agent'] ?? 'Remote').slice(0, 80) };
+    }
+    return undefined;
   }
 
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://local');
+    if (req.method === 'GET' && url.pathname === '/api/health') {
+      this.send(res, 200, { ok: true, mode: this.deps.allowFullRpc === true ? 'headless' : 'desktop' });
+      return;
+    }
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
       const nonce = randomBytes(16).toString('base64');
       res.writeHead(200, {
@@ -202,6 +263,32 @@ export class PhoneServer {
         'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; style-src-attr 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'`,
       });
       res.end(mobilePage(nonce));
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/status') {
+      if (this.limited()) { this.send(res, 429, { error: 'Too many attempts.' }); return; }
+      if (this.authorised(req) === undefined) { this.failures.push(this.now()); this.send(res, 401, { error: 'Unauthorized.' }); return; }
+      this.send(res, 200, { ok: true, value: await this.hostStatus() });
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/remote/events') {
+      if (this.deps.allowFullRpc !== true) { this.send(res, 403, { error: 'Remote control is only enabled in headless mode.' }); return; }
+      if (this.limited()) { this.send(res, 429, { error: 'Too many attempts.' }); return; }
+      if (this.authorised(req) === undefined) { this.failures.push(this.now()); this.send(res, 401, { error: 'Unauthorized.' }); return; }
+      this.handleRemoteEvents(req, res);
+      return;
+    }
+    if (url.pathname.startsWith('/api/mem0/')) {
+      if (this.deps.allowFullRpc !== true) { this.send(res, 403, { error: 'Shared memory proxy is only enabled in headless mode.' }); return; }
+      if (this.limited()) { this.send(res, 429, { error: 'Too many attempts.' }); return; }
+      // /api/mem0/health can be probed by Mem0Client.test() without an API key;
+      // all other /api/mem0/* routes require Bearer or X-API-Key authentication.
+      if (url.pathname !== '/api/mem0/health' && this.authorised(req) === undefined) {
+        this.failures.push(this.now());
+        this.send(res, 401, { error: 'Unauthorized.' });
+        return;
+      }
+      this.proxyMem0(req, res, url);
       return;
     }
     if (url.pathname.startsWith('/w/')) { this.proxy(req, res, url); return; }
@@ -214,34 +301,57 @@ export class PhoneServer {
     if (!upload && !(req.headers['content-type'] ?? '').startsWith('application/json')) { this.send(res, 415, { error: 'Send JSON.' }); return; }
 
     if (url.pathname === '/api/pair') {
-      if (this.limited()) { this.send(res, 429, { error: 'Too many attempts. Wait a minute and scan the code again.' }); return; }
+      if (this.limited()) { this.send(res, 429, { error: 'Too many attempts. Wait a minute and try again.' }); return; }
       let code = '';
       try { const body = await this.body(req) as { code?: unknown } | null; code = typeof body?.code === 'string' ? body.code : ''; } catch { this.send(res, 400, { error: 'Bad request.' }); return; }
       const pairing = this.pairCode;
-      if (pairing === undefined || pairing.expires < this.now() || code === '' || !safeEqual(code, pairing.code)) {
+      const validPair = pairing !== undefined && pairing.expires >= this.now() && code !== '' && safeEqual(code, pairing.code);
+      const validStatic = this.matchesStaticToken(code);
+      if (!validPair && !validStatic) {
         this.failures.push(this.now());
-        this.send(res, 401, { error: 'This link has expired. Open Control on phone on your Mac and scan the new code.' });
+        this.send(res, 401, { error: 'Invalid or expired code. Generate a new code or enter your access token.' });
         return;
       }
-      this.pairCode = undefined; // single use
+      if (validPair) this.pairCode = undefined; // single use
       this.prune();
       if (this.sessions.size >= MAX_DEVICES) {
         const oldest = [...this.sessions.entries()].sort((a, b) => a[1].lastSeen - b[1].lastSeen)[0];
         if (oldest !== undefined) this.sessions.delete(oldest[0]);
       }
       const token = randomBytes(32).toString('hex');
-      this.sessions.set(sha(token), { hash: sha(token), lastSeen: this.now(), label: (req.headers['user-agent'] ?? 'Phone').slice(0, 80) });
+      this.sessions.set(sha(token), { hash: sha(token), lastSeen: this.now(), label: (req.headers['user-agent'] ?? 'Client').slice(0, 80) });
       this.send(res, 200, { token });
       return;
     }
 
     if (this.limited()) { this.send(res, 429, { error: 'Too many attempts.' }); return; }
-    if (this.authorised(req) === undefined) { this.failures.push(this.now()); this.send(res, 401, { error: 'Signed out. Scan the QR code again.' }); return; }
+    const session = this.authorised(req);
+    if (session === undefined) { this.failures.push(this.now()); this.send(res, 401, { error: 'Signed out. Scan the QR code or enter your access token.' }); return; }
     if (upload) { await this.upload(req, res, url); return; }
+    const limit = url.pathname === '/api/remote/rpc' ? MAX_UPLOAD
+      : url.pathname === '/api/file' || url.pathname === '/api/preview' ? MAX_FILE_BODY
+        : MAX_BODY;
     let body: unknown;
-    try { body = await this.body(req, url.pathname === '/api/file' || url.pathname === '/api/preview' ? MAX_FILE_BODY : MAX_BODY); } catch { this.send(res, 400, { error: 'Bad request.' }); return; }
+    try { body = await this.body(req, limit); } catch { this.send(res, 400, { error: 'Bad request.' }); return; }
 
     switch (url.pathname) {
+      case '/api/remote/rpc': {
+        if (this.deps.allowFullRpc !== true) { this.send(res, 403, { error: 'Remote control is only enabled in headless mode.' }); return; }
+        const call = body as { channel?: unknown; payload?: unknown } | null;
+        const channel = typeof call?.channel === 'string' ? call.channel : '';
+        if (channel === '' || REMOTE_BLOCKED_CHANNELS.has(channel)) {
+          this.send(res, 200, { ok: false, error: { code: 'handler_error', message: `Action "${channel}" requires the desktop app.`, channel } });
+          return;
+        }
+        const payload = call?.payload === undefined ? undefined : decodeRpcValue(call.payload);
+        const result = await this.deps.invoke(channel, payload);
+        this.send(res, 200, encodeRpcValue(result));
+        return;
+      }
+      case '/api/status': {
+        this.send(res, 200, { ok: true, value: await this.hostStatus() });
+        return;
+      }
       case '/api/rpc': {
         const call = body as { channel?: unknown; payload?: unknown } | null;
         const channel = typeof call?.channel === 'string' ? call.channel : '';
@@ -305,11 +415,37 @@ export class PhoneServer {
         return;
       }
       case '/api/watch': {
-        const agentId = (body as { agentId?: unknown } | null)?.agentId;
-        const endpoint = typeof agentId === 'string' ? this.deps.sandboxEndpoint?.(agentId) : undefined;
-        if (typeof agentId !== 'string' || endpoint === undefined) { this.send(res, 409, { error: 'That agent’s sandbox isn’t running right now. It starts when the agent begins a task.' }); return; }
+        const reqBody = body as { agentId?: unknown; groupId?: unknown; flowId?: unknown } | null;
+        let sandboxKey: string | undefined;
+        let endpoint: SandboxEndpointLike | undefined;
+        if (typeof reqBody?.agentId === 'string') {
+          sandboxKey = reqBody.agentId;
+          endpoint = this.deps.sandboxEndpoint?.(sandboxKey);
+        } else if (typeof reqBody?.flowId === 'string') {
+          sandboxKey = `group-flow-${reqBody.flowId}`;
+          endpoint = this.deps.sandboxEndpoint?.(sandboxKey);
+        } else if (typeof reqBody?.groupId === 'string') {
+          const sharedKey = `group-${reqBody.groupId}`;
+          endpoint = this.deps.sandboxEndpoint?.(sharedKey);
+          if (endpoint !== undefined) {
+            sandboxKey = sharedKey;
+          } else {
+            // Groups whose members run independently use each member's own sandbox.
+            const groupInfo = await this.call<{ groups?: Array<{ id: string; agentIds: string[] }> }>('agents.group.list');
+            const group = groupInfo?.groups?.find((item) => item.id === reqBody.groupId);
+            for (const memberId of group?.agentIds ?? []) {
+              const memberEndpoint = this.deps.sandboxEndpoint?.(memberId);
+              if (memberEndpoint !== undefined) {
+                sandboxKey = memberId;
+                endpoint = memberEndpoint;
+                break;
+              }
+            }
+          }
+        }
+        if (sandboxKey === undefined || endpoint === undefined) { this.send(res, 409, { error: 'That sandbox isn’t running right now. It starts when the agent begins a task.' }); return; }
         const token = randomBytes(24).toString('hex');
-        this.watches.set(token, { agentId, session: sha((req.headers.authorization ?? '').slice(7)), expires: this.now() + WATCH_MS });
+        this.watches.set(token, { agentId: sandboxKey, session: session.hash, expires: this.now() + WATCH_MS });
         const path = `w/${token}/websockify`;
         this.send(res, 200, { ok: true, value: { src: `/w/${token}/vnc/index.html?autoconnect=true&resize=scale&reconnect=true&path=${encodeURIComponent(path)}` } });
         return;
@@ -480,7 +616,8 @@ export class PhoneServer {
     const match = /^\/w\/([0-9a-f]{48})(\/.*)?$/.exec(path);
     if (match === null) return undefined;
     const watch = this.watches.get(match[1]!);
-    if (watch === undefined || watch.expires < this.now() || !this.sessions.has(watch.session)) return undefined;
+    const sessionValid = watch !== undefined && (watch.session === 'static' ? (this.deps.accessToken?.trim() ?? '') !== '' : this.sessions.has(watch.session));
+    if (watch === undefined || watch.expires < this.now() || !sessionValid) return undefined;
     watch.expires = this.now() + WATCH_MS;
     const endpoint = this.deps.sandboxEndpoint?.(watch.agentId);
     return endpoint === undefined ? undefined : { endpoint, rest: match[2] ?? '/' };
@@ -574,5 +711,103 @@ export class PhoneServer {
     const list = await this.call<Task[]>('task.thread', { threadId });
     const tasks = (list ?? []).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     return { turns: await Promise.all(tasks.map((task) => this.turnView(task))), workspaceId: tasks[0]?.workspaceId ?? null };
+  }
+
+  // ---- remote host status & SSE stream -----------------------------------------------
+
+  private proxyMem0(req: IncomingMessage, res: ServerResponse, url: URL): void {
+    const endpoint = this.deps.mem0Endpoint?.();
+    if (endpoint === undefined) {
+      this.send(res, 503, { error: 'Mem0 is not configured on this host.' });
+      return;
+    }
+    let base: URL;
+    try {
+      base = new URL(endpoint.url);
+    } catch {
+      this.send(res, 502, { error: 'Invalid Mem0 endpoint.' });
+      return;
+    }
+    if (base.protocol !== 'http:' || !LOOPBACK_HOSTS.has(base.hostname)) {
+      this.send(res, 403, { error: 'Mem0 proxy only targets loopback endpoints.' });
+      return;
+    }
+    const targetPath = url.pathname.slice('/api/mem0'.length) || '/';
+    if (!ALLOWED_MEM0_PATH.test(targetPath)) {
+      this.send(res, 400, { error: 'Unsupported Mem0 endpoint path.' });
+      return;
+    }
+    const safeSearch = url.searchParams.toString();
+    const requestPath = safeSearch !== '' ? `${targetPath}?${safeSearch}` : targetPath;
+    const headers: Record<string, string | string[] | undefined> = {
+      ...req.headers,
+      host: base.host,
+      'x-api-key': endpoint.apiKey,
+    };
+    delete headers.authorization;
+    const upstream = httpRequest({
+      protocol: base.protocol,
+      hostname: base.hostname,
+      port: base.port,
+      path: requestPath,
+      method: req.method ?? 'GET',
+      headers,
+    }, (upRes) => {
+      res.writeHead(upRes.statusCode ?? 502, upRes.headers);
+      upRes.pipe(res);
+    });
+    upstream.on('error', () => { this.send(res, 502, { error: 'Mem0 service is offline on this host.' }); });
+    req.pipe(upstream);
+  }
+
+  private handleRemoteEvents(req: IncomingMessage, res: ServerResponse): void {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    res.write(': connected\n\n');
+    this.sseClients.add(res);
+    if (this.sseHeartbeat === undefined) {
+      this.sseHeartbeat = setInterval(() => {
+        for (const client of this.sseClients) {
+          if (client.writableEnded || client.destroyed) { this.sseClients.delete(client); continue; }
+          try { client.write(': ping\n\n'); } catch { this.sseClients.delete(client); }
+        }
+        if (this.sseClients.size === 0 && this.sseHeartbeat !== undefined) {
+          clearInterval(this.sseHeartbeat);
+          this.sseHeartbeat = undefined;
+        }
+      }, SSE_HEARTBEAT_MS);
+      this.sseHeartbeat.unref?.();
+    }
+    const cleanup = (): void => { this.sseClients.delete(res); };
+    req.once('close', cleanup);
+    res.once('close', cleanup);
+  }
+
+  private async hostStatus(): Promise<Record<string, unknown>> {
+    const [activeTasks = [], approvals = [], questions = [], adapters = []] = await Promise.all([
+      this.call<Task[]>('task.listActive'),
+      this.call<Array<{ status: string }>>('approval.list'),
+      this.call<Array<{ status: string }>>('question.list'),
+      this.call<Array<{ id: string; name: string; available: boolean }>>('registry.listAdapters'),
+    ]);
+    return {
+      hostname: osHostname(),
+      platform: osPlatform(),
+      arch: osArch(),
+      nodeVersion: process.version,
+      uptimeSec: Math.max(0, Math.floor((Date.now() - this.startedAt) / 1000)),
+      mode: this.deps.allowFullRpc === true ? 'headless' : 'desktop',
+      devices: this.devices,
+      remoteClients: this.sseClients.size,
+      activeTasks: activeTasks.length,
+      pendingApprovals: approvals.filter((a) => a.status === 'pending').length,
+      pendingQuestions: questions.filter((q) => q.status === 'pending').length,
+      adapters: adapters.map((a) => ({ id: a.id, name: a.name, available: a.available })),
+    };
   }
 }

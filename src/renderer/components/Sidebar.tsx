@@ -17,12 +17,14 @@ import { cn } from '../lib/cn';
 import {
   BrainIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, ClockIcon, FolderIcon, FolderPlusIcon, GradCapIcon, ImageIcon, ListChecksIcon,
   ArrowLeftIcon, ArrowRightIcon, MessageIcon, PanelLeftIcon, PencilIcon, PhoneIcon, PlugIcon, PlusIcon, PullRequestIcon, IssueIcon, RotateIcon, SearchIcon,
-  SettingsIcon, SparklesIcon, SquarePenIcon, TerminalIcon, TrashIcon, UsageIcon, XIcon,
+  ServerIcon, SettingsIcon, SparklesIcon, SquarePenIcon, TerminalIcon, TrashIcon, UsageIcon, XIcon,
 } from './ui/icons';
 import { isTerminalTask } from '../stores/task-store';
 import { SIDEBAR_ICON, SIDEBAR_ROW } from './ui/sidebar-styles';
 import { SuggestionsInbox } from './suggestions/SuggestionsInbox';
 import { PhoneControlDialog } from './phone/PhoneControlDialog';
+import { HostBadge } from './ui/HostBadge';
+import { useHostContextStore } from '../stores/host-context-store';
 import { EntityIcon } from './ui/EntityIcon';
 import { MenuSelect } from './ui/MenuSelect';
 import { IconPickerDialog } from './icons/IconPickerDialog';
@@ -705,6 +707,8 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void } = {}): React
   const location = useLocation();
   const navigate = useNavigate();
   const [phoneOpen, setPhoneOpen] = useState(false);
+  const remoteActive = useHostContextStore((s) => s.active !== null);
+  const openRemoteDialog = useHostContextStore((s) => s.openDialog);
   const path = location.pathname;
   const onHome = path === '/home';
   const onAgents = path === '/agents';
@@ -793,17 +797,24 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void } = {}): React
         </div>
       )}
 
-      {/* Utility bar: the other destinations as icons along the bottom. */}
-      <div className="flex shrink-0 items-center gap-px p-2">
-        <NavLink to="/settings" onClick={onNavigate} aria-label="Settings" title="Settings" className={cn(SIDEBAR_ICON, 'size-7')}><SettingsIcon /></NavLink>
+      {/* Host indicator + utility bar along the bottom. */}
+      <div className="flex shrink-0 items-center justify-between border-t border-sidebar-border/60 px-2.5 pt-2 pb-0.5">
+        <span className="text-[11px] text-muted-foreground">Host</span>
+        <HostBadge />
+      </div>
+      <div className="flex shrink-0 items-center justify-between px-2 py-2">
+        <NavLink to="/settings" onClick={onNavigate} aria-label="Settings" title="Settings" className={cn(SIDEBAR_ICON, 'size-6')}><SettingsIcon /></NavLink>
         {MORE.map(({ to, label, Icon }) => (
-          <NavLink key={to} to={to} onClick={onNavigate} aria-label={label} title={label} aria-current={path === to ? 'page' : undefined} className={cn(SIDEBAR_ICON, 'relative size-7')}>
+          <NavLink key={to} to={to} onClick={onNavigate} aria-label={label} title={label} aria-current={path === to ? 'page' : undefined} className={cn(SIDEBAR_ICON, 'relative size-6')}>
             <Icon />
-            {to === '/active-tasks' && running > 0 ? <span className="absolute top-1 right-1 size-1.5 rounded-full bg-primary" aria-label={`${running} running`} /> : null}
+            {to === '/active-tasks' && running > 0 ? <span className="absolute top-0.5 right-0.5 size-1.5 rounded-full bg-primary" aria-label={`${running} running`} /> : null}
           </NavLink>
         ))}
-        <span className="flex-1" />
-        <button type="button" aria-label="Control on phone" title="Control on phone" onClick={() => { setPhoneOpen(true); }} className={cn(SIDEBAR_ICON, 'size-7')}><PhoneIcon /></button>
+        <button type="button" aria-label="Remote Conductor" title="Remote Conductor" onClick={openRemoteDialog} className={cn(SIDEBAR_ICON, 'relative size-6')}>
+          <ServerIcon />
+          {remoteActive ? <span className="absolute top-0.5 right-0.5 size-1.5 rounded-full bg-emerald-500" aria-label="Connected to remote host" /> : null}
+        </button>
+        <button type="button" aria-label="Control on phone" title="Control on phone" onClick={() => { setPhoneOpen(true); }} className={cn(SIDEBAR_ICON, 'size-6')}><PhoneIcon /></button>
       </div>
       {phoneOpen ? <PhoneControlDialog onClose={() => { setPhoneOpen(false); }} /> : null}
     </nav>

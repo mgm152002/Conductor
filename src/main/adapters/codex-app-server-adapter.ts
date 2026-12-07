@@ -24,7 +24,7 @@ import { ARTIFACT_OUTPUT_INSTRUCTION } from '@shared/generated-artifacts';
 //   read_only          → read-only sandbox, never ask (nothing can change)
 //   assisted_execution → workspace-write sandbox, "untrusted": every command
 //                        that isn't a known-safe read, and file changes, ask
-//   trusted_automation → workspace-write sandbox, never ask
+//   trusted_automation → workspace-write sandbox, handle MCP approvals only
 //
 // App-server notifications are translated into the `codex exec --json` JSONL
 // shape (thread.started / item.* / turn.*), so verification, thread resume and
@@ -35,6 +35,7 @@ import { ARTIFACT_OUTPUT_INSTRUCTION } from '@shared/generated-artifacts';
 
 export type { ToolApprovalKind, ToolApprovalDecision, ToolApprovalRequest, ToolApprover } from './tool-gate';
 import type { QuestionAsker, ToolApprovalKind, ToolApprovalDecision, ToolApprover } from './tool-gate';
+import { isAccept } from './tool-gate';
 
 type Json = Record<string, unknown>;
 const obj = (v: unknown): Json | null => (v !== null && typeof v === 'object' && !Array.isArray(v) ? v as Json : null);
@@ -44,6 +45,12 @@ const SESSION_ID = /^[\w-]{8,128}$/;
 const MODEL = /^[\w./:-]{1,100}$/;
 const RPC_TIMEOUT_MS = 60_000;
 const CANCEL_GRACE_MS = 5_000;
+const MCP_ONLY_APPROVALS = {
+  granular: { sandbox_approval: false, rules: false, mcp_elicitations: true, request_permissions: false, skill_approval: false },
+} as const;
+const MCP_APPROVAL_QUESTION_PREFIX = 'mcp_tool_call_approval_';
+const MCP_ALLOW = 'Allow';
+const MCP_ALLOW_SESSION = 'Allow for this session';
 
 interface Pending { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }
 
@@ -71,8 +78,12 @@ export function codexThreadConfig(data: ObjectiveInput): Record<string, unknown>
   return data.webAccess === true && data.sandboxOnly !== true ? { web_search: 'live' } : undefined;
 }
 
-export function approvalPolicyFor(mode: ObjectiveInput['mode'], autoApprove = false): { sandbox: 'read-only' | 'workspace-write'; approvalPolicy: 'untrusted' | 'never' } {
-  if (mode === 'trusted_automation') return { sandbox: 'workspace-write', approvalPolicy: 'never' };
+export function approvalPolicyFor(mode: ObjectiveInput['mode'], autoApprove = false): {
+  sandbox: 'read-only' | 'workspace-write';
+  approvalPolicy: 'untrusted' | 'never' | typeof MCP_ONLY_APPROVALS;
+} {
+  // "Never" rejects a connector's write before the app can answer for its own policy.
+  if (mode === 'trusted_automation') return { sandbox: 'workspace-write', approvalPolicy: MCP_ONLY_APPROVALS };
   if (mode === 'assisted_execution' || autoApprove) return { sandbox: 'workspace-write', approvalPolicy: 'untrusted' };
   return { sandbox: 'read-only', approvalPolicy: 'never' };
 }
@@ -254,6 +265,20 @@ export class CodexAppServerAdapter implements AgentAdapter {
     let tokenTotals: Record<string, number> = {};
     let threadModel: string | undefined;
 
+    const requestToolApproval = async (kind: ToolApprovalKind, summary: string, detail?: string, cwd?: string): Promise<ToolApprovalDecision> => {
+      const { taskId, stepId } = data;
+      if (live.done || live.cancelled) return 'cancel';
+      if (taskId === undefined || stepId === undefined) return 'decline';
+      return new Promise<ToolApprovalDecision>((resolve) => {
+        const controller = new AbortController();
+        const abort = (): void => { controller.abort(); resolve('cancel'); };
+        live.abortApprovals.add(abort);
+        void this.approver({ taskId, stepId, kind, summary, ...(detail ? { detail } : {}), ...(cwd ? { cwd } : {}) }, controller.signal)
+          .then(resolve, () => { resolve('decline'); })
+          .finally(() => { live.abortApprovals.delete(abort); });
+      });
+    };
+
     const answerApproval = async (id: unknown, method: string, params: Json): Promise<void> => {
       const legacy = method === 'execCommandApproval' || method === 'applyPatchApproval';
       const kind: ToolApprovalKind = method.includes('fileChange') || method === 'applyPatchApproval' ? 'file_change'
@@ -274,19 +299,11 @@ export class CodexAppServerAdapter implements AgentAdapter {
       }
       let decision: ToolApprovalDecision = 'decline';
       // Plan mode is read-only but may ask about commands; file changes stay
-      // declined without a prompt, matching the shared ToolGate.
+      // declined without a prompt. Trusted automation leaves host approvals off.
       const askable = data.mode !== 'read_only' || (data.approveCommands === true && kind === 'command');
-      if (this.config.autoApprove?.() === true) {
-        decision = 'accept';
-      } else if (!live.done && askable && data.taskId !== undefined && data.stepId !== undefined) {
-        decision = await new Promise<ToolApprovalDecision>((resolve) => {
-          const controller = new AbortController();
-          const abort = (): void => { controller.abort(); resolve('cancel'); };
-          live.abortApprovals.add(abort);
-          void this.approver({ taskId: data.taskId!, stepId: data.stepId!, kind, summary, ...(detail ? { detail } : {}), ...(str(params['cwd']) ? { cwd: str(params['cwd'])! } : {}) }, controller.signal)
-            .then(resolve, () => { resolve('decline'); })
-            .finally(() => { live.abortApprovals.delete(abort); });
-        });
+      if (data.mode !== 'trusted_automation') {
+        if (this.config.autoApprove?.() === true) decision = 'accept';
+        else if (askable) decision = await requestToolApproval(kind, summary, detail, str(params['cwd']));
       }
       this.push(live, 'log', { message: `${summary}: ${decision === 'accept' || decision === 'accept_for_session' ? 'approved' : 'declined'}`, detail });
       if (kind === 'permissions') {
@@ -298,6 +315,19 @@ export class CodexAppServerAdapter implements AgentAdapter {
       } else {
         send({ id, result: { decision: decision === 'accept_for_session' ? 'acceptForSession' : decision } });
       }
+    };
+
+    const approveMcpCall = async (summary: string, canRemember: boolean): Promise<ToolApprovalDecision> => {
+      let decision: ToolApprovalDecision = 'decline';
+      if (live.done || live.cancelled) return 'cancel';
+      if (this.config.autoApprove?.() === true || (data.mode === 'trusted_automation' && canRemember)) {
+        decision = 'accept';
+      } else if (data.mode === 'assisted_execution' || data.mode === 'trusted_automation') {
+        // Codex omits the session option when its connector policy requires a fresh approval.
+        decision = await requestToolApproval('permissions', summary);
+      }
+      this.push(live, 'log', { message: `${summary} ${isAccept(decision) ? 'Approved.' : 'Declined.'}`, kind: 'approval', source: this.config.name });
+      return decision;
     };
 
     // Questions Codex asks the user mid-turn. Previously these were answered
@@ -314,6 +344,17 @@ export class CodexAppServerAdapter implements AgentAdapter {
     };
     const answerUserInput = async (id: unknown, params: Json): Promise<void> => {
       const raw = Array.isArray(params['questions']) ? params['questions'].map(obj).filter((q): q is Json => q !== null) : [];
+      // Older Codex servers present native MCP approvals as blocking questions.
+      const approval = raw.length === 1 ? raw[0] : undefined;
+      const approvalId = str(approval?.['id']);
+      const approvalOptions = Array.isArray(approval?.['options']) ? approval['options'].map((option) => obj(option)?.['label']) : [];
+      if (approvalId?.startsWith(MCP_APPROVAL_QUESTION_PREFIX) && approvalOptions.includes(MCP_ALLOW) && approvalOptions.includes('Cancel')) {
+        const canRemember = approvalOptions.includes(MCP_ALLOW_SESSION);
+        const decision = await approveMcpCall(str(approval?.['question']) ?? 'Allow Codex to call an MCP tool?', canRemember);
+        const answers = isAccept(decision) ? [decision === 'accept_for_session' && canRemember ? MCP_ALLOW_SESSION : MCP_ALLOW] : ['Cancel'];
+        send({ id, result: { answers: { [approvalId]: { answers } } } });
+        return;
+      }
       const questions = raw.map((q, index) => {
         const options = Array.isArray(q['options']) ? q['options'].map(obj).filter((o): o is Json => o !== null)
           .map((o, optionIndex) => ({ id: str(o['label']) ?? `option-${optionIndex}`, label: str(o['label']) ?? `Option ${optionIndex + 1}`, ...(str(o['description']) ? { description: str(o['description'])! } : {}) })) : [];
@@ -338,6 +379,15 @@ export class CodexAppServerAdapter implements AgentAdapter {
     };
     const answerElicitation = async (id: unknown, params: Json): Promise<void> => {
       const message = str(params['message']) ?? 'An MCP server is asking for input';
+      const meta = obj(params['_meta']);
+      if (params['mode'] === 'form' && meta?.['codex_approval_kind'] === 'mcp_tool_call') {
+        const persist = meta['persist'];
+        const canRemember = persist === 'session' || (Array.isArray(persist) && persist.includes('session'));
+        const decision = await approveMcpCall(message, canRemember);
+        const action = isAccept(decision) ? 'accept' : decision === 'cancel' ? 'cancel' : 'decline';
+        send({ id, result: { action, content: action === 'accept' ? {} : null, _meta: decision === 'accept_for_session' && canRemember ? { persist: 'session' } : null } });
+        return;
+      }
       const answers = await askUser([{ id: MCP_ELICITATION_QUESTION_ID, question: message }]);
       const text = answers?.[MCP_ELICITATION_QUESTION_ID]?.[0];
       send({ id, result: text !== undefined && text !== ''
@@ -481,7 +531,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
       if (!live.done) this.finish(live, live.cancelled ? { status: 'cancelled' } : { status: 'failed', error: `Codex exited (${signal ?? code})` });
     });
 
-    await request('initialize', { clientInfo: { name: 'conductor', version: '0.1.0' }, capabilities: null });
+    // The app-server gates granular approval policies on this capability.
+    await request('initialize', { clientInfo: { name: 'conductor', version: '0.1.0' }, capabilities: { experimentalApi: true } });
     send({ method: 'initialized' });
 
     // Ask for the current quota snapshot up front. Codex only pushes

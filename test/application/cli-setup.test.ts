@@ -129,6 +129,13 @@ describe('launch protocols for newly supported agents', () => {
     expect(RUNNABLE_AGENT_IDS.has('command-code')).toBe(false);
   });
 
+  it('disables Antigravity CLI slash commands in the fallback launch', () => {
+    const guidance = 'To save a working preference, use /learn followed by the preference.';
+    const { args } = buildObjectiveLaunch('antigravity', { objective: 'Summarize', rootPath: '/w', guidance });
+    expect(args!.slice(0, -2)).toContain('--disable-slash-commands');
+    expect(JSON.parse(args!.at(-1)!.split('\n')[1]!)).toMatchObject({ guidance });
+  });
+
   it('keeps argv prompts under the limit by dropping reference data first', () => {
     const contextData = Array.from({ length: 50 }, (_, i) => ({ id: String(i), content: 'x'.repeat(10_000) }));
     const args = buildObjectiveLaunch('opencode', { objective: 'Keep me', rootPath: '/w', mode: 'assisted_execution', contextData }).args!;

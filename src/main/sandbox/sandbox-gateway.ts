@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { SandboxApprovalPolicy, SandboxToolGroup } from '@shared/sandbox-agents';
+import { MAX_ATTACHMENTS_PER_MESSAGE } from '@shared/attachments';
 import type { GateRequest } from '../adapters/tool-gate';
 import type { ToolApprovalDecision } from '../adapters/tool-gate';
 import { SANDBOX_SHARED_DIR, SANDBOX_WORKSPACE_DIR, type SandboxEndpoint } from './sandbox-manager';
@@ -136,7 +137,12 @@ const SLACK_TOOLS: GatewayTool[] = [
   {
     name: SLACK_SEND_TOOL,
     description: 'Send a Slack message to the user in the configured Slack channel. Inside a workflow run, your message is automatically posted in the run\'s shared Slack thread so all agents and review confirmations stay in one thread.',
-    inputSchema: { type: 'object', properties: { text: { type: 'string', description: 'Message text (Slack mrkdwn supported).' } }, required: ['text'], additionalProperties: false },
+    inputSchema: {
+      type: 'object', properties: {
+        text: { type: 'string', description: 'Message text in standard Markdown. Artifact blocks are uploaded as files.' },
+        attachments: { type: 'array', items: { type: 'string' }, maxItems: MAX_ATTACHMENTS_PER_MESSAGE, description: 'Absolute sandbox paths of files to attach to this Slack message.' },
+      }, required: ['text'], additionalProperties: false,
+    },
   },
   {
     name: SLACK_READ_THREAD_TOOL,
@@ -216,7 +222,7 @@ export interface GatewaySessionConfig {
   /** The agents' email inbox (AgentMail). When set, the run gets the email tools. */
   mail?: { send(subject: string, body: string): Promise<string>; inbox(limit: number): Promise<string>; read(id: string): Promise<string> };
   /** The agents' Slack bot. When set, the run gets the Slack tools scoped to the workflow run's thread. */
-  slack?: { send(text: string): Promise<string>; readThread(limit: number): Promise<string> };
+  slack?: { send(text: string, attachments?: readonly string[]): Promise<string>; readThread(limit: number): Promise<string> };
   /**
    * A browser outside the sandbox for this run: Chrome on this Mac
    * (chrome_browser_* tools).
@@ -534,9 +540,16 @@ export class SandboxGateway {
     const slack = session.config.slack;
     if (slack !== undefined && (name === SLACK_SEND_TOOL || name === SLACK_READ_THREAD_TOOL)) {
       try {
-        const out = name === SLACK_SEND_TOOL
-          ? await slack.send(typeof args['text'] === 'string' ? args['text'] : '')
-          : await slack.readThread(typeof args['limit'] === 'number' ? args['limit'] : 20);
+        let out: string;
+        if (name === SLACK_SEND_TOOL) {
+          const paths = args['attachments'];
+          if (paths !== undefined && (!Array.isArray(paths) || paths.length > MAX_ATTACHMENTS_PER_MESSAGE || paths.some((path) => typeof path !== 'string' || !path.startsWith('/') || path.includes('\0')))) {
+            throw new Error(`Give up to ${MAX_ATTACHMENTS_PER_MESSAGE} absolute sandbox file paths.`);
+          }
+          out = await slack.send(typeof args['text'] === 'string' ? args['text'] : '', paths as string[] | undefined);
+        } else {
+          out = await slack.readThread(typeof args['limit'] === 'number' ? args['limit'] : 20);
+        }
         return { content: [{ type: 'text', text: out }] };
       } catch (error) {
         return { content: [{ type: 'text', text: `Slack is unavailable right now: ${error instanceof Error ? error.message : 'unknown error'}` }], isError: true };

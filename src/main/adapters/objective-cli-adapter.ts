@@ -315,7 +315,7 @@ export function buildObjectiveLaunch(id:string,input:ObjectiveInput):LocalCliSta
     // confined by Antigravity's sandbox. Antigravity encodes reasoning effort
     // in the model id (e.g. "gemini-3.8-flash-high"), so a separate `--effort`
     // flag conflicts with `--model` and is never passed.
-    return {args:[...modelArgs(id, input.models, '--model'),'--sandbox','--dangerously-skip-permissions','--mode',readOnly ? 'plan' : 'accept-edits','--output-format','text','-p',argvPrompt(header, body)],cwd:input.rootPath};
+    return {args:[...modelArgs(id, input.models, '--model'),'--sandbox','--dangerously-skip-permissions','--mode',readOnly ? 'plan' : 'accept-edits','--output-format','text','--disable-slash-commands','-p',argvPrompt(header, body)],cwd:input.rootPath};
   }
   if (id === 'kiro') {
     return {args:['chat','--no-interactive',...modelArgs(id, input.models, '--model'),argvPrompt(header, body)],cwd:input.rootPath};

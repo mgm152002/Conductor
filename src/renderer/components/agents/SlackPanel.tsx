@@ -77,6 +77,7 @@ export function SlackPanel({ onChange }: { onChange?: (status: Status) => void }
           </Button>
         </>
       )}
+      <p className="text-2xs text-muted-foreground">For attachments, add <span className="font-mono">files:read</span> and <span className="font-mono">files:write</span>, then reinstall the Slack app if the scopes changed.</p>
       {error !== null ? <Alert>{error}</Alert> : null}
     </section>
   );

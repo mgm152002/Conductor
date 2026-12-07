@@ -4,16 +4,10 @@ import { useApprovalStore, useTaskStore } from '../../stores';
 import { Button, Switch } from '../ui/primitives';
 import { ShieldIcon } from '../ui/icons';
 
-/**
- * Approval requests scoped to a casual chat thread. Chat agents call tools
- * (including approved MCP servers like a video generator) through the same
- * broker as Work, but chat threads are not Work tasks — without this panel
- * those requests would wait unseen until they expire and the agent falls
- * back to a text-only answer.
- */
-export function ChatPendingApprovals({ threadId }: { threadId: string }): React.JSX.Element | null {
+/** Approval requests shown inside a chat thread or next to a workflow step. */
+export function ScopedPendingApprovals({ taskId }: { taskId: string }): React.JSX.Element | null {
   const allPending = useApprovalStore((s) => s.pending);
-  const pending = allPending.filter((request) => request.taskId === threadId);
+  const pending = allPending.filter((request) => request.taskId === taskId);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   if (pending.length === 0 && error === null) return null;

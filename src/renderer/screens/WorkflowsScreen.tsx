@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import type { AdapterRecord, DagWorkflow, WorkflowTestReport } from '@shared/domain';
 import { WorkflowSaveSchema, type WorkflowHistoryRun } from '@shared/automation-contract';
 import { ScreenScaffold } from './ScreenScaffold';
+import { DelegateToCloudButton } from '../components/phone/DelegateToCloudButton';
 import { useWorkspaces } from '../hooks/useWorkspaces';
 import { buttonClass, Field, inputClass, JsonField, lines, message, panelClass, pretty, readJson } from '../components/automation/fields';
 import { WorkflowIcon } from '../components/ui/icons';
@@ -92,7 +93,11 @@ export function WorkflowsScreen(): React.JSX.Element {
           </fieldset>
         </form>
         {selected && <section className={`${panelClass} space-y-4`} aria-label="Run saved workflow">
-          <h2 className="font-semibold">Run saved version {selected.version}</h2><p className="text-xs text-muted-foreground">Runs the saved version.</p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-semibold">Run saved version {selected.version}</h2>
+            <DelegateToCloudButton target={{ kind: 'workflow', workflowId: selected.workflowId, workflowName: selected.name }} />
+          </div>
+          <p className="text-xs text-muted-foreground">Runs the saved version.</p>
           <p className="rounded-md border border-border p-3 text-xs">Dependency steps only. Branches, loops, and retries can't run yet.</p>
           {workspaceError && <p role="alert" className="text-sm text-destructive-foreground">{workspaceError}</p>}
           <Field label="Project"><MenuSelect variant="box" label="Project" disabled={busy} value={workspaceId} onChange={setRunWorkspace} options={workspaces.length === 0 ? [{ value: '', label: 'Create a project first' }] : workspaces.map(w => ({ value: w.id, label: w.name }))} /></Field>

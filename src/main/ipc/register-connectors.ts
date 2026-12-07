@@ -1,4 +1,4 @@
-import { BrowserWindow, dialog, type WebContents } from 'electron';
+import type { WebContents } from 'electron';
 import { CONNECTOR_SCHEMAS, type ConnectorEvent } from '@shared/connector-contract';
 import type { ConnectorRuntime } from '../connectors/connector-runtime';
 import type { IpcRouter } from './router';
@@ -70,6 +70,12 @@ export function registerConnectorHandlers({ router, runtime }: { router: IpcRout
   // Native folder picker. Only the chosen path crosses IPC; the renderer never
   // gets filesystem access of its own.
   router.handle('system.pickDirectory', CONNECTOR_SCHEMAS['system.pickDirectory'], async (event, input) => {
+    let BrowserWindow: typeof import('electron').BrowserWindow | undefined;
+    let dialog: typeof import('electron').dialog | undefined;
+    try { ({ BrowserWindow, dialog } = await import('electron')); } catch { BrowserWindow = undefined; dialog = undefined; }
+    if (BrowserWindow === undefined || dialog === undefined) {
+      throw new Error('Directory picker is only available in the desktop app.');
+    }
     const owner = BrowserWindow.fromWebContents(event.sender);
     const options = {
       title: input?.title ?? 'Choose a folder',

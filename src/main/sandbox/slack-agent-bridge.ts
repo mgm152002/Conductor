@@ -1,8 +1,10 @@
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { Task } from '@shared/domain';
+import { MAX_ATTACHMENTS_PER_MESSAGE, type AttachmentIngestResult } from '@shared/attachments';
 import type { SlackBot, SlackMessage } from './slack-bot';
-import type { ReplyReader, TaskCreator } from './sandbox-agents';
+import type { SlackUpload } from './slack-reply';
+import type { TaskCreator } from './sandbox-agents';
 
 // SlackAgentBridge lets the user interact with ANY Conductor agent directly
 // from the configured Slack channel. Each Slack thread stays bound to its
@@ -13,7 +15,6 @@ import type { ReplyReader, TaskCreator } from './sandbox-agents';
 const SETTLED = new Set(['COMPLETED', 'FAILED', 'CANCELLED', 'BLOCKED', 'RECOVERABLE_INTERRUPTION']);
 const POLL_MS = 15_000;
 const KEEP_THREADS = 200;
-const MAX_SLACK_CHUNK = 3_500;
 
 export interface SlackThreadBinding {
   slackThreadTs: string;
@@ -48,6 +49,10 @@ export interface SlackAgentBridgeDeps {
   workspaceId: () => string;
   /** Returns true when a running workflow owns this Slack thread (so the bridge does not steal workflow replies). */
   isWorkflowThread?: (threadTs: string) => boolean;
+  attachments?: {
+    ingest(file: { name: string; bytes: Uint8Array<ArrayBuffer> }): Promise<{ attachments: readonly { id: string }[]; rejected: AttachmentIngestResult['rejected'] }>;
+    discard(id: string): void;
+  };
 }
 
 export interface ParsedAgentTarget {
@@ -60,22 +65,8 @@ export interface ParsedAgentTarget {
 
 const normalize = (value: string): string => value.toLowerCase().replace(/[^a-z0-9]+/g, '');
 
-function chunkText(text: string, maxLen = MAX_SLACK_CHUNK): string[] {
-  const trimmed = text.trim();
-  if (trimmed === '') return ['(No written response.)'];
-  if (trimmed.length <= maxLen) return [trimmed];
-  const chunks: string[] = [];
-  let rest = trimmed;
-  while (rest.length > maxLen) {
-    let split = rest.lastIndexOf('\n', maxLen);
-    if (split < maxLen * 0.5) split = rest.lastIndexOf(' ', maxLen);
-    if (split < maxLen * 0.5) split = maxLen;
-    chunks.push(rest.slice(0, split).trimEnd());
-    rest = rest.slice(split).trimStart();
-  }
-  if (rest !== '') chunks.push(rest);
-  return chunks;
-}
+const escapeMarkdown = (value: string): string => value.replace(/[\\`*_{}[\]()<>]/g, '\\$&');
+type SlackReplyReader = (taskId: string) => { text: string; files?: SlackUpload[] };
 
 /**
  * Strip Slack `<@U...>` bot mentions from the start of a message and match
@@ -129,7 +120,7 @@ export function resolveSlackAgentTarget(
 
 export class SlackAgentBridge {
   private createTask: TaskCreator | undefined;
-  private readReply: ReplyReader | undefined;
+  private readReply: SlackReplyReader | undefined;
   private state: PersistedBridgeState = { lastSeenTs: '', threads: {} };
   private readonly pending = new Map<string, PendingSlackTask>();
   private readonly seen = new Set<string>();
@@ -147,7 +138,7 @@ export class SlackAgentBridge {
   }
 
   setTaskCreator(create: TaskCreator): void { this.createTask = create; }
-  setReplyReader(read: ReplyReader): void { this.readReply = read; }
+  setReplyReader(read: SlackReplyReader): void { this.readReply = read; }
 
   private persist(): void {
     const entries = Object.entries(this.state.threads);
@@ -217,12 +208,13 @@ export class SlackAgentBridge {
 
     const threadTs = message.threadId;
     const cleaned = message.text.replace(/^(?:<@[A-Z0-9]+>\s*)+/i, '').trim();
-    if (cleaned === '') return;
+    const files = message.files ?? [];
+    if (cleaned === '' && files.length === 0) return;
 
     const sandboxAgents = this.deps.agents.list();
     const clis = this.deps.listClis?.() ?? [];
 
-    if (/^(?:agents|help|\?)$/i.test(cleaned)) {
+    if (files.length === 0 && /^(?:agents|help|\?)$/i.test(cleaned)) {
       const agentLines = sandboxAgents.map((a) => `• *@${a.name}*${a.description !== '' ? ` — ${a.description}` : ''}`);
       const cliLines = clis.filter((c) => c.available).map((c) => `• *@${c.id}* (${c.name})`);
       const body = [
@@ -238,7 +230,7 @@ export class SlackAgentBridge {
 
     const existing = this.state.threads[threadTs];
     const target = resolveSlackAgentTarget(
-      cleaned,
+      cleaned || 'Review the attached files.',
       sandboxAgents,
       clis,
       existing !== undefined ? { kind: existing.agentKind, id: existing.agentId, name: existing.agentName } : undefined,
@@ -254,7 +246,25 @@ export class SlackAgentBridge {
 
     await this.deps.slack.send(`Working on it as *${target.name}*…`, undefined, { threadTs }).catch(() => undefined);
 
+    const attachmentIds: string[] = [];
     try {
+      const failed: string[] = [];
+      const attachments = this.deps.attachments;
+      for (const file of files.slice(0, MAX_ATTACHMENTS_PER_MESSAGE)) {
+        try {
+          if (attachments === undefined) throw new Error('Attachments are unavailable.');
+          const result = await attachments.ingest(await this.deps.slack.downloadFile(file));
+          attachmentIds.push(...result.attachments.map((item) => item.id));
+          failed.push(...result.rejected.map((item) => `${item.fileName} (${item.message})`));
+        } catch (error) {
+          failed.push(`${file.name} (${error instanceof Error ? error.message : 'download failed'})`);
+        }
+      }
+      if (files.length > MAX_ATTACHMENTS_PER_MESSAGE) failed.push(`Only the first ${MAX_ATTACHMENTS_PER_MESSAGE} attachments can be added to one message.`);
+      if (failed.length > 0) {
+        await this.deps.slack.send(`Could not add these Slack attachments:\n${failed.map((name) => `• ${name}`).join('\n')}`, undefined, { threadTs }).catch(() => undefined);
+        if (cleaned === '' && attachmentIds.length === 0) return;
+      }
       const cliId = target.kind === 'sandbox'
         ? this.deps.agents.startingCli(target.id, undefined, true)
         : target.id;
@@ -262,6 +272,7 @@ export class SlackAgentBridge {
         workspaceId: this.deps.workspaceId(),
         objective: target.prompt,
         ...(parentTaskId !== undefined ? { parentTaskId } : {}),
+        ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
         agentId: cliId,
         onCreated: (task) => {
           if (target.kind === 'sandbox' && parentTaskId === undefined) {
@@ -280,6 +291,7 @@ export class SlackAgentBridge {
       };
       this.persist();
     } catch (error) {
+      for (const id of attachmentIds) this.deps.attachments?.discard(id);
       const reason = error instanceof Error ? error.message : String(error);
       await this.deps.slack.send(`Could not start *${target.name}*: ${reason}`, undefined, { threadTs }).catch(() => undefined);
     }
@@ -295,11 +307,8 @@ export class SlackAgentBridge {
       await this.deps.slack.send(`*${item.agentName}* ended with status: ${task.state.toLowerCase().replace(/_/g, ' ')}.`, undefined, { threadTs: item.slackThreadTs }).catch(() => undefined);
       return;
     }
-    const reply = this.readReply?.(task.id) ?? '';
-    const chunks = chunkText(reply);
-    for (let i = 0; i < chunks.length; i += 1) {
-      const prefix = i === 0 ? `*${item.agentName}:*\n` : '';
-      await this.deps.slack.send(`${prefix}${chunks[i]!}`, undefined, { threadTs: item.slackThreadTs }).catch(() => undefined);
-    }
+    const { text, files = [] } = this.readReply?.(task.id) ?? { text: '' };
+    const body = `**${escapeMarkdown(item.agentName)}:**\n\n${text || (files.length > 0 ? 'Files from this reply:' : '(No written response.)')}`;
+    await this.deps.slack.sendReply(body, undefined, { threadTs: item.slackThreadTs, files });
   }
 }

@@ -136,16 +136,16 @@ export function Dialog({ open, onClose, title, description, children, footer, wi
   const dialog = (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-black/40" onClick={onClose} aria-hidden="true" />
-      <div ref={panel} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} className={cn('animate-pop-in relative z-10 w-full rounded-xl border border-border bg-surface-raised p-4 text-foreground shadow-pop outline-none', width)}>
-        <div className="mb-3 flex items-start justify-between gap-4">
+      <div ref={panel} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} className={cn('animate-pop-in relative z-10 flex max-h-[88vh] w-full flex-col rounded-xl border border-border bg-surface-raised p-4 text-foreground shadow-pop outline-none', width)}>
+        <div className="mb-3 flex shrink-0 items-start justify-between gap-4">
           <div>
             <h2 id={titleId} className="text-sm font-semibold">{title}</h2>
             {description !== undefined ? <p className="mt-1 text-xs text-muted-foreground">{description}</p> : null}
           </div>
           <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label="Close" data-dialog-close><XIcon size={14} /></Button>
         </div>
-        {children}
-        {footer !== undefined ? <div className="mt-5 flex justify-end gap-2">{footer}</div> : null}
+        <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">{children}</div>
+        {footer !== undefined ? <div className="mt-4 flex shrink-0 justify-end gap-2">{footer}</div> : null}
       </div>
     </div>
   );

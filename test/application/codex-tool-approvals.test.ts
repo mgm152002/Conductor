@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -160,13 +160,89 @@ describe('Codex over app-server with per-tool-call approvals', () => {
     expect(permissions.getApproval(approval.id)?.status).toBe('expired');
     expect(machine.getTask(task.id)?.state).toBe('CANCELLED');
   }, 30_000);
+
+  it.each(['modern', 'legacy'])('lets trusted Codex workflow steps authorize a Drive write over the %s protocol', async (protocol) => {
+    await setup();
+    const approver = vi.fn(async () => 'decline' as const);
+    const adapter = new CodexAppServerAdapter(
+      { id: 'codex', name: 'Codex', command: join(root!, 'codex'), capabilities: [] },
+      approver,
+    );
+    const handle = await adapter.start({
+      objective: `test MCP approval ${protocol}`, rootPath: root!, mode: 'trusted_automation', sandboxOnly: true,
+      sandboxQuestions: false, taskId: 'workflow-task', stepId: 'workflow-step', models: { codex: 'gpt-good' },
+    });
+    const { output, result } = await collectReply(adapter, handle);
+    expect(result.status).toBe('succeeded');
+    expect(output).toContain('Created folder: Applications');
+    expect(approver).not.toHaveBeenCalled();
+  });
+
+  it('routes a connector configured to always ask to the approval broker, even in trusted automation', async () => {
+    await setup();
+    const approver = vi.fn(async () => 'decline' as const);
+    const adapter = new CodexAppServerAdapter(
+      { id: 'codex', name: 'Codex', command: join(root!, 'codex'), capabilities: [] },
+      approver,
+    );
+    const handle = await adapter.start({
+      objective: 'test MCP approval explicit', rootPath: root!, mode: 'trusted_automation', sandboxOnly: true,
+      taskId: 'workflow-task', stepId: 'workflow-step', models: { codex: 'gpt-good' },
+    });
+    const { output, result } = await collectReply(adapter, handle);
+    expect(result.status).toBe('succeeded');
+    expect(output).toContain('user rejected MCP tool call');
+    expect(approver).toHaveBeenCalledWith(expect.objectContaining({
+      taskId: 'workflow-task', stepId: 'workflow-step', kind: 'permissions', summary: expect.stringContaining('createFolder'),
+    }), expect.any(AbortSignal));
+  });
+
+  it('applies and remembers an Assisted execution approval through the Conductor broker', async () => {
+    const { s, runner, machine, permissions, workspace } = await setup();
+    const task = await runner.create({ workspaceId: workspace.id, objective: 'test MCP approval modern' });
+    const approval = await waitForApproval(permissions, task.id);
+    expect(approval.summary).toContain('createFolder');
+    expect(approval.requirements).toEqual([{ kind: 'external_comm' }]);
+    await runner.resolveApproval({ approvalId: approval.id, decision: 'approved', remember: true });
+    await runner.waitForIdle(task.id);
+    expect(machine.getTask(task.id)?.state).toBe('COMPLETED');
+    expect(replyFor(s, task.id)).toBe('persistence=session');
+  });
+
+  it('does not treat a regular MCP form as a tool approval', async () => {
+    await setup();
+    const approver = vi.fn(async () => 'accept' as const);
+    const adapter = new CodexAppServerAdapter(
+      { id: 'codex', name: 'Codex', command: join(root!, 'codex'), capabilities: [] },
+      approver,
+    );
+    const handle = await adapter.start({
+      objective: 'test MCP approval and form', rootPath: root!, mode: 'trusted_automation', sandboxOnly: true,
+      taskId: 'workflow-task', stepId: 'workflow-step', models: { codex: 'gpt-good' },
+    });
+    const { output } = await collectReply(adapter, handle);
+    expect(output).toContain('Created folder: Applications');
+    expect(output).toContain('form=decline');
+    expect(approver).not.toHaveBeenCalled();
+  });
 });
+
+async function collectReply(adapter: CodexAppServerAdapter, handle: Awaited<ReturnType<CodexAppServerAdapter['start']>>) {
+  let output = '';
+  for await (const event of adapter.stream(handle)) {
+    if (event.kind === 'stdout' && typeof event.data === 'string') output += event.data;
+  }
+  return { output, result: await adapter.await(handle) };
+}
 
 describe('app-server mapping', () => {
   it('maps profiles to sandbox and approval policy', () => {
     expect(approvalPolicyFor('read_only')).toEqual({ sandbox: 'read-only', approvalPolicy: 'never' });
     expect(approvalPolicyFor('assisted_execution')).toEqual({ sandbox: 'workspace-write', approvalPolicy: 'untrusted' });
-    expect(approvalPolicyFor('trusted_automation')).toEqual({ sandbox: 'workspace-write', approvalPolicy: 'never' });
+    expect(approvalPolicyFor('trusted_automation')).toEqual({
+      sandbox: 'workspace-write',
+      approvalPolicy: { granular: { sandbox_approval: false, rules: false, mcp_elicitations: true, request_permissions: false, skill_approval: false } },
+    });
     expect(approvalPolicyFor('read_only', true)).toEqual({ sandbox: 'workspace-write', approvalPolicy: 'untrusted' });
   });
   it('translates items to the exec JSONL shape', () => {

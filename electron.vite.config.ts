@@ -60,7 +60,10 @@ export default defineConfig(({ mode }) => {
       build: {
         outDir: 'out/main',
         rollupOptions: {
-          input: { index: resolve(__dirname, 'src/main/index.ts') },
+          input: {
+            index: resolve(__dirname, 'src/main/index.ts'),
+            headless: resolve(__dirname, 'src/main/headless.ts'),
+          },
         },
       },
     },

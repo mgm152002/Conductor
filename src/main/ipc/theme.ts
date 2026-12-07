@@ -33,7 +33,7 @@ export function registerThemeRelay(deps: ThemeRelayDeps): () => void {
 
   router.handle('theme.get', ThemeGetRequest, (): Appearance =>
     currentAppearance(),
-  );
+  { localOnly: true });
 
   const onUpdated = (): void => {
     const target = getWebContents();

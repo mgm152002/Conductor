@@ -1,8 +1,9 @@
 import { AttachmentService } from './attachments/attachment-service';
 import { registerAttachmentHandlers } from './ipc/register-attachments';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { app, BrowserWindow, ipcMain, shell } from 'electron';
+import type { IpcMain } from 'electron';
 import { SqliteStore } from './db/store';
 import { WorkspaceService } from './domain/workspace-service';
 import { SettingsService } from './domain/settings-service';
@@ -72,13 +73,14 @@ import { ProactiveSignals, connectorSources, suggestionExecutor } from './domain
 import { SecretStore, ownershipGate } from './secrets/secret-store';
 import { SecretsProxy } from './secrets/secrets-proxy';
 import { KeychainSecretResolver } from './secrets/keychain-resolver';
+import { FileSecretBackend, useMacKeychain } from './secrets/file-secret-store';
 import { NetworkAccess, type ConsentGate } from './connectors/network-access';
 import { EmailConnectorLifecycle } from './connectors/email-connector';
 import { CalendarConnectorLifecycle } from './connectors/calendar-connector';
 import { SlackConnectorLifecycle } from './connectors/slack-connector';
 import { McpRegistry } from './mcp/mcp-registry';
 import { SdkMcpTransport } from './mcp/sdk-transport';
-import { McpService } from './mcp/mcp-service';
+import { McpService, type MarketplaceCatalog } from './mcp/mcp-service';
 import { CliMcpManager } from './mcp/cli-mcp';
 import { SANDBOX_IMAGE, SandboxManager } from './sandbox/sandbox-manager';
 import { fileMimeType } from './artifacts/file-preview';
@@ -86,10 +88,14 @@ import { SandboxGateway } from './sandbox/sandbox-gateway';
 import { SandboxAgentService } from './sandbox/sandbox-agents';
 import { GITHUB_OAUTH_CLIENT_ID_KEY } from '@shared/mcp';
 import { configuredDeviceOAuthProviders, GitHubDeviceOAuthProvider, McpOAuthService } from './mcp/mcp-oauth';
-import { ElectronMarketplaceCatalog } from './mcp/marketplace-catalog';
 import { RemoteHostService } from './adapters/remote-hosts';
 import { ThreadTierStore } from './phone/thread-tier-store';
 import { PhoneControl } from './phone/phone-control';
+import { RemoteConductorService } from './remote-conductor/remote-conductor-service';
+import { RemoteDelegationService } from './remote-conductor/remote-delegation';
+import { SshProvisioner } from './remote-conductor/ssh-provisioner';
+import { RemoteCliAuthManager } from './remote-conductor/remote-cli-auth';
+import { REMOTE_CONDUCTOR_SCHEMAS } from '@shared/remote-conductor';
 import { IpcSuggestionEmitter, registerIntegrationHandlers } from './ipc/register-integrations';
 import { ToolApprovalBroker } from './orchestrator/tool-approvals';
 import { AgentQuestionBroker } from './orchestrator/agent-questions';
@@ -112,7 +118,6 @@ import { AgentPrDescriptionGenerator } from './domain/pr-description';
 import { IconService } from './domain/icon-service';
 import { defaultModelKey } from '@shared/model-defaults';
 import { IpcChatEventEmitter, registerChatHandlers } from './ipc/register-chat';
-import { contentBounds } from '@shared/content-bounds';
 import { AgentLearningAnalyzer } from './domain/learning-analyzer';
 import { LearningCronService } from './domain/learning-cron';
 
@@ -120,6 +125,28 @@ import { LearningCronService } from './domain/learning-cron';
 // the domain services, and registers the validated IPC handlers. Later
 // milestones extend this with the registry, orchestrator, resume center, and
 // a real SQLite-backed audit sink.
+
+export interface BootstrapHost {
+  dataDir: string;
+  version: string;
+  isPackaged: boolean;
+  execPath: string;
+  ipcMain?: Pick<IpcMain, 'handle'>;
+  openExternal(url: string): Promise<void>;
+  onBeforeQuit(listener: () => void): void;
+  quit(): void;
+  marketplaceCatalog?: MarketplaceCatalog;
+  renderVisual?: (html: string) => Promise<{ dataBase64: string; width: number; height: number }>;
+  /** True when running headless without Electron UI (enables remote control RPC/SSE on PhoneServer). */
+  headless?: boolean;
+  /** Optional static access token for unattended remote access. */
+  accessToken?: string;
+}
+
+const HEADLESS_MARKETPLACE: MarketplaceCatalog = {
+  search: () => Promise.reject(new Error('MCP marketplace browsing requires the desktop app.')),
+  detail: () => Promise.reject(new Error('MCP marketplace browsing requires the desktop app.')),
+};
 
 export interface AppServices {
   chat: ChatService;
@@ -149,7 +176,9 @@ export interface AppServices {
   sandboxGateway: SandboxGateway;
   sandboxAgents: SandboxAgentService;
   remoteHosts: RemoteHostService;
+  remoteConductor: RemoteConductorService;
   secrets: SecretStore;
+  phone: PhoneControl;
   /** The renderer emitter proactive suggestions are surfaced through. */
   suggestionEvents: IpcSuggestionEmitter;
   dataControl: DataControlService;
@@ -164,15 +193,10 @@ export interface AppServices {
   externalFlowEvents: IpcExternalFlowEmitter;
 }
 
-function resolveDbPath(): string {
-  // userData is created lazily by Electron; fall back to cwd in non-Electron
-  // contexts (not expected in production).
-  const base = app.getPath('userData');
-  return join(base, 'conductor.db');
-}
-
-export async function bootstrap(): Promise<AppServices> {
-  const store = new SqliteStore(resolveDbPath());
+export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
+  const dataDir = host.dataDir;
+  mkdirSync(dataDir, { recursive: true });
+  const store = new SqliteStore(join(dataDir, 'conductor.db'));
   await store.migrate();
 
   // AuditLog is the durable, immutable audit sink the IPC router and the
@@ -194,22 +218,22 @@ export async function bootstrap(): Promise<AppServices> {
 
   // The IPC router doubles as the transport for the renderer event emitter the
   // orchestrator streams RUNNING execution through (task.updated/task.stream).
-  const router = new IpcRouter({ ipcMain, audit });
+  const router = new IpcRouter({ ...(host.ipcMain !== undefined ? { ipcMain: host.ipcMain } : {}), audit });
   const taskEvents = new IpcTaskEventEmitter(router);
   const externalFlowEvents = new IpcExternalFlowEmitter(router);
   const chatEvents = new IpcChatEventEmitter(router);
 
   const dataControl = new DataControlService(store, settings, audit, externalFlowEvents);
   const context = new ContextEngine(store);
-  const agentMail = new AgentMail({ file: join(app.getPath('userData'), 'agentmail.json') });
-  const slackBot = new SlackBot({ file: join(app.getPath('userData'), 'slackbot.json') });
-  const mem0 = new Mem0Client({ connectionFile: join(app.getPath('userData'), 'mem0-connection.json') });
+  const agentMail = new AgentMail({ file: join(dataDir, 'agentmail.json') });
+  const slackBot = new SlackBot({ file: join(dataDir, 'slackbot.json') });
+  const mem0 = new Mem0Client({ connectionFile: join(dataDir, 'mem0-connection.json') });
   const memory = new MemoryEngine(store, Date.now, mem0);
   const persistentContext = new PersistentContextProvider(store, Date.now, memory);
   // Do not prevent relational/workflow startup during a Mem0 outage. Every
   // explicit memory operation retries this durable queue and reports failures.
   const stopMemorySync = memory.startBackgroundSync((error: unknown) => console.warn('Mem0 synchronization pending:', error instanceof Error ? error.message : 'unavailable'));
-  app.once('before-quit', stopMemorySync);
+  host.onBeforeQuit(stopMemorySync);
   const skills = new SkillsService(store, audit);
   // Learned vendor skills: recognition resolves active bindings, authoring
   // captures a validated draft after a completed task, and orchestration wires
@@ -235,10 +259,13 @@ export async function bootstrap(): Promise<AppServices> {
     if (!dataControl.hasConsent(provider)) dataControl.grantConsent(provider);
   };
 
-  // Secrets: values in the macOS Keychain, metadata in SQLite. The proxy only
+  // Secrets: values in the macOS Keychain on macOS, or an encrypted local file
+  // store on Linux / headless hosts; metadata in SQLite. The proxy only
   // substitutes a secret into a request made by the integration that owns it.
-  const secretStore = new SecretStore(store, audit);
-  const secretsProxy = new SecretsProxy(new KeychainSecretResolver(), ownershipGate(secretStore), audit);
+  const fileSecretBackend = useMacKeychain() ? undefined : new FileSecretBackend({ dataDir });
+  const secretStore = new SecretStore(store, audit, fileSecretBackend);
+  const secretResolver = new KeychainSecretResolver(fileSecretBackend !== undefined ? { reader: fileSecretBackend } : {});
+  const secretsProxy = new SecretsProxy(secretResolver, ownershipGate(secretStore), audit);
   const network = new NetworkAccess(secretsProxy, consentGate);
 
   // Self-learning: outcomes of finished tasks feed routing proposals that the
@@ -249,7 +276,7 @@ export async function bootstrap(): Promise<AppServices> {
   // rates + logs and proposes routing (auto-approved only in auto mode).
   const learningCron = new LearningCronService({
     settings, audit, learningLoop, engine: selfLearning,
-    analyzer: new AgentLearningAnalyzer(registry, join(app.getPath('userData'), 'learning-sandbox')),
+    analyzer: new AgentLearningAnalyzer(registry, join(dataDir, 'learning-sandbox')),
     availableAgents: () => registry.listAdapters().filter((a) => a.available).map((a) => a.id),
   });
 
@@ -273,7 +300,7 @@ export async function bootstrap(): Promise<AppServices> {
         ...(config.analyzerModel !== undefined ? { model: config.analyzerModel } : {}),
       };
     },
-    sandboxPath: join(app.getPath('userData'), 'working-style-writer'),
+    sandboxPath: join(dataDir, 'working-style-writer'),
   });
   const recordNoticed = (scopeKey: string, threadId: string, agent: string, text: string): void => {
     const noticed = extractNoticed(text);
@@ -291,8 +318,7 @@ export async function bootstrap(): Promise<AppServices> {
     transport: mcpTransport,
     accessControl: ({ caller }) => caller === 'user' || permissions.allows({ type: 'agent', id: 'orchestrator' }, { kind: 'external_comm' }),
   });
-  const keychainResolver = new KeychainSecretResolver();
-  const openOAuthPage = (url: string): Promise<unknown> => shell.openExternal(url);
+  const openOAuthPage = (url: string): Promise<unknown> => host.openExternal(url);
   const mcpOAuth = new McpOAuthService([
     ...configuredDeviceOAuthProviders(process.env['CONDUCTOR_MCP_OAUTH_PROVIDERS'], { openExternal: openOAuthPage }),
     new GitHubDeviceOAuthProvider({
@@ -306,38 +332,38 @@ export async function bootstrap(): Promise<AppServices> {
       openExternal: openOAuthPage,
     }),
   ]);
-  const mcp = new McpService(mcpRegistry, mcpTransport, new ElectronMarketplaceCatalog(), {
+  const mcp = new McpService(mcpRegistry, mcpTransport, host.marketplaceCatalog ?? HEADLESS_MARKETPLACE, {
     put: (input) => secretStore.put(input),
     delete: (id) => secretStore.delete(id),
-    resolve: (id) => keychainResolver.resolve(id),
+    resolve: (id) => secretResolver.resolve(id),
   }, mcpOAuth);
   // MCP servers live in each agent CLI's own config; Conductor installs them
   // there and keeps the CLIs in step (sync preferences beside the DB).
-  const cliMcp = new CliMcpManager({ statePath: join(app.getPath('userData'), 'mcp-cli-sync.json') });
+  const cliMcp = new CliMcpManager({ statePath: join(dataDir, 'mcp-cli-sync.json') });
   // Sandbox agents: named agents that run on the user's CLIs (in their own
   // fallback order) with an AIO Sandbox container per agent for
   // browsing, commands and files, behind Conductor's approval gate. The renderer polls
   // sandbox status while it shows it.
-  const sandboxes = new SandboxManager({ browserPolicyFile: join(app.getPath('userData'), 'sandbox-browser-policy.json') });
-  const sandboxGateway = new SandboxGateway(join(app.getPath('userData'), 'sandbox-tools.json'), SANDBOX_IMAGE);
+  const sandboxes = new SandboxManager({ browserPolicyFile: join(dataDir, 'sandbox-browser-policy.json') });
+  const sandboxGateway = new SandboxGateway(join(dataDir, 'sandbox-tools.json'), SANDBOX_IMAGE);
   // Managed_Local_Storage for artifacts persisted during step execution lives
   // beside the DB under userData.
-  const storage = new DiskManagedStorage(join(app.getPath('userData'), 'blobs'));
+  const storage = new DiskManagedStorage(join(dataDir, 'blobs'));
   // Agent chats without a project run in this hidden, non-git workspace.
   const AGENT_WORKSPACE_ID = '00000000-0000-4000-8000-0000a6e17000';
   const taskPreferenceScope = (workspaceId: string): string => workspaceId === AGENT_WORKSPACE_ID ? 'global' : workspaceId;
   // Work threads started without a project run in this hidden workspace. It
   // exists from startup so "No project" can be selected like any workspace.
-  const ensureGeneralWorkspace = (): string => workspaces.ensureHidden(GENERAL_WORKSPACE_ID, 'General', join(app.getPath('userData'), 'general-space')).id;
+  const ensureGeneralWorkspace = (): string => workspaces.ensureHidden(GENERAL_WORKSPACE_ID, 'General', join(dataDir, 'general-space')).id;
   ensureGeneralWorkspace();
   // Late-bound: the approval broker is created after the orchestrator.
   // eslint-disable-next-line prefer-const
   let sandboxApprover: import('./adapters/tool-gate').ToolApprover | undefined;
-  const deviceChrome = new DeviceChrome({ profileDir: join(app.getPath('userData'), 'agent-chrome'), visible: () => settings.resolve(DEVICE_CHROME_VISIBLE_KEY) === true,
+  const deviceChrome = new DeviceChrome({ profileDir: join(dataDir, 'agent-chrome'), visible: () => settings.resolve(DEVICE_CHROME_VISIBLE_KEY) === true,
     sourceProfile: () => { const value = settings.resolve(DEVICE_CHROME_PROFILE_KEY); return typeof value === 'string' && value !== '' ? value : 'auto'; } });
   // The user's own Chrome; when it is not open for agents they get Conductor's Chrome instead.
-  const currentChrome = new DeviceChrome({ profileDir: join(app.getPath('userData'), 'agent-chrome'), visible: () => true, attach: true, fallback: deviceChrome });
-  app.once('before-quit', () => { void deviceChrome.shutdown(); void currentChrome.shutdown(); });
+  const currentChrome = new DeviceChrome({ profileDir: join(dataDir, 'agent-chrome'), visible: () => true, attach: true, fallback: deviceChrome });
+  host.onBeforeQuit(() => { void deviceChrome.shutdown(); void currentChrome.shutdown(); });
   const sandboxAgents = new SandboxAgentService({
     store, manager: sandboxes, gateway: sandboxGateway,
     browserPreference: () => browserPreferenceOf(settings.resolve(BROWSER_PREFERENCE_KEY)),
@@ -347,7 +373,7 @@ export async function bootstrap(): Promise<AppServices> {
       const mine = () => secretStore.list().filter((secret) => secret.owner === AGENT_SECRET_ALL || secret.owner === agentSecretOwner(agentId));
       return {
         labels: () => mine().map((secret) => secret.label),
-        value: async (label) => { const secret = mine().find((item) => item.label === label); return secret !== undefined ? keychainResolver.resolve(secret.id) : undefined; },
+        value: async (label) => { const secret = mine().find((item) => item.label === label); return secret !== undefined ? secretResolver.resolve(secret.id) : undefined; },
       };
     },
     approver: (request, signal) => (sandboxApprover !== undefined ? sandboxApprover(request, signal) : Promise.resolve('decline' as const)),
@@ -364,9 +390,9 @@ export async function bootstrap(): Promise<AppServices> {
         out.push({ namespace: agent !== undefined ? agentMemoryNamespace(agent) : SHARED_MEMORY_NAMESPACE, files });
       }
       return out;
-    }, stateFile: join(app.getPath('userData'), 'shared-knowledge.json') }),
-    exportDir: join(app.getPath('userData'), 'agent-space', 'exports'),
-    agentWorkspace: () => workspaces.ensureHidden(AGENT_WORKSPACE_ID, 'Agents', join(app.getPath('userData'), 'agent-space')).id,
+    }, stateFile: join(dataDir, 'shared-knowledge.json') }),
+    exportDir: join(dataDir, 'agent-space', 'exports'),
+    agentWorkspace: () => workspaces.ensureHidden(AGENT_WORKSPACE_ID, 'Agents', join(dataDir, 'agent-space')).id,
     // A file an agent handed back from its sandbox: stored as a blob and
     // linked to the task, so it shows as a card under the agent's reply.
     deliverFile: (taskId, stepId, file) => {
@@ -432,9 +458,9 @@ export async function bootstrap(): Promise<AppServices> {
     fallbackModel: (agentId) => runResolver.fallbackModel(agentId),
     onError: (message) => { console.warn(message); },
   };
-  const titleGenerator = new AgentTitleGenerator(registry, join(app.getPath('userData'), 'title-sandbox'), modelCatalogs, TITLE_TIMEOUT_MS, titleOptions);
+  const titleGenerator = new AgentTitleGenerator(registry, join(dataDir, 'title-sandbox'), modelCatalogs, TITLE_TIMEOUT_MS, titleOptions);
   // Plans how the members of a group split a message: a longer read-only question than a title.
-  const groupPlanner = new AgentTitleGenerator(registry, join(app.getPath('userData'), 'group-plan-sandbox'), modelCatalogs, 60_000, titleOptions);
+  const groupPlanner = new AgentTitleGenerator(registry, join(dataDir, 'group-plan-sandbox'), modelCatalogs, 60_000, titleOptions);
   const threadTitles = new ThreadTitleService({
     store,
     getTask: (taskId) => stateMachine.getTask(taskId),
@@ -457,8 +483,13 @@ export async function bootstrap(): Promise<AppServices> {
     },
   });
 
+  // Late-bound reference so chat, task, flow, and workflow handlers can
+  // transparently delegate work to a Cloud host while staying in the Local UI.
+  // eslint-disable-next-line prefer-const
+  let remoteDelegationRef: RemoteDelegationService | undefined;
+
   const chat = new ChatService(
-    store, registry, join(app.getPath('userData'), 'chat-sandbox'),
+    store, registry, join(dataDir, 'chat-sandbox'),
     (snapshot) => chatEvents.emit(snapshot),
     {
       memory, catalogs: modelCatalogs, settings, attachments,
@@ -471,7 +502,31 @@ export async function bootstrap(): Promise<AppServices> {
       },
     },
   );
-  registerChatHandlers(router, chat);
+  registerChatHandlers(router, chat, {
+    onSend: (input) => {
+      if (remoteDelegationRef === undefined) return undefined;
+      const existingThread = input.threadId !== undefined ? (() => { try { return chat.get(input.threadId); } catch { return undefined; } })() : undefined;
+      const spaceId = existingThread?.thread.spaceId ?? input.spaceId;
+      const hostId = remoteDelegationRef.resolveHost(
+        input.threadId !== undefined
+          ? [`chat:${input.threadId}`]
+          : ['chat:new'],
+      );
+      if (hostId === undefined) return undefined;
+      const conv = remoteDelegationRef.runDelegatedChat(hostId, {
+        content: input.content,
+        ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+        ...(spaceId !== undefined && spaceId !== null ? { spaceId } : {}),
+        ...(input.agentId !== undefined ? { agentId: input.agentId } : {}),
+        ...(input.runOptions !== undefined ? { runOptions: input.runOptions } : {}),
+      });
+      if (input.threadId === undefined) {
+        remoteDelegationRef.setDelegation(`chat:${conv.thread.id}`, hostId);
+        remoteDelegationRef.setDelegation('chat:new', null);
+      }
+      return conv;
+    },
+  });
   // Personal chats created before auto-titles (or whose title call failed)
   // still show the first-message placeholder; name the recent ones now.
   void chat.backfillTitles(10).catch(() => undefined);
@@ -620,15 +675,15 @@ export async function bootstrap(): Promise<AppServices> {
     (prompt, description) => titleGenerator.generateText(prompt, description),
   );
 
-  // GitHub integration: per-project token (Keychain), auto-PR on completion.
+  // GitHub integration: per-project token (Keychain/secret store), auto-PR on completion.
   const github = new GitHubService({
     store, workspaces, secrets: secretStore,
-    resolveSecret: (secretId) => new KeychainSecretResolver().resolve(secretId),
+    resolveSecret: (secretId) => secretResolver.resolve(secretId),
     getTask: (taskId) => stateMachine.getTask(taskId),
     onTaskUpdated: (task) => { taskEvents.emit('task.updated', task); },
     ensureThreadTitle: (task) => threadTitles.ensure(task),
     generatePrDescription: (context) => prDescriptions.generate(context),
-    openExternal: (url) => shell.openExternal(url),
+    openExternal: (url) => host.openExternal(url),
   });
 
   // Task continuity / Resume Center: boot reconciliation (task 11.1). It shares
@@ -754,17 +809,28 @@ export async function bootstrap(): Promise<AppServices> {
     return buildTimeline(task, taskQueries.details(taskId)).filter((item) => item.kind === 'assistant').map((item) => item.text).join('\n\n');
   });
   const slackBridge = new SlackAgentBridge({
-    file: join(app.getPath('userData'), 'slack-agent-threads.json'),
+    file: join(dataDir, 'slack-agent-threads.json'),
     slack: slackBot,
     agents: sandboxAgents,
     listClis: () => registry.listAdapters().map((entry) => ({ id: entry.id, name: entry.name, available: entry.available })),
     workspaceId: () => sandboxAgents.agentWorkspaceId(),
     isWorkflowThread: (threadTs) => flows.handlesSlackThread(threadTs),
+    attachments: {
+      ingest: ({ name, bytes }) => attachments.ingestBytes({ name, bytes, mimeType: 'application/octet-stream' }, { allowDocuments: true }),
+      discard: (id) => attachments.discard(id),
+    },
   });
   slackBridge.setTaskCreator((input) => runner.create(input));
   slackBridge.setReplyReader((taskId) => {
     const task = stateMachine.getTask(taskId);
-    return task === undefined ? '' : buildTimeline(task, taskQueries.details(taskId)).filter((item) => item.kind === 'assistant').map((item) => item.text).join('\n\n');
+    if (task === undefined) return { text: '' };
+    const details = taskQueries.details(taskId);
+    return {
+      text: buildTimeline(task, details).filter((item) => item.kind === 'assistant').map((item) => item.text).join('\n\n'),
+      files: details.artifacts.filter((artifact) => artifact.delivered === true).map((artifact) => ({
+        name: artifact.name ?? 'output.txt', read: () => storage.get(artifact.id),
+      })),
+    };
   });
   // A group's parts that wait on another member start when that member's task ends.
   // The final state arrives as a task update (not when the step settles), so listen for it.
@@ -784,7 +850,7 @@ export async function bootstrap(): Promise<AppServices> {
     return task === undefined ? '' : buildTimeline(task, taskQueries.details(taskId)).filter((item) => item.kind === 'assistant').map((item) => item.text).join('\n\n');
   });
   void flows.reconcile().then(() => { flows.start(); slackBridge.start(); }).catch(() => { flows.start(); slackBridge.start(); });
-  app.once('before-quit', () => { flows.stop(); slackBridge.stop(); });
+  host.onBeforeQuit(() => { flows.stop(); slackBridge.stop(); });
   sandboxAgents.setThreadDeleter((threadId) => deleteThread({ store, storage, attachments, audit, flushMemories: () => memory.synchronize() }, threadId));
   // Group threads left behind by a group deleted earlier no longer show up as members' own chats.
   void sandboxAgents.purgeOrphanGroupThreads().then(() => sandboxAgents.reconcileGroupSteps()).catch(() => undefined);
@@ -872,57 +938,159 @@ export async function bootstrap(): Promise<AppServices> {
     generateIcon: (input) => new IconService({
       generateText: (prompt, description, pin) => titleGenerator.generateText(prompt, description, pin),
     }).generate(input),
-    // Paint an agent diagram offscreen for embedding in generated files.
-    // Sandboxed, scriptless window; the fragment was already sanitized by
-    // the renderer (scripts and external references stripped).
-    renderVisual: async (html) => {
-      const win = new BrowserWindow({
-        show: false, width: 1400, height: 1000,
-        webPreferences: { sandbox: true, javascript: false, contextIsolation: true, nodeIntegration: false, offscreen: true },
-      });
-      try {
-        await win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
-        // The visual's assembly animation finishes within ~900 ms.
-        await new Promise((resolve) => { setTimeout(resolve, 950); });
-        const captured = await win.webContents.capturePage();
-        // The diagram rarely fills the window: crop away the surrounding
-        // white so it embeds at full size instead of as a tiny card inside
-        // a big white frame.
-        const capSize = captured.getSize();
-        const bounds = contentBounds(captured.toBitmap(), capSize.width, capSize.height);
-        const image = bounds !== null ? captured.crop(bounds) : captured;
-        const size = image.getSize();
-        const resized = size.width > 1400 ? image.resize({ width: 1400 }) : image;
-        const finalSize = resized.getSize();
-        return { dataBase64: resized.toPNG().toString('base64'), width: finalSize.width, height: finalSize.height };
-      } finally {
-        if (!win.isDestroyed()) win.destroy();
-      }
-    },
+    renderVisual: host.renderVisual ?? (async () => {
+      throw new Error('Offscreen visual rendering is only available in the desktop app.');
+    }),
     refreshUsageLimits: async () => { await Promise.all([quotaPolling.refresh(), modelPricing.refresh()]); },
     usageSummary: (input) => usageSummary(store, input, agentName, { adapters: registry.listAdapters(), pricing: modelPricing.priceFor, limitStatuses: quotaPolling.limitStatuses() }),
+    onTaskCreate: async (input) => {
+      if (remoteDelegationRef === undefined) return undefined;
+      if (input.parentTaskId !== undefined) {
+        const parentRow = store.db.prepare('SELECT thread_id FROM tasks WHERE id = ?').get(input.parentTaskId) as { thread_id: string | null } | undefined;
+        const threadKey = parentRow?.thread_id ?? input.parentTaskId;
+        const hostId = remoteDelegationRef.resolveHost([
+          `thread:${threadKey}`,
+          input.sandboxAgentId !== undefined ? `agent:${input.sandboxAgentId}` : undefined,
+        ]);
+        if (hostId === undefined) return undefined;
+        return remoteDelegationRef.runDelegatedTask(hostId, input);
+      }
+      const hostId = remoteDelegationRef.resolveHost([
+        input.sandboxAgentId !== undefined ? `agent:${input.sandboxAgentId}` : undefined,
+        'work:new',
+      ]);
+      if (hostId === undefined) return undefined;
+      const created = await remoteDelegationRef.runDelegatedTask(hostId, input);
+      remoteDelegationRef.setDelegation(`thread:${created.threadId ?? created.id}`, hostId);
+      if (input.sandboxAgentId === undefined) {
+        remoteDelegationRef.setDelegation('work:new', null);
+      }
+      return created;
+    },
   });
 
   registerGitHubHandlers(router, github);
   registerUpdateHandlers(router, new UpdateService({
-    currentVersion: app.getVersion(), isPackaged: app.isPackaged, execPath: app.getPath('exe'),
-    arch: process.arch, pid: process.pid, quit: () => { app.quit(); },
+    currentVersion: host.version, isPackaged: host.isPackaged, execPath: host.execPath,
+    arch: process.arch, pid: process.pid, quit: () => { host.quit(); },
   }));
   registerKnowledgeHandlers({router,store,context,memory});
   registerConnectorHandlers({router,runtime:connectorRuntime});
-  // Control from a phone (ngrok tunnel + mobile page): off until the user turns it on.
-  const tiers = new ThreadTierStore(join(app.getPath('userData'), 'thread-tiers.json'));
+  // Control from a phone or remote Conductor app (ngrok tunnel + web page):
+  // off until turned on (desktop) or started automatically in headless mode.
+  const tiers = new ThreadTierStore(join(dataDir, 'thread-tiers.json'));
   const phone = new PhoneControl({
     invoke: (channel, payload) => router.invoke(channel, payload),
     tiers,
     sandboxEndpoint: (agentId) => sandboxes.endpoint(agentId),
+    mem0Endpoint: () => {
+      try {
+        const parsed = JSON.parse(readFileSync(join(dataDir, 'mem0-connection.json'), 'utf8')) as { url?: unknown; apiKey?: unknown };
+        if (typeof parsed.url === 'string' && typeof parsed.apiKey === 'string') {
+          return { url: parsed.url, apiKey: parsed.apiKey };
+        }
+      } catch { /* mem0 not configured yet */ }
+      return undefined;
+    },
+    ...(host.headless === true ? { allowFullRpc: true } : {}),
+    ...(host.accessToken !== undefined && host.accessToken !== '' ? { accessToken: host.accessToken } : {}),
   });
-  app.once('before-quit', () => { void phone.stop(); });
-  registerIntegrationHandlers({router,registry,secrets:secretStore,mcp,cliMcp,sandboxes,phone,tiers,sandboxAgents,flows,mail:agentMail,slack:slackBot,deviceChrome,remote:remoteHosts,assistant,learning:selfLearning,learningLoop,learningCron,modelCatalogs,workingStyle,workingStyleWriter,startInterview:()=>startWorkingStyleInterview({registry,chat})});
+  host.onBeforeQuit(() => { void phone.stop(); });
+  // Controlling a remote headless Conductor host from this desktop app.
+  // Always registered as localOnly so switching/disconnecting stays local.
+  const remoteConductor = new RemoteConductorService(join(dataDir, 'remote-conductors.json'), router, fetch, {
+    openExternal: (url) => host.openExternal(url),
+    localMarketplace: (search) => mcp.marketplace(search),
+    resolveMarketplaceInstall: (entryId) => mcp.resolveMarketplaceEndpoint(entryId),
+    localPortableMcp: () => cliMcp.portableServers(),
+  });
+  const sshProvisioner = new SshProvisioner({
+    onReady: async (payload) => {
+      remoteConductor.saveProvisioned(payload);
+    },
+  });
+  const remoteCliAuth = new RemoteCliAuthManager({
+    openExternal: (url) => host.openExternal(url),
+  });
+  const remoteDelegation = new RemoteDelegationService({
+    dataDir,
+    store,
+    workspaces,
+    sandboxAgents,
+    flows,
+    workflows,
+    orchestrator,
+    stateMachine,
+    chat,
+    chatEvents,
+    taskEvents,
+    mem0,
+    memory,
+    storage,
+    remoteConductor,
+    checkCliStatus: (target) => remoteCliAuth.checkStatus(target),
+  });
+  remoteDelegationRef = remoteDelegation;
+  router.handle('remoteConductor.status', REMOTE_CONDUCTOR_SCHEMAS['remoteConductor.status'], () => remoteConductor.status(), { localOnly: true });
+  router.handle('remoteConductor.connect', REMOTE_CONDUCTOR_SCHEMAS['remoteConductor.connect'], (_e, input) => remoteConductor.connect(input), { localOnly: true });
+  router.handle('remoteConductor.connectSaved', REMOTE_CONDUCTOR_SCHEMAS['remoteConductor.connectSaved'], (_e, input) => remoteConductor.connectSaved(input.id), { localOnly: true });
+  router.handle('remoteConductor.disconnect', REMOTE_CONDUCTOR_SCHEMAS['remoteConductor.disconnect'], () => remoteConductor.disconnect(), { localOnly: true });
+  router.handle('remoteConductor.remove', REMOTE_CONDUCTOR_SCHEMAS['remoteConductor.remove'], (_e, input) => remoteConductor.remove(input.id), { localOnly: true });
+  router.handle('remoteConductor.update', REMOTE_CONDUCTOR_SCHEMAS['remoteConductor.update'], (_e, input) => remoteConductor.update(input), { localOnly: true });
+  router.handle('remoteConductor.provisionStart', REMOTE_CONDUCTOR_SCHEMAS['remoteConductor.provisionStart'], (_e, input) => sshProvisioner.start({
+    sshHost: input.sshHost,
+    clis: input.clis,
+    ...(input.sshPort !== undefined ? { sshPort: input.sshPort } : {}),
+    ...(input.sshKeyPath !== undefined ? { sshKeyPath: input.sshKeyPath } : {}),
+    ...(input.name !== undefined ? { name: input.name } : {}),
+    ...(input.ngrokAuthtoken !== undefined ? { ngrokAuthtoken: input.ngrokAuthtoken } : {}),
+    ...(input.ngrokDomain !== undefined ? { ngrokDomain: input.ngrokDomain } : {}),
+    ...(input.pullSandbox !== undefined ? { pullSandbox: input.pullSandbox } : {}),
+    ...(input.apiKeys !== undefined ? { apiKeys: input.apiKeys } : {}),
+  }), { localOnly: true });
+  router.handle('remoteConductor.provisionStatus', REMOTE_CONDUCTOR_SCHEMAS['remoteConductor.provisionStatus'], (_e, input) => sshProvisioner.status(input.id), { localOnly: true });
+  router.handle('remoteConductor.provisionCancel', REMOTE_CONDUCTOR_SCHEMAS['remoteConductor.provisionCancel'], (_e, input) => sshProvisioner.cancel(input.id), { localOnly: true });
+  router.handle('remoteConductor.cliAuthStart', REMOTE_CONDUCTOR_SCHEMAS['remoteConductor.cliAuthStart'], (_e, input) => remoteCliAuth.start(input), { localOnly: true });
+  router.handle('remoteConductor.cliAuthStatus', REMOTE_CONDUCTOR_SCHEMAS['remoteConductor.cliAuthStatus'], (_e, input) => remoteCliAuth.status(input.id), { localOnly: true });
+  router.handle('remoteConductor.cliAuthSend', REMOTE_CONDUCTOR_SCHEMAS['remoteConductor.cliAuthSend'], (_e, input) => remoteCliAuth.send(input.id, input.input), { localOnly: true });
+  router.handle('remoteConductor.cliAuthCancel', REMOTE_CONDUCTOR_SCHEMAS['remoteConductor.cliAuthCancel'], (_e, input) => remoteCliAuth.cancel(input.id), { localOnly: true });
+  router.handle('remoteConductor.cliStatus', REMOTE_CONDUCTOR_SCHEMAS['remoteConductor.cliStatus'], (_e, input) => remoteCliAuth.checkStatus(input), { localOnly: true });
+  router.handle('remoteConductor.syncMcp', REMOTE_CONDUCTOR_SCHEMAS['remoteConductor.syncMcp'], (_e, input) => remoteConductor.syncMcpToHost(input.id), { localOnly: true });
+  router.handle('remoteConductor.linkSharedMemory', REMOTE_CONDUCTOR_SCHEMAS['remoteConductor.linkSharedMemory'], (_e, input) => remoteDelegation.linkSharedMemory(input.id), { localOnly: true });
+  router.handle('remoteConductor.delegateProject', REMOTE_CONDUCTOR_SCHEMAS['remoteConductor.delegateProject'], (_e, input) => remoteDelegation.delegateProjectTask(input), { localOnly: true });
+  router.handle('remoteConductor.pullProject', REMOTE_CONDUCTOR_SCHEMAS['remoteConductor.pullProject'], (_e, input) => remoteDelegation.pullDelegatedProject(input), { localOnly: true });
+  router.handle('remoteConductor.delegateAgent', REMOTE_CONDUCTOR_SCHEMAS['remoteConductor.delegateAgent'], (_e, input) => remoteDelegation.delegateAgentTask(input), { localOnly: true });
+  router.handle('remoteConductor.delegateChat', REMOTE_CONDUCTOR_SCHEMAS['remoteConductor.delegateChat'], (_e, input) => remoteDelegation.delegateSpaceChat(input), { localOnly: true });
+  router.handle('remoteConductor.getDelegations', REMOTE_CONDUCTOR_SCHEMAS['remoteConductor.getDelegations'], () => remoteDelegation.getDelegations(), { localOnly: true });
+  router.handle('remoteConductor.setDelegation', REMOTE_CONDUCTOR_SCHEMAS['remoteConductor.setDelegation'], (_e, input) => remoteDelegation.setDelegation(input.key, input.hostId), { localOnly: true });
+  router.handle('remoteConductor.sandboxStatus', REMOTE_CONDUCTOR_SCHEMAS['remoteConductor.sandboxStatus'], () => remoteDelegation.listCloudSandboxes(), { localOnly: true });
+  router.handle('remoteConductor.sandboxStop', REMOTE_CONDUCTOR_SCHEMAS['remoteConductor.sandboxStop'], (_e, input) => remoteDelegation.stopCloudSandbox(input.hostId, input.agentId), { localOnly: true });
+  router.handle('remoteConductor.sandboxClearBrowser', REMOTE_CONDUCTOR_SCHEMAS['remoteConductor.sandboxClearBrowser'], (_e, input) => remoteDelegation.clearCloudSandboxBrowser(input.hostId, input.agentId), { localOnly: true });
+  router.handle('remoteConductor.sandboxWatch', REMOTE_CONDUCTOR_SCHEMAS['remoteConductor.sandboxWatch'], (_e, input) => remoteDelegation.watchCloudSandbox(input.hostId, input.agentId, input.label), { localOnly: true });
+  host.onBeforeQuit(() => { remoteConductor.disconnect(); remoteCliAuth.stopAll(); });
+  registerIntegrationHandlers({
+    router, registry, secrets: secretStore, mcp, cliMcp, sandboxes, phone, tiers, sandboxAgents, flows, mail: agentMail, slack: slackBot, deviceChrome, remote: remoteHosts, assistant, learning: selfLearning, learningLoop, learningCron, modelCatalogs, workingStyle, workingStyleWriter,
+    startInterview: () => startWorkingStyleInterview({ registry, chat }),
+    onFlowRun: async (flowId, input) => {
+      const hostId = remoteDelegation.resolveHost([`flow:${flowId}`]);
+      if (hostId === undefined) return undefined;
+      return remoteDelegation.runDelegatedFlow(hostId, flowId, input);
+    },
+    onSandboxViewer: async ({ kind, id }) => {
+      const hostId = remoteDelegation.resolveHost([`${kind}:${id}`]);
+      if (hostId === undefined) return false;
+      await remoteDelegation.openDelegatedViewer(hostId, { kind, id });
+      return true;
+    },
+  });
   registerAutomationHandlers({router,store,workflows,skills,
     startWorkflow: async (input) => {
       const workflow = workflows.get(input.workflowId,input.version);
       if (input.variables && Object.keys(input.variables).length) throw new Error('Workflow variables are not supported by task execution yet.');
+      const hostId = remoteDelegation.resolveHost([`workflow:${input.workflowId}`, `project:${input.workspaceId}`]);
+      if (hostId !== undefined) {
+        return remoteDelegation.runDelegatedWorkflow(hostId, input.workflowId, input.version, input.workspaceId);
+      }
       return runner.startWorkflow(workflow,input.workspaceId);
     },
     testWorkflow: async (input) => {
@@ -978,7 +1146,9 @@ export async function bootstrap(): Promise<AppServices> {
     sandboxGateway,
     sandboxAgents,
     remoteHosts,
+    remoteConductor,
     secrets: secretStore,
+    phone,
     suggestionEvents,
     dataControl,
     quotaPolling,

@@ -60,7 +60,7 @@ const BINARIES: Record<McpCliId, string> = {
 
 function searchPath(): string[] {
   const home = homedir();
-  const extra = ['/opt/homebrew/bin', '/usr/local/bin', join(home, '.local/bin'), join(home, '.npm-global/bin'), join(home, '.opencode/bin'), '/usr/bin', '/bin'];
+  const extra = ['/opt/homebrew/bin', '/usr/local/bin', join(home, '.local/node/bin'), join(home, '.local/bin'), join(home, '.npm-global/bin'), join(home, '.opencode/bin'), '/usr/bin', '/bin'];
   return [...new Set([...(process.env['PATH'] ?? '').split(delimiter), ...extra])].filter(Boolean);
 }
 
@@ -583,6 +583,28 @@ export class CliMcpManager {
       if (!state.excluded.includes(exclusion)) await this.saveState({ ...state, excluded: [...state.excluded, exclusion] });
       return this.overview();
     });
+  }
+
+  /** Portable MCP server definitions found in local CLIs (for syncing to a remote Cloud host). */
+  async portableServers(): Promise<CliMcpAddInput[]> {
+    const { entries } = await this.readAll();
+    const seen = new Set<string>();
+    const out: CliMcpAddInput[] = [];
+    for (const entry of entries) {
+      if (!entry.portable || entry.disabled) continue;
+      const key = entry.name.toLowerCase();
+      if (seen.has(key)) continue;
+      const endpoint = endpointOf(entry.server).trim();
+      if (endpoint === '') continue;
+      seen.add(key);
+      out.push({
+        name: entry.name,
+        endpoint,
+        ...(entry.server.env !== undefined && Object.keys(entry.server.env).length > 0 ? { env: entry.server.env } : {}),
+        ...(entry.server.headers !== undefined && Object.keys(entry.server.headers).length > 0 ? { headers: entry.server.headers } : {}),
+      });
+    }
+    return out;
   }
 
   /** Remove from every CLI that has it. */

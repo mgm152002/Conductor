@@ -4,10 +4,17 @@ import { CHAT_SCHEMAS } from '@shared/chat-contract';
 import type { ChatService } from '../domain/chat-service';
 import type { IpcRouter } from './router';
 
-export function registerChatHandlers(router: IpcRouter, chat: ChatService): void {
+export function registerChatHandlers(
+  router: IpcRouter,
+  chat: ChatService,
+  options: { onSend?: (input: Parameters<ChatService['send']>[0]) => Promise<ChatConversation> | ChatConversation | undefined } = {},
+): void {
   router.handle('chat.list', CHAT_SCHEMAS['chat.list'], () => chat.list());
   router.handle('chat.get', CHAT_SCHEMAS['chat.get'], (_event, { threadId }) => chat.get(threadId));
-  router.handle('chat.send', CHAT_SCHEMAS['chat.send'], (_event, input) => chat.send(input));
+  router.handle('chat.send', CHAT_SCHEMAS['chat.send'], async (_event, input) => {
+    const delegated = await options.onSend?.(input);
+    return delegated !== undefined ? delegated : chat.send(input);
+  });
   router.handle('chat.cancel', CHAT_SCHEMAS['chat.cancel'], (_event, { threadId }) => chat.cancel(threadId));
   router.handle('chat.delete', CHAT_SCHEMAS['chat.delete'], (_event, { threadId }) => chat.delete(threadId));
   router.handle('chat.rename', CHAT_SCHEMAS['chat.rename'], (_event, { threadId, title }) => chat.rename(threadId, title));

@@ -69,6 +69,27 @@ npm run dev
 
 Open **Agents** and choose **Download sandbox** the first time, then create an agent and give it a task.
 
+### Optional: headless remote host mode (Linux & macOS)
+
+Run the entire Conductor backend on a remote server without Electron or a display, exposed through ngrok (or your own reverse proxy):
+
+```sh
+npm ci
+npm run build
+NGROK_AUTHTOKEN=<your-ngrok-token> CONDUCTOR_ACCESS_TOKEN=<secret> npm run headless
+```
+
+Useful options (`npm run headless -- --help`):
+- `--ngrok-domain <domain>` / `NGROK_DOMAIN`: bind a reserved static ngrok domain
+- `--token <secret>` / `CONDUCTOR_ACCESS_TOKEN`: static access token for unattended restarts
+- `--data-dir <path>` / `CONDUCTOR_DATA_DIR`: state directory (defaults to `~/.conductor`; on Linux secrets are stored in an AES-256-GCM encrypted vault automatically)
+- `--no-ngrok --port 4789 --host 0.0.0.0`: expose directly behind a reverse proxy, Tailscale, or SSH tunnel
+
+Once started:
+- **One-click SSH setup & remote CLI auth (from your main Conductor app)**: click the **Remote Conductor** server icon in the sidebar footer → **One-Click SSH Setup**, enter any Linux cloud VM or remote macOS SSH host (`user@host` or `~/.ssh/config` alias), select the agent CLIs to install (`codex`, `claude-code`, `opencode`, `antigravity`, `kiro`), and click **Deploy & Connect over SSH**. Then open the **Auth Remote CLIs** tab to sign into any remote CLI directly from your main machine's browser (localhost OAuth callbacks are forwarded automatically over SSH).
+- **Manual connect**: paste the printed pairing link (or URL + access token) into **Remote Conductor → URL / Saved**.
+- **Quick status web UI**: open the printed ngrok URL in any browser and view **More → Host status** (plus chats, work threads, approvals, and usage).
+
 ### Optional: local memory service
 
 ```sh

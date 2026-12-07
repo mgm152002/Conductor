@@ -1,7 +1,7 @@
 import { useMemo, useState, type ComponentType } from 'react';
 import { Navigate, useNavigate, useParams } from 'react-router-dom';
 import {
-  BotIcon, CodeXmlIcon, GitBranchIcon, GlobeIcon, KeyRoundIcon, LayoutTemplateIcon, PaletteIcon, PlugIcon, RefreshCwIcon, SearchIcon, ShieldIcon, SparklesIcon, XIcon,
+  BotIcon, CodeXmlIcon, GitBranchIcon, GlobeIcon, KeyRoundIcon, LayoutTemplateIcon, PaletteIcon, PlugIcon, RefreshCwIcon, SearchIcon, ServerIcon, ShieldIcon, SparklesIcon, XIcon,
   type LucideIcon,
 } from 'lucide-react';
 import { AgentModels } from '../components/settings/AgentModels';
@@ -13,6 +13,7 @@ import { ProactiveSettings } from '../components/settings/ProactiveSettings';
 import { UpdateSettings } from '../components/settings/UpdateSettings';
 import { VisualTemplatesSettings } from '../components/settings/VisualTemplatesSettings';
 import { IntegrationSettings } from '../components/settings/IntegrationSettings';
+import { RemoteHostsSettings } from '../components/settings/RemoteHostsSettings';
 import { SettingsGroup, SettingsPage, SettingsSection } from '../components/settings/SettingsLayout';
 import { WorkspaceManager } from '../components/settings/WorkspaceManager';
 import { AppRouteModal, AppRouteModalClose } from '../components/ui/AppRouteModal';
@@ -65,7 +66,8 @@ const GROUPS: Array<{ heading?: string; pages: SettingsPageDef[] }> = [
   {
     heading: 'Connections',
     pages: [
-      { id: 'integrations', label: 'Integrations', Icon: PlugIcon, keywords: 'consent provider credentials', Component: wrapped('Integrations', IntegrationSettings, false) },
+      { id: 'remote-hosts', label: 'Remote hosts', Icon: ServerIcon, keywords: 'remote cloud vm ssh ngrok headless host server sandbox deploy update', Component: RemoteHostsSettings },
+      { id: 'integrations', label: 'Integrations', Icon: PlugIcon, keywords: 'consent provider credentials slack agentmail agent mail email', Component: wrapped('Integrations', IntegrationSettings, false) },
     ],
   },
 ];

@@ -5,12 +5,15 @@ import { buildCron, describeCron, readCron, WEEKDAYS, type ScheduleKind } from '
 import { relativeTime } from '../../lib/time';
 import { cn } from '../../lib/cn';
 import { AgentAvatar } from '../ui/AgentAvatar';
+import { DelegateToCloudButton } from '../phone/DelegateToCloudButton';
+import { useHostContextStore } from '../../stores/host-context-store';
 import { Alert, Button, Switch, inputClassName, textareaClassName } from '../ui/primitives';
 import { ClockIcon, GlobeIcon, ListChecksIcon, MailIcon, SparklesIcon, PlayIcon, PlusIcon, Spinner, TrashIcon } from '../ui/icons';
 import { message } from './AgentDialog';
 import { MailPanel } from './MailPanel';
 import { SlackPanel } from './SlackPanel';
 import { ModelEffortPicker } from '../chat/ModelEffortPicker';
+import { ScopedPendingApprovals } from '../chat/PendingApprovalPanel';
 import { MenuSelect } from '../ui/MenuSelect';
 import { AgentMark } from '../chat/AgentMark';
 import { RunMarkdown } from './RunMarkdown';
@@ -85,6 +88,7 @@ export function FlowEditor({ flow, agents, sandboxRunning = false, onSaved, onDe
   onOpenHistory: () => void;
 }): React.JSX.Element {
   const [draft, setDraft] = useState<Draft>(() => fromFlow(flow));
+  const flowDelegated = useHostContextStore((s) => flow !== null && s.delegations[`flow:${flow.id}`] !== undefined);
   const [selected, setSelected] = useState<{ kind: 'node'; id: string } | { kind: 'edge'; index: number } | null>(null);
   const [runs, setRuns] = useState<FlowRun[]>([]);
   const [busy, setBusy] = useState<'save' | 'run' | null>(null);
@@ -269,9 +273,10 @@ export function FlowEditor({ flow, agents, sandboxRunning = false, onSaved, onDe
     <div className="flex h-full min-h-0 flex-col">
       <header className="window-header flex shrink-0 items-center gap-1.5 border-b border-border px-4">
         <input aria-label="Flow name" value={draft.name} maxLength={80} onChange={(e) => { update({ name: e.target.value }); }} className="min-w-0 flex-1 bg-transparent text-sm font-medium text-foreground outline-none" />
+        {flow !== null ? <DelegateToCloudButton align="right" target={{ kind: 'flow', flowId: flow.id, flowName: flow.name }} /> : null}
         {live ? <span className="flex items-center gap-1.5 text-xs text-info"><Spinner size={12} />Running</span> : null}
         {live && latest !== undefined ? <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => { void stopRun(latest.id); }}>Stop</Button> : null}
-        {flow !== null && sandboxRunning ? <Button size="sm" variant="ghost" title="Watch the flow’s browser live" onClick={() => { window.conductor.sandbox.openFlowViewer(flow.id).catch((err: unknown) => { setError(err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : 'Could not open the sandbox'); }); }}><GlobeIcon size={13} />Watch</Button> : null}
+        {flow !== null && sandboxRunning ? <Button size="sm" variant="ghost" title={flowDelegated ? 'Watch the flow’s browser live on Cloud' : 'Watch the flow’s browser live'} onClick={() => { window.conductor.sandbox.openFlowViewer(flow.id).catch((err: unknown) => { setError(err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : 'Could not open the sandbox'); }); }}><GlobeIcon size={13} />Watch</Button> : null}
         <Button size="sm" variant="ghost" title="Every run of your flows" onClick={onOpenHistory}><ClockIcon size={13} />History</Button>
         {flow !== null && latest !== undefined && !live ? <Button size="sm" variant="outline" disabled={busy !== null || dirty} title={dirty ? 'Save your changes first' : 'Run again with the input of the last run'} onClick={() => { void runAgain(latest.input); }}><PlayIcon size={13} />Run again</Button> : null}
         <Button size="sm" variant="outline" disabled={busy !== null || !dirty || draft.nodes.length === 0 || problem !== undefined} onClick={() => { void save(); }}>{busy === 'save' ? <Spinner size={13} /> : null}{dirty ? 'Save' : 'Saved'}</Button>
@@ -519,10 +524,13 @@ function StepOutput({ run, nodeId }: { run: FlowRun | undefined; nodeId: string 
   const state = latestAttempt(run, nodeId);
   if (state === undefined) return null;
   return (
-    <div className="rounded-xl border border-border bg-card p-3">
-      <p className="flex items-center gap-1.5 text-xs text-muted-foreground"><span aria-hidden="true" className={cn('size-1.5 rounded-full', STATUS_DOT[state.status])} />Last run · {STATUS_TEXT[state.status]}{state.attempt > 1 ? ` · revision ${state.attempt - 1}` : ''}</p>
-      {state.note !== '' ? <p className="mt-1.5 text-xs text-destructive-foreground">{state.note}</p> : null}
-      {state.output !== '' ? <div className="mt-2 max-h-60 overflow-y-auto text-sm"><RunMarkdown text={state.output} /></div> : null}
-    </div>
+    <>
+      {state.status === 'running' && state.taskId !== null ? <ScopedPendingApprovals taskId={state.taskId} /> : null}
+      <div className="rounded-xl border border-border bg-card p-3">
+        <p className="flex items-center gap-1.5 text-xs text-muted-foreground"><span aria-hidden="true" className={cn('size-1.5 rounded-full', STATUS_DOT[state.status])} />Last run · {STATUS_TEXT[state.status]}{state.attempt > 1 ? ` · revision ${state.attempt - 1}` : ''}</p>
+        {state.note !== '' ? <p className="mt-1.5 text-xs text-destructive-foreground">{state.note}</p> : null}
+        {state.output !== '' ? <div className="mt-2 max-h-60 overflow-y-auto text-sm"><RunMarkdown text={state.output} /></div> : null}
+      </div>
+    </>
   );
 }

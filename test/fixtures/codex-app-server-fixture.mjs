@@ -11,6 +11,8 @@ let nextId = 1000;
 const waiting = new Map();
 const threadId = '0b9c3d1e-7a2f-4c1b-9e8d-aaaaaaaaaaaa';
 let model = 'gpt-bad';
+let approvalPolicy;
+let experimentalApi = false;
 
 function ask(method, params) {
   const id = nextId++;
@@ -39,6 +41,43 @@ async function runTurn(turnId, input) {
     send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed', error: null, items: [] } } });
     return;
   }
+  if (body.objective.startsWith('test MCP approval')) {
+    const item = { type: 'mcpToolCall', id: 'drive1', server: 'google-drive', tool: 'createFolder', status: 'inProgress', arguments: { name: 'Applications' } };
+    send({ method: 'item/started', params: { item, threadId, turnId } });
+    const blocked = approvalPolicy === 'never' || (approvalPolicy?.granular && !approvalPolicy.granular.mcp_elicitations);
+    const message = 'Allow the google-drive MCP server to run tool "createFolder"?';
+    const common = { threadId, turnId, serverName: 'google-drive', message, mode: 'form', requestedSchema: { type: 'object', properties: {} } };
+    let accepted = false;
+    let persistence = null;
+    if (!blocked) {
+      if (body.objective.endsWith('legacy')) {
+        const questionId = 'mcp_tool_call_approval_drive1';
+        const options = ['Allow', 'Allow for this session', 'Cancel'].map((label) => ({ label, description: label }));
+        const answer = await ask('item/tool/requestUserInput', { threadId, turnId, itemId: 'drive1', isBlocking: true, questions: [{ id: questionId, header: 'Approve app tool call?', question: message, options }] });
+        const choice = answer.answers?.[questionId]?.answers?.[0];
+        accepted = choice === 'Allow' || choice === 'Allow for this session';
+      } else {
+        const meta = { codex_approval_kind: 'mcp_tool_call', tool_name: 'createFolder', ...(body.objective.endsWith('explicit') ? {} : { persist: 'session' }) };
+        const answer = await ask('mcpServer/elicitation/request', { ...common, _meta: meta });
+        accepted = answer.action === 'accept';
+        persistence = answer._meta?.persist ?? null;
+      }
+    }
+    send({ method: 'item/completed', params: { threadId, turnId, item: {
+      ...item, status: accepted ? 'completed' : 'failed',
+      ...(accepted ? { result: { content: [{ type: 'text', text: 'Created folder: Applications' }] } }
+        : { error: { message: blocked ? 'MCP tool call requires approval, but approval policy is never' : 'user rejected MCP tool call' } }),
+    } } });
+    if (body.objective.endsWith('and form')) {
+      const form = await ask('mcpServer/elicitation/request', { ...common, message: 'Enter a value', requestedSchema: { type: 'object', properties: { answer: { type: 'string' } } } });
+      send({ method: 'item/completed', params: { threadId, turnId, item: { type: 'agentMessage', id: 'msg1', text: `form=${form.action}` } } });
+    }
+    if (persistence !== null) {
+      send({ method: 'item/completed', params: { threadId, turnId, item: { type: 'agentMessage', id: 'msg2', text: `persistence=${persistence}` } } });
+    }
+    send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed', error: null, items: [] } } });
+    return;
+  }
   send({ method: 'configWarning', params: { summary: 'Ignoring unknown features' } });
   const item = { type: 'commandExecution', id: 'cmd1', command: 'touch notes.txt', cwd: '/w', status: 'inProgress', commandActions: [], aggregatedOutput: null, exitCode: null };
   send({ method: 'item/started', params: { item, threadId, turnId } });
@@ -55,7 +94,10 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   const m = JSON.parse(line);
   if (m.method === undefined && waiting.has(m.id)) { waiting.get(m.id)(m.result); waiting.delete(m.id); return; }
   switch (m.method) {
-    case 'initialize': send({ id: m.id, result: { userAgent: 'fixture' } }); break;
+    case 'initialize':
+      experimentalApi = m.params.capabilities?.experimentalApi === true;
+      send({ id: m.id, result: { userAgent: 'fixture' } });
+      break;
     case 'initialized': break;
     case 'account/rateLimits/read':
       send({ id: m.id, result: { rateLimits: {
@@ -65,10 +107,20 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       break;
     case 'thread/start':
     case 'thread/resume':
+      if (m.params.approvalPolicy?.granular && !experimentalApi) {
+        send({ id: m.id, error: { message: 'askForApproval.granular requires experimentalApi capability' } }); break;
+      }
       if (!((m.params.approvalPolicy === 'untrusted' && m.params.sandbox === 'workspace-write')
-        || (m.params.approvalPolicy === 'never' && m.params.sandbox === 'read-only'))) {
+        || (m.params.approvalPolicy === 'never' && ['read-only', 'workspace-write'].includes(m.params.sandbox))
+        || (m.params.sandbox === 'workspace-write'
+          && m.params.approvalPolicy?.granular?.mcp_elicitations === true
+          && m.params.approvalPolicy.granular.sandbox_approval === false
+          && m.params.approvalPolicy.granular.rules === false
+          && m.params.approvalPolicy.granular.request_permissions === false
+          && m.params.approvalPolicy.granular.skill_approval === false))) {
         send({ id: m.id, error: { message: `unexpected policy ${m.params.approvalPolicy}/${m.params.sandbox}` } }); break;
       }
+      approvalPolicy = m.params.approvalPolicy;
       if (m.params.model) model = m.params.model;
       send({ id: m.id, result: { thread: { id: threadId } } }); break;
     case 'model/list': send({ id: m.id, result: { data: [{ model: 'gpt-bad', hidden: false, isDefault: true }, { model: 'gpt-good', hidden: false, isDefault: false }], nextCursor: null } }); break;

@@ -61,6 +61,15 @@ describe('text attachment ingestion', () => {
   });
 });
 
+it('stores a downloaded PDF while keeping the clipboard limited to images and text', async () => {
+  const service = await setup();
+  const file = { name: 'report.pdf', mimeType: 'application/octet-stream', bytes: Buffer.from('%PDF-1.4\n') };
+  expect((await service.ingestBytes(file)).rejected[0]).toMatchObject({ code: 'unsupported' });
+  const result = await service.ingestBytes(file, { allowDocuments: true });
+  expect(result.rejected).toEqual([]);
+  expect(result.attachments).toEqual([expect.objectContaining({ name: 'report.pdf', kind: 'pdf', mimeType: 'application/pdf' })]);
+});
+
 describe('zip attachments', () => {
   it('accepts a zip, keeps it as an archive, and delivers its contents as text with the file itself', async () => {
     const service = await setup();

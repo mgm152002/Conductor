@@ -224,6 +224,22 @@ export class McpService {
     return this.registry.register({ id: `${slug}-${randomUUID().slice(0, 8)}`, name: entry.name, endpoint, secretSlots: [...derived.secretSlots, ...oauth] });
   }
 
+  /** Resolve a marketplace entry's name and endpoint without registering it locally (used when installing onto a Cloud host). */
+  async resolveMarketplaceEndpoint(entryId: string): Promise<{ name: string; endpoint: string }> {
+    if (this.catalog === undefined) throw new Error('The MCP marketplace is not available.');
+    let entry = this.marketplaceCache.get(entryId);
+    if (entry === undefined) {
+      const segment = entryId.split('/').pop() ?? entryId;
+      const found = await this.marketplace(segment);
+      entry = found.find((candidate) => candidate.id === entryId) ?? this.marketplaceCache.get(entryId);
+    }
+    if (entry === undefined) throw new Error(`MCP server ${entryId} was not found on mcpservers.org — search for it in the marketplace first`);
+    const detail = await this.catalog.detail(entry);
+    const derived = deriveInstallFromDetail(detail.codeBlocks);
+    if (!derived.installable) throw new Error(derived.note);
+    return { name: entry.name, endpoint: derived.endpoint };
+  }
+
   /** Install and immediately launch OAuth when the endpoint supports it. */
   async installAndAuthorize(entryId: string): Promise<McpInstallResult> {
     const server = await this.installMarketplace(entryId);

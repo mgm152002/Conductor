@@ -132,7 +132,7 @@ describe('phone control', () => {
   it('explains a missing ngrok, and a tunnel that fails', async () => {
     const missing = await new PhoneControl({ invoke: async () => ({ ok: true, value: null }), ngrokPath: () => undefined }).start();
     expect(missing.state).toBe('error');
-    expect(missing.error).toMatch(/brew install ngrok/);
+    expect(missing.error).toMatch(/brew install ngrok|ngrok\.com\/download/);
     const failed = await new PhoneControl({ invoke: async () => ({ ok: true, value: null }), ngrokPath: () => '/bin/ngrok', tunnel: async () => { throw new Error('ngrok needs an account token.'); } }).start();
     expect(failed.error).toBe('ngrok needs an account token.');
     expect(failed.state).toBe('error');
