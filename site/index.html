@@ -3,538 +3,585 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Conductor — Local-First Agent Control Plane for macOS</title>
-<meta name="description" content="Orchestrate Codex, Claude Code, OpenCode, Antigravity, and Kiro from one macOS desktop workspace — with parallel worktrees, Docker sandboxes, Slack and Email review flows, Zod visual templates, and remote Cloud VMs.">
-<meta property="og:title" content="Conductor — Local-First Agent Control Plane for macOS">
-<meta property="og:description" content="One macOS control plane for every AI CLI you already pay for. Parallel waves, isolated browser sandboxes, Slack/Email review threads, and Cloud VMs.">
+<title>Conductor — The local-first control plane for your AI CLIs</title>
+<meta name="description" content="Orchestrate Codex, Claude Code, OpenCode, Antigravity, and Kiro from one native macOS workspace — with parallel worktrees, Docker browser sandboxes, Slack and email review flows, and Cloud VMs.">
+<meta property="og:title" content="Conductor — The local-first control plane for your AI CLIs">
+<meta property="og:description" content="Run Codex, Claude Code, OpenCode, Antigravity, and Kiro locally or delegated to Cloud VMs with Docker sandboxes, Slack threads, and visual templates.">
 <meta property="og:image" content="screenshots/work-cloud-thread.png">
 <link rel="icon" href="icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
 :root {
-  --stone: #f5f6f4;
-  --paper: #ffffff;
-  --tray: #eaece8;
-  --ink: #101518;
-  --muted: #525c64;
-  --subtle: #748089;
-  --rule: #d8ddd9;
-  --rule-strong: #c2c9c4;
-  --cobalt: #1c4ed8;
-  --cobalt-hover: #173fb2;
-  --cobalt-soft: rgba(28, 78, 216, 0.08);
-  --pine: #157a54;
-  --pine-soft: rgba(21, 122, 84, 0.11);
-  --dark-bg: #101518;
-  --dark-surface: #171e23;
-  --dark-rule: rgba(255, 255, 255, 0.11);
-  --dark-ink: #f2f5f3;
-  --dark-muted: #98a4ad;
-  --max: 74rem;
-  --gutter: clamp(1.25rem, 4vw, 3rem);
-  --font-display: "Space Grotesk", -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-body: "Instrument Sans", -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+  --bg: #08090a;
+  --bg-elevated: #0e1012;
+  --bg-card: #121417;
+  --bg-card-hover: #16191d;
+  --fg: #f7f8f8;
+  --fg-secondary: #c9d1d9;
+  --fg-muted: #8a8f98;
+  --fg-dim: #5c6169;
+  --line: rgba(255, 255, 255, 0.08);
+  --line-strong: rgba(255, 255, 255, 0.14);
+  --emerald: #10b981;
+  --emerald-soft: rgba(16, 185, 129, 0.12);
+  --emerald-line: rgba(16, 185, 129, 0.34);
+  --blue: #3b82f6;
+  --blue-soft: rgba(59, 130, 246, 0.14);
+  --max: 72rem;
+  --gutter: clamp(1.25rem, 4vw, 2.5rem);
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
 }
 
 *, *::before, *::after { box-sizing: border-box; }
-html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+html { scroll-behavior: smooth; color-scheme: dark; -webkit-text-size-adjust: 100%; }
 body {
   margin: 0;
-  background: var(--stone);
-  color: var(--ink);
-  font: 16px/1.62 var(--font-body);
+  background: var(--bg);
+  color: var(--fg);
+  font: 15px/1.6 var(--font-sans);
+  font-feature-settings: "cv01", "ss03";
   -webkit-font-smoothing: antialiased;
-  text-rendering: optimizeLegibility;
+  overflow-x: hidden;
 }
 a { color: inherit; text-decoration: none; }
 img { display: block; max-width: 100%; height: auto; }
 button { font: inherit; color: inherit; }
-:focus-visible { outline: 2px solid var(--cobalt); outline-offset: 3px; border-radius: 6px; }
+:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; border-radius: 8px; }
 
 .wrap { width: min(var(--max), 100%); margin: 0 auto; padding: 0 var(--gutter); }
 .mono { font-family: var(--font-mono); }
 
-/* Header */
-.site-header {
+/* Floating Glass Nav (Linear / Raycast craft) */
+.nav-wrap {
   position: sticky;
   top: 0;
-  z-index: 40;
-  background: rgba(245, 246, 244, 0.88);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border-bottom: 1px solid var(--rule);
+  z-index: 50;
+  background: rgba(8, 9, 10, 0.72);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  border-bottom: 1px solid var(--line);
 }
-.header-inner {
+.nav {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 1.5rem;
-  height: 4rem;
+  height: 3.75rem;
 }
 .brand {
   display: inline-flex;
   align-items: center;
-  gap: 0.625rem;
-  font-family: var(--font-display);
-  font-weight: 700;
-  font-size: 1.05rem;
+  gap: 0.6rem;
+  font-weight: 600;
+  font-size: 0.96rem;
   letter-spacing: -0.02em;
+  color: var(--fg);
 }
 .brand img {
-  width: 24px;
-  height: 24px;
-  border-radius: 6px;
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
 }
 .nav-links {
   display: flex;
   align-items: center;
   gap: 1.75rem;
-  font-size: 0.92rem;
-  color: var(--muted);
+  font-size: 0.86rem;
+  color: var(--fg-muted);
 }
-.nav-links a:hover { color: var(--ink); }
-.header-actions {
+.nav-links a { transition: color 140ms ease; }
+.nav-links a:hover { color: var(--fg); }
+.nav-actions {
   display: flex;
   align-items: center;
-  gap: 0.65rem;
+  gap: 0.6rem;
 }
 
-/* Buttons */
+/* Tactile Pill Buttons */
 .btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 0.5rem;
-  height: 2.6rem;
+  height: 2.5rem;
   padding: 0 1.15rem;
-  border-radius: 8px;
-  font-size: 0.92rem;
-  font-weight: 600;
-  border: 1px solid var(--rule-strong);
-  background: var(--paper);
-  color: var(--ink);
+  border-radius: 999px;
+  font-size: 0.88rem;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  border: 1px solid var(--line-strong);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--fg);
   cursor: pointer;
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+  transition: background-color 150ms ease, border-color 150ms ease, transform 150ms ease, box-shadow 150ms ease;
 }
-.btn:hover { background: var(--tray); border-color: var(--ink); }
+.btn:hover {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.24);
+}
 .btn.primary {
-  background: var(--cobalt);
-  border-color: var(--cobalt);
-  color: #ffffff;
+  background: #f7f8f8;
+  border-color: #f7f8f8;
+  color: #08090a;
+  font-weight: 600;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.35) inset, 0 8px 24px -8px rgba(255, 255, 255, 0.22);
 }
 .btn.primary:hover {
-  background: var(--cobalt-hover);
-  border-color: var(--cobalt-hover);
+  background: #ffffff;
+  border-color: #ffffff;
+  transform: translateY(-1px);
 }
 .btn.sm {
-  height: 2.15rem;
+  height: 2rem;
   padding: 0 0.85rem;
-  font-size: 0.84rem;
+  font-size: 0.82rem;
 }
 .btn.ghost {
   background: transparent;
   border-color: transparent;
-  color: var(--muted);
+  color: var(--fg-muted);
 }
 .btn.ghost:hover {
-  background: var(--tray);
-  color: var(--ink);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--fg);
   border-color: transparent;
 }
 
-/* Hero */
+/* Hero Backdrop: Conductor Dot-Grid Canvas + Optical Rim Beam */
 .hero {
-  padding: clamp(3.5rem, 7vw, 5.5rem) 0 clamp(3.5rem, 6vw, 5rem);
+  position: relative;
+  padding: clamp(4.5rem, 8.5vw, 6.75rem) 0 clamp(3.5rem, 6vw, 5rem);
+  overflow: hidden;
 }
-.hero-top {
-  display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.85fr);
-  gap: clamp(1.75rem, 4vw, 3.5rem);
-  align-items: end;
-  margin-bottom: clamp(2.25rem, 4vw, 3.25rem);
+.hero::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.11) 1px, transparent 1px);
+  background-size: 24px 24px;
+  mask-image: radial-gradient(ellipse 75% 58% at 50% 18%, rgba(0, 0, 0, 0.7) 0%, transparent 78%);
+  -webkit-mask-image: radial-gradient(ellipse 75% 58% at 50% 18%, rgba(0, 0, 0, 0.7) 0%, transparent 78%);
+  pointer-events: none;
 }
-.hero h1 {
-  margin: 0;
-  font-family: var(--font-display);
-  font-size: clamp(2.35rem, 5.2vw, 4.1rem);
-  line-height: 1.04;
-  letter-spacing: -0.035em;
-  font-weight: 700;
-  max-width: 17ch;
+.hero::after {
+  content: "";
+  position: absolute;
+  top: -180px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(980px, 120vw);
+  height: 460px;
+  background:
+    radial-gradient(ellipse 52% 60% at 38% 45%, rgba(16, 185, 129, 0.16), transparent 72%),
+    radial-gradient(ellipse 52% 60% at 64% 40%, rgba(59, 130, 246, 0.18), transparent 72%);
+  filter: blur(42px);
+  pointer-events: none;
 }
-.hero-aside {
+.hero-content {
+  position: relative;
+  z-index: 1;
   display: flex;
   flex-direction: column;
-  gap: 1.25rem;
-  padding-bottom: 0.25rem;
-}
-.hero-lead {
-  margin: 0;
-  color: var(--muted);
-  font-size: 1.05rem;
-  line-height: 1.58;
-  max-width: 44ch;
-}
-.hero-cta-row {
-  display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 0.75rem;
+  text-align: center;
 }
-.hero-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 1rem;
-  font-size: 0.84rem;
-  color: var(--muted);
-}
-.status-dot {
+.release-pill {
   display: inline-flex;
   align-items: center;
-  gap: 0.45rem;
+  gap: 0.55rem;
+  padding: 0.32rem 0.85rem 0.32rem 0.6rem;
+  border-radius: 999px;
+  border: 1px solid var(--emerald-line);
+  background: var(--emerald-soft);
+  color: #a7f3d0;
+  font-size: 0.8rem;
+  font-weight: 500;
+  margin-bottom: 1.75rem;
+  transition: border-color 150ms ease, background-color 150ms ease;
 }
-.status-dot::before {
-  content: "";
+.release-pill:hover {
+  background: rgba(16, 185, 129, 0.18);
+  border-color: rgba(16, 185, 129, 0.52);
+}
+.release-pill .dot {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--pine);
+  background: var(--emerald);
+  box-shadow: 0 0 10px var(--emerald);
+}
+.hero h1 {
+  margin: 0;
+  font-size: clamp(2.5rem, 6vw, 4.35rem);
+  line-height: 1.04;
+  letter-spacing: -0.036em;
+  font-weight: 600;
+  max-width: 18ch;
+  background: linear-gradient(180deg, #ffffff 30%, rgba(255, 255, 255, 0.68) 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.hero-sub {
+  margin: 1.35rem 0 2rem;
+  font-size: clamp(1rem, 1.5vw, 1.14rem);
+  line-height: 1.58;
+  color: var(--fg-muted);
+  max-width: 56ch;
+}
+.hero-ctas {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.75rem;
+  margin-bottom: 1.1rem;
+}
+.hero-footnote {
+  font-size: 0.8rem;
+  color: var(--fg-dim);
+  margin-bottom: clamp(2.75rem, 5vw, 4rem);
 }
 
-/* Interactive Product Stage (Signature Element) */
-.stage-shell {
-  background: var(--paper);
-  border: 1px solid var(--rule);
-  border-radius: 14px;
-  overflow: hidden;
-  box-shadow: 0 24px 60px -32px rgba(16, 21, 24, 0.22);
+/* Specimen Hero Showcase (Seamless Obsidian Integration) */
+.showcase {
+  position: relative;
+  z-index: 1;
+  width: 100%;
 }
-.stage-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  padding: 0.7rem 1rem;
-  background: var(--tray);
-  border-bottom: 1px solid var(--rule);
+.showcase-tabs {
+  display: inline-flex;
   flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.25rem;
+  padding: 0.28rem;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--line);
+  margin-bottom: 1.25rem;
 }
-.window-dots {
-  display: flex;
-  align-items: center;
-  gap: 0.42rem;
-}
-.window-dots span {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: var(--rule-strong);
-}
-.stage-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.3rem;
-}
-.stage-tab {
+.showcase-tab {
   border: 1px solid transparent;
   background: transparent;
-  color: var(--muted);
-  font-size: 0.84rem;
+  color: var(--fg-muted);
+  font-size: 0.82rem;
   font-weight: 500;
-  padding: 0.36rem 0.78rem;
-  border-radius: 7px;
+  padding: 0.42rem 0.9rem;
+  border-radius: 9px;
   cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+  transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease;
 }
-.stage-tab:hover { color: var(--ink); background: rgba(255, 255, 255, 0.55); }
-.stage-tab[aria-selected="true"] {
-  background: var(--paper);
-  color: var(--ink);
-  border-color: var(--rule);
-  font-weight: 600;
+.showcase-tab:hover { color: var(--fg); }
+.showcase-tab[aria-selected="true"] {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
 }
-.stage-viewport {
+.app-frame {
   position: relative;
-  background: #0f1318;
-  aspect-ratio: 16 / 10;
+  border-radius: 16px;
+  padding: 1px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.18) 0%, rgba(255, 255, 255, 0.05) 38%, rgba(255, 255, 255, 0.02) 100%);
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.6),
+    0 32px 90px -24px rgba(0, 0, 0, 0.85),
+    0 -12px 60px -24px rgba(16, 185, 129, 0.16);
+}
+.app-frame-inner {
+  position: relative;
+  border-radius: 15px;
   overflow: hidden;
+  background: #0a0b0d;
 }
-.stage-viewport img {
+.app-frame-inner img {
   width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: top left;
-  transition: opacity 200ms ease;
+  display: block;
+  transition: opacity 220ms ease;
 }
-.stage-viewport img.is-switching { opacity: 0.35; }
-.stage-caption {
+.app-frame-inner img.is-switching { opacity: 0.35; }
+.app-frame-fade {
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 110px;
+  background: linear-gradient(180deg, transparent 0%, rgba(8, 9, 10, 0.88) 100%);
+  pointer-events: none;
+}
+.app-caption {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
-  padding: 0.85rem 1.15rem;
-  border-top: 1px solid var(--rule);
-  background: var(--paper);
-  font-size: 0.88rem;
-  color: var(--muted);
+  flex-wrap: wrap;
+  margin-top: 1rem;
+  padding: 0 0.25rem;
+  font-size: 0.86rem;
+  color: var(--fg-muted);
+  text-align: left;
+}
+.app-caption strong { color: var(--fg); font-weight: 500; }
+.app-caption-tag {
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  color: var(--fg-dim);
+}
+
+/* Supported CLIs Strip */
+.cli-strip {
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  padding: 1.75rem 0;
+  background: rgba(255, 255, 255, 0.012);
+}
+.cli-strip-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.5rem;
   flex-wrap: wrap;
 }
-.stage-caption strong { color: var(--ink); font-weight: 600; }
-
-/* Supported CLIs Ledger */
-.ledger {
-  border-top: 1px solid var(--rule);
-  border-bottom: 1px solid var(--rule);
-  background: var(--paper);
+.cli-strip-label {
+  font-size: 0.84rem;
+  color: var(--fg-dim);
 }
-.ledger-inner {
-  display: grid;
-  grid-template-columns: 16rem 1fr;
-  gap: 1.5rem;
-  align-items: center;
-  padding: 1.35rem 0;
-}
-.ledger-label {
-  font-size: 0.88rem;
-  color: var(--muted);
-  line-height: 1.4;
-}
-.cli-list {
+.cli-pills {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.55rem 1.5rem;
+  gap: 0.6rem;
   list-style: none;
   margin: 0;
   padding: 0;
 }
-.cli-list li {
+.cli-pills li {
   display: inline-flex;
   align-items: center;
   gap: 0.45rem;
-  font-family: var(--font-display);
-  font-weight: 600;
-  font-size: 0.96rem;
-  color: var(--ink);
+  padding: 0.35rem 0.8rem;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--bg-elevated);
+  font-size: 0.84rem;
+  font-weight: 500;
+  color: var(--fg-secondary);
 }
-.cli-list li::before {
+.cli-pills li::before {
   content: "";
   width: 6px;
   height: 6px;
-  border-radius: 2px;
-  background: var(--cobalt);
+  border-radius: 50%;
+  background: var(--emerald);
+  opacity: 0.85;
 }
 
-/* Editorial Feature Sections */
+/* Sections */
 .section {
-  padding: clamp(4.5rem, 8vw, 7rem) 0;
+  padding: clamp(4.75rem, 8.5vw, 7.5rem) 0;
 }
 .section + .section {
-  border-top: 1px solid var(--rule);
+  border-top: 1px solid var(--line);
 }
-.feature-row {
+.section-head {
+  max-width: 40rem;
+  margin-bottom: clamp(2.5rem, 4.5vw, 3.75rem);
+}
+.section-head h2 {
+  margin: 0 0 0.85rem;
+  font-size: clamp(1.85rem, 3.6vw, 2.75rem);
+  line-height: 1.08;
+  letter-spacing: -0.03em;
+  font-weight: 600;
+  color: var(--fg);
+}
+.section-head p {
+  margin: 0;
+  font-size: 1.02rem;
+  color: var(--fg-muted);
+  line-height: 1.6;
+}
+
+/* Feature Showcases */
+.split {
   display: grid;
-  grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
+  grid-template-columns: minmax(0, 0.82fr) minmax(0, 1.18fr);
   gap: clamp(2rem, 5vw, 4.5rem);
   align-items: center;
 }
-.feature-row.reverse {
-  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+.split.flip {
+  grid-template-columns: minmax(0, 1.18fr) minmax(0, 0.82fr);
 }
-.feature-row.reverse .feature-copy { order: 2; }
-.feature-row.reverse .feature-media { order: 1; }
-.feature-copy h2 {
-  margin: 0 0 1rem;
-  font-family: var(--font-display);
-  font-size: clamp(1.65rem, 3vw, 2.35rem);
-  line-height: 1.14;
-  letter-spacing: -0.025em;
+.split.flip .split-copy { order: 2; }
+.split.flip .split-shot { order: 1; }
+.split-copy h2 {
+  margin: 0 0 0.9rem;
+  font-size: clamp(1.65rem, 3vw, 2.3rem);
+  line-height: 1.12;
+  letter-spacing: -0.028em;
+  font-weight: 600;
 }
-.feature-copy p {
-  margin: 0 0 1.25rem;
-  color: var(--muted);
-  max-width: 48ch;
+.split-copy p {
+  margin: 0 0 1.4rem;
+  color: var(--fg-muted);
+  font-size: 0.98rem;
+  line-height: 1.62;
 }
-.feature-points {
+.check-list {
   list-style: none;
   margin: 0;
-  padding: 1rem 0 0;
-  border-top: 1px solid var(--rule);
+  padding: 1.15rem 0 0;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+.check-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.65rem;
+  font-size: 0.9rem;
+  color: var(--fg-secondary);
+}
+.check-list li::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  margin-top: 0.56em;
+  border-radius: 50%;
+  background: var(--emerald);
+  flex-shrink: 0;
+}
+.shot-card {
+  border-radius: 14px;
+  padding: 1px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0.03));
+  box-shadow: 0 24px 64px -24px rgba(0, 0, 0, 0.8);
+}
+.shot-card img {
+  border-radius: 13px;
+  width: 100%;
+  background: #0a0b0d;
+}
+
+/* Precision Bento Grid */
+.bento {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 1rem;
+}
+.bento-card {
+  grid-column: span 4;
+  position: relative;
+  border-radius: 14px;
+  padding: 1.6rem;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.035) 0%, rgba(255, 255, 255, 0.012) 100%);
+  border: 1px solid var(--line);
   display: flex;
   flex-direction: column;
   gap: 0.65rem;
+  overflow: hidden;
+  transition: border-color 160ms ease, background-color 160ms ease;
 }
-.feature-points li {
-  font-size: 0.92rem;
-  color: var(--ink);
-  padding-left: 1.15rem;
-  position: relative;
+.bento-card:hover {
+  border-color: var(--line-strong);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.05) 0%, rgba(255, 255, 255, 0.018) 100%);
 }
-.feature-points li::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 0.62em;
-  width: 6px;
-  height: 2px;
-  background: var(--cobalt);
-}
-.feature-media {
-  background: var(--paper);
-  border: 1px solid var(--rule);
-  border-radius: 12px;
-  padding: 0.55rem;
-}
-.feature-media img {
-  width: 100%;
-  border-radius: 8px;
-  border: 1px solid rgba(16, 21, 24, 0.08);
-}
-
-/* Inverted Architectural Topology Band */
-.dark-band {
-  background: var(--dark-bg);
-  color: var(--dark-ink);
-  padding: clamp(4.5rem, 8vw, 6.5rem) 0;
-}
-.dark-band-header {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 2rem;
-  align-items: end;
-  margin-bottom: 2.75rem;
-}
-.dark-band h2 {
+.bento-card.wide { grid-column: span 6; }
+.bento-card h3 {
   margin: 0;
-  font-family: var(--font-display);
-  font-size: clamp(1.75rem, 3.2vw, 2.55rem);
-  line-height: 1.12;
-  letter-spacing: -0.025em;
-  max-width: 18ch;
-}
-.dark-band-header p {
-  margin: 0;
-  color: var(--dark-muted);
-  max-width: 48ch;
-}
-.topology-frame {
-  background: var(--dark-surface);
-  border: 1px solid var(--dark-rule);
-  border-radius: 12px;
-  padding: clamp(1.25rem, 3vw, 2.25rem);
-  overflow-x: auto;
-}
-.topology-frame svg {
-  width: 100%;
-  min-width: 680px;
-  height: auto;
-  display: block;
-}
-
-/* Capability Spec Grid (Hairline table, not generic cards) */
-.spec-header {
-  max-width: 42rem;
-  margin-bottom: 2.75rem;
-}
-.spec-header h2 {
-  margin: 0 0 0.75rem;
-  font-family: var(--font-display);
-  font-size: clamp(1.75rem, 3.2vw, 2.45rem);
-  line-height: 1.14;
-  letter-spacing: -0.025em;
-}
-.spec-header p {
-  margin: 0;
-  color: var(--muted);
-}
-.spec-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  border-top: 1px solid var(--rule);
-  border-left: 1px solid var(--rule);
-}
-.spec-cell {
-  padding: 1.75rem 1.65rem;
-  border-right: 1px solid var(--rule);
-  border-bottom: 1px solid var(--rule);
-  background: var(--paper);
-}
-.spec-cell h3 {
-  margin: 0 0 0.55rem;
-  font-family: var(--font-display);
-  font-size: 1.05rem;
+  font-size: 1.02rem;
+  font-weight: 600;
   letter-spacing: -0.015em;
+  color: var(--fg);
 }
-.spec-cell p {
+.bento-card p {
   margin: 0;
-  font-size: 0.92rem;
-  color: var(--muted);
-  line-height: 1.55;
+  font-size: 0.9rem;
+  color: var(--fg-muted);
+  line-height: 1.56;
 }
+.mini-console {
+  margin-top: 0.85rem;
+  border-radius: 10px;
+  background: #0a0b0d;
+  border: 1px solid var(--line);
+  padding: 0.85rem 1rem;
+  font-family: var(--font-mono);
+  font-size: 0.77rem;
+  line-height: 1.65;
+  color: var(--fg-secondary);
+}
+.mini-console .muted { color: var(--fg-dim); }
+.mini-console .ok { color: #34d399; }
+.mini-console .accent { color: #60a5fa; }
 
-/* Install / Deploy Section */
-.install-grid {
+/* Install Section */
+.install-card {
+  border-radius: 18px;
+  padding: clamp(2rem, 5vw, 3.5rem);
+  background:
+    radial-gradient(ellipse 65% 80% at 50% 0%, rgba(59, 130, 246, 0.14), transparent 70%),
+    var(--bg-elevated);
+  border: 1px solid var(--line-strong);
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1.5rem;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+  gap: clamp(1.75rem, 4vw, 3.5rem);
+  align-items: center;
 }
-.install-panel {
-  background: var(--paper);
-  border: 1px solid var(--rule);
-  border-radius: 12px;
-  padding: 1.75rem;
+.install-card h2 {
+  margin: 0 0 0.75rem;
+  font-size: clamp(1.75rem, 3.2vw, 2.4rem);
+  line-height: 1.1;
+  letter-spacing: -0.03em;
+  font-weight: 600;
+}
+.install-card p {
+  margin: 0 0 1.5rem;
+  color: var(--fg-muted);
+}
+.install-right {
   display: flex;
   flex-direction: column;
-  gap: 1rem;
+  gap: 0.85rem;
 }
-.install-panel h3 {
-  margin: 0;
-  font-family: var(--font-display);
-  font-size: 1.2rem;
-  letter-spacing: -0.02em;
+.cmd-label {
+  font-size: 0.82rem;
+  color: var(--fg-muted);
 }
-.install-panel p {
-  margin: 0;
-  font-size: 0.94rem;
-  color: var(--muted);
-}
-.cmd-box {
+.cmd-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  padding: 0.75rem 0.9rem;
-  background: var(--stone);
-  border: 1px solid var(--rule);
-  border-radius: 8px;
+  padding: 0.8rem 0.95rem;
+  border-radius: 10px;
+  background: #08090a;
+  border: 1px solid var(--line-strong);
   font-family: var(--font-mono);
-  font-size: 0.82rem;
-  color: var(--ink);
+  font-size: 0.8rem;
+  color: var(--fg-secondary);
   overflow-x: auto;
 }
-.cmd-box code { white-space: nowrap; }
+.cmd-bar code { white-space: nowrap; }
 .copy-btn {
   flex-shrink: 0;
-  border: 1px solid var(--rule-strong);
-  background: var(--paper);
-  border-radius: 6px;
-  padding: 0.3rem 0.65rem;
-  font-family: var(--font-body);
-  font-size: 0.78rem;
-  font-weight: 600;
+  border: 1px solid var(--line-strong);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--fg);
+  border-radius: 7px;
+  padding: 0.32rem 0.7rem;
+  font-family: var(--font-sans);
+  font-size: 0.76rem;
+  font-weight: 500;
   cursor: pointer;
 }
-.copy-btn:hover { background: var(--tray); }
+.copy-btn:hover { background: rgba(255, 255, 255, 0.12); }
 
 /* Footer */
-.site-footer {
-  border-top: 1px solid var(--rule);
+.footer {
+  border-top: 1px solid var(--line);
   padding: 2.25rem 0 3rem;
-  font-size: 0.88rem;
-  color: var(--muted);
+  font-size: 0.84rem;
+  color: var(--fg-dim);
 }
 .footer-inner {
   display: flex;
@@ -546,31 +593,26 @@ button { font: inherit; color: inherit; }
 .footer-links {
   display: flex;
   align-items: center;
-  gap: 1.4rem;
+  gap: 1.5rem;
 }
-.footer-links a:hover { color: var(--ink); }
+.footer-links a:hover { color: var(--fg); }
 
 @media (max-width: 960px) {
-  .hero-top,
-  .feature-row,
-  .feature-row.reverse,
-  .dark-band-header,
-  .ledger-inner,
-  .install-grid {
+  .split,
+  .split.flip,
+  .install-card {
     grid-template-columns: 1fr;
   }
-  .feature-row.reverse .feature-copy,
-  .feature-row.reverse .feature-media {
-    order: initial;
-  }
-  .spec-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+  .split.flip .split-copy,
+  .split.flip .split-shot { order: initial; }
+  .bento-card,
+  .bento-card.wide { grid-column: span 6; }
 }
 
 @media (max-width: 640px) {
   .nav-links { display: none; }
-  .spec-grid { grid-template-columns: 1fr; }
+  .bento-card,
+  .bento-card.wide { grid-column: span 12; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -581,10 +623,10 @@ button { font: inherit; color: inherit; }
 </head>
 <body>
 
-<header class="site-header">
-  <div class="wrap header-inner">
+<header class="nav-wrap">
+  <div class="wrap nav">
     <a class="brand" href="./" aria-label="Conductor home">
-      <img src="mark.svg" alt="" width="24" height="24">
+      <img src="mark.svg" alt="" width="22" height="22">
       <span>Conductor</span>
     </a>
     <nav class="nav-links" aria-label="Primary">
@@ -594,59 +636,55 @@ button { font: inherit; color: inherit; }
       <a href="#cloud">Cloud Hosts</a>
       <a href="#install">Install</a>
     </nav>
-    <div class="header-actions">
+    <div class="nav-actions">
       <a class="btn sm ghost" href="https://github.com/mgm152002/Conductor">GitHub</a>
-      <a class="btn sm primary" href="https://github.com/mgm152002/Conductor/releases/latest">Download for macOS</a>
+      <a class="btn sm primary" href="https://github.com/mgm152002/Conductor/releases/latest">Download</a>
     </div>
   </div>
 </header>
 
 <main>
   <section class="hero">
-    <div class="wrap">
-      <div class="hero-top">
-        <h1>One desktop control plane for every AI CLI you already pay for.</h1>
-        <div class="hero-aside">
-          <p class="hero-lead">Run Codex, Claude Code, OpenCode, Antigravity, and Kiro in parallel worktrees, isolated Docker sandboxes, or remote Cloud VMs — with human-in-the-loop Slack and email threads.</p>
-          <div class="hero-cta-row">
-            <a class="btn primary" href="https://github.com/mgm152002/Conductor/releases/latest">Download for macOS</a>
-            <a class="btn" href="https://github.com/mgm152002/Conductor">View source on GitHub</a>
-          </div>
-          <div class="hero-meta">
-            <span class="status-dot">v0.12.0 · Apple Silicon</span>
-            <span>Local SQLite storage</span>
-            <span>Zero token markup</span>
-          </div>
-        </div>
-      </div>
+    <div class="wrap hero-content">
+      <a class="release-pill" href="https://github.com/mgm152002/Conductor/releases/latest">
+        <span class="dot" aria-hidden="true"></span>
+        <span>v0.12.0 · Slack agent threads, review confirmations &amp; Zod visual templates</span>
+      </a>
 
-      <div class="stage-shell" aria-label="Conductor product preview">
-        <div class="stage-toolbar">
-          <div class="window-dots" aria-hidden="true">
-            <span></span><span></span><span></span>
-          </div>
-          <div class="stage-tabs" role="tablist" aria-label="Workspace views">
-            <button class="stage-tab" type="button" role="tab" aria-selected="true" data-shot="work">Work &amp; Waves</button>
-            <button class="stage-tab" type="button" role="tab" aria-selected="false" data-shot="sandboxes">Browser Sandboxes</button>
-            <button class="stage-tab" type="button" role="tab" aria-selected="false" data-shot="flows">Flows &amp; Slack</button>
-            <button class="stage-tab" type="button" role="tab" aria-selected="false" data-shot="cloud">Cloud Hosts</button>
+      <h1>The local-first control plane for your AI CLIs.</h1>
+      <p class="hero-sub">Run Codex, Claude Code, OpenCode, Antigravity, and Kiro in parallel worktrees, Docker browser sandboxes, or remote Cloud VMs — all from one native macOS app.</p>
+
+      <div class="hero-ctas">
+        <a class="btn primary" href="https://github.com/mgm152002/Conductor/releases/latest">Download for macOS</a>
+        <a class="btn" href="https://github.com/mgm152002/Conductor">View on GitHub</a>
+      </div>
+      <div class="hero-footnote">Apple Silicon macOS · Local SQLite · Uses your existing CLI subscriptions</div>
+
+      <div class="showcase" aria-label="Conductor app screenshots">
+        <div class="showcase-tabs" role="tablist" aria-label="Workspace views">
+          <button class="showcase-tab" type="button" role="tab" aria-selected="true" data-shot="work">Work &amp; Cloud Waves</button>
+          <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-shot="sandboxes">Browser Sandboxes</button>
+          <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-shot="flows">Flows &amp; Slack</button>
+          <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-shot="cloud">Remote Hosts</button>
+        </div>
+        <div class="app-frame">
+          <div class="app-frame-inner">
+            <img id="stage-image" src="screenshots/work-cloud-thread.png" alt="Conductor desktop app running a Cloud-delegated multi-agent engineering thread with Wave 1 and Wave 2 subagents and live worktree changes">
+            <div class="app-frame-fade" aria-hidden="true"></div>
           </div>
         </div>
-        <div class="stage-viewport">
-          <img id="stage-image" src="screenshots/work-cloud-thread.png" alt="Conductor desktop app running a Cloud-delegated multi-agent engineering thread with parallel waves and live worktree changes">
-        </div>
-        <div class="stage-caption">
-          <span id="stage-caption-text"><strong>Work &amp; Waves:</strong> Plan once, run parallel subagent waves in isolated git worktrees or on a remote Cloud host, and review diffs before merging.</span>
-          <span class="mono" id="stage-tag">macOS · local or SSH VM</span>
+        <div class="app-caption">
+          <span id="stage-caption"><strong>Work &amp; Cloud Waves:</strong> Delegate a thread to a remote Cloud VM, fan out parallel subagent waves, and sync every diff straight back to your local git worktree.</span>
+          <span class="app-caption-tag" id="stage-tag">Cloud · GCP-prod · worktree</span>
         </div>
       </div>
     </div>
   </section>
 
-  <section class="ledger" aria-label="Supported agent CLIs">
-    <div class="wrap ledger-inner">
-      <div class="ledger-label">Works directly with the agent CLIs installed on your Mac:</div>
-      <ul class="cli-list">
+  <section class="cli-strip" aria-label="Supported CLIs">
+    <div class="wrap cli-strip-inner">
+      <span class="cli-strip-label">Powered by the CLIs already installed on your Mac</span>
+      <ul class="cli-pills">
         <li>Codex</li>
         <li>Claude Code</li>
         <li>OpenCode</li>
@@ -657,165 +695,116 @@ button { font: inherit; color: inherit; }
   </section>
 
   <section class="section" id="work">
-    <div class="wrap feature-row">
-      <div class="feature-copy">
-        <h2>Plan once. Dispatch parallel waves locally or to the Cloud.</h2>
-        <p>Start a thread, inspect the execution plan, and let Conductor fan out independent steps across isolated git worktrees. Every tool call, terminal output, and file diff stays inspectable in one timeline.</p>
-        <ul class="feature-points">
-          <li>Automatic CLI fallback when one provider hits a rate limit</li>
-          <li>Per-thread Cloud delegation without changing how you work</li>
-          <li>Structured, Zod-validated visual diagrams managed in Settings</li>
+    <div class="wrap split">
+      <div class="split-copy">
+        <h2>Plan once. Run parallel waves on your Mac or Cloud.</h2>
+        <p>Conductor turns a single prompt into structured execution waves across isolated git worktrees. Keep heavy jobs off your laptop by delegating any thread to a Cloud VM while reviewing live diffs locally.</p>
+        <ul class="check-list">
+          <li>Automatic fallback across CLIs when one hits a usage cap</li>
+          <li>One-click PR creation directly from the thread header</li>
+          <li>Live subagent wave tracking and file-level change diffs</li>
         </ul>
       </div>
-      <div class="feature-media">
-        <img src="screenshots/work-cloud-thread.png" alt="Conductor Work thread running Wave 1 and Wave 2 subagents with live diff summary" loading="lazy">
+      <div class="split-shot">
+        <div class="shot-card">
+          <img src="screenshots/work-cloud-thread.png" alt="Conductor Work thread delegated to Cloud GCP-prod with Wave 1 and Wave 2 subagents" loading="lazy">
+        </div>
       </div>
     </div>
   </section>
 
   <section class="section" id="sandboxes">
-    <div class="wrap feature-row reverse">
-      <div class="feature-copy">
-        <h2>Autonomous agents with a live computer of their own.</h2>
-        <p>Give specialized agents an isolated Docker sandbox with a browser, shell, file system, and shared Mem0 memory. Watch the live screen whenever you want, or let them hand back finished PDFs, spreadsheets, and reports.</p>
-        <ul class="feature-points">
-          <li>Per-agent approval policies for risky commands and browser actions</li>
-          <li>Blind secret injection from macOS Keychain — models never read raw passwords</li>
-          <li>Shared workspace volume with file locking across collaborating agents</li>
+    <div class="wrap split flip">
+      <div class="split-copy">
+        <h2>Browser agents with an isolated computer of their own.</h2>
+        <p>Each sandbox agent runs in its own Docker container with a live browser, shell, file system, and shared Mem0 memory. Pop open the live screen at any moment or let agents hand back finished PDFs and reports.</p>
+        <ul class="check-list">
+          <li>Granular approval gates for shell commands and browser actions</li>
+          <li>Blind macOS Keychain secret injection — models never see raw passwords</li>
+          <li>Shared workspace volume with automatic file locking between agents</li>
         </ul>
       </div>
-      <div class="feature-media">
-        <img src="screenshots/agents-cloud-sandboxes.png" alt="Conductor Agents workspace showing sandboxed browser agent and delivered PDF artifact" loading="lazy">
+      <div class="split-shot">
+        <div class="shot-card">
+          <img src="screenshots/agents-cloud-sandboxes.png" alt="Conductor Agents workspace with Research Analyst chat, delivered PDF artifact, and sandbox controls" loading="lazy">
+        </div>
       </div>
     </div>
   </section>
 
   <section class="section" id="flows">
-    <div class="wrap feature-row">
-      <div class="feature-copy">
+    <div class="wrap split">
+      <div class="split-copy">
         <h2>Scheduled flows that pause for your review in Slack or email.</h2>
-        <p>Chain agents on a visual canvas, run them on a cron schedule, and add review gates that wait for your reply. Every agent message and review confirmation stays inside one Slack or email thread per run so context is never lost.</p>
-        <ul class="feature-points">
-          <li>Chat with any Conductor agent directly from your Slack channel</li>
-          <li>Strongly-typed feedback routing rewinds earlier steps when you ask for revisions</li>
-          <li>In-thread confirmations tell you exactly what the review step routed next</li>
+        <p>Wire agents together on a visual canvas, run them on a cron schedule, and pause for human sign-off. Every agent update and review confirmation stays inside a single Slack or email thread per workflow run.</p>
+        <ul class="check-list">
+          <li>Strongly-typed feedback routing rewinds earlier steps on revision requests</li>
+          <li>Review steps post clear confirmations in the same thread</li>
+          <li>Message any Conductor agent directly from Slack using <span class="mono">@AgentName</span></li>
         </ul>
       </div>
-      <div class="feature-media">
-        <img src="screenshots/flows-editor.png" alt="Conductor visual Flow editor with scheduled agent steps and reply review nodes" loading="lazy">
+      <div class="split-shot">
+        <div class="shot-card">
+          <img src="screenshots/flows-editor.png" alt="Conductor visual Flow editor with Research Analyst, QA Runner, schedule, AgentMail, and Slack Bot controls" loading="lazy">
+        </div>
       </div>
     </div>
   </section>
 
   <section class="section" id="cloud">
-    <div class="wrap feature-row reverse">
-      <div class="feature-copy">
+    <div class="wrap split flip">
+      <div class="split-copy">
         <h2>Turn any Linux or macOS VM into a remote worker.</h2>
-        <p>Connect your own GCP, AWS, or homelab box over SSH. Conductor syncs credentials, streams live telemetry, and runs heavy multi-agent jobs off your laptop without locking you into a hosted cloud.</p>
-        <ul class="feature-points">
-          <li>Works with standard SSH keys and your existing cloud machines</li>
-          <li>Live CPU, memory, and active job visibility from Settings</li>
-          <li>Mix local Mac steps and remote VM workers inside the same workspace</li>
+        <p>Bring your own GCP, AWS, or Mac Studio box over SSH. Conductor checks host health, streams CPU and memory telemetry, and dispatches sandbox fleets or coding waves without vendor lock-in.</p>
+        <ul class="check-list">
+          <li>Standard SSH key authentication with zero hosted proxy required</li>
+          <li>Run local and remote sandboxes side-by-side in the same workspace</li>
+          <li>Live container and memory monitoring right in the sidebar</li>
         </ul>
       </div>
-      <div class="feature-media">
-        <img src="screenshots/remote-hosts-settings.png" alt="Conductor Settings Remote hosts panel managing Cloud workers" loading="lazy">
+      <div class="split-shot">
+        <div class="shot-card">
+          <img src="screenshots/remote-hosts-settings.png" alt="Conductor Settings Remote hosts panel managing GCP-prod and Mac-Studio-Lab workers" loading="lazy">
+        </div>
       </div>
     </div>
   </section>
 
-  <section class="dark-band" aria-label="Architecture overview">
+  <section class="section" aria-label="Platform capabilities">
     <div class="wrap">
-      <div class="dark-band-header">
-        <h2>Local-first architecture. Everything stays on your hardware.</h2>
-        <p>Conductor stores threads, approvals, visual templates, and workflow runs in local SQLite on your Mac. No proxy server sits between your prompts and your CLI providers.</p>
+      <div class="section-head">
+        <h2>Built for daily orchestration.</h2>
+        <p>Everything stays local in SQLite and macOS Keychain, with structured visuals, unified MCP servers, and real-time Slack control built in.</p>
       </div>
-      <div class="topology-frame">
-        <svg viewBox="0 0 960 250" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Conductor architecture diagram showing your Mac routing through existing CLIs to local worktrees, Docker sandboxes, Cloud VMs, and Slack or email threads">
-          <defs>
-            <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-              <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#6f8090"/>
-            </marker>
-          </defs>
-          <!-- Column 1: Interfaces -->
-          <rect x="16" y="24" width="210" height="58" rx="8" fill="#1d262d" stroke="#2f3b44" stroke-width="1.2"/>
-          <text x="34" y="49" fill="#f2f5f3" font-family="Space Grotesk, sans-serif" font-size="14" font-weight="600">macOS Desktop App</text>
-          <text x="34" y="68" fill="#98a4ad" font-family="Instrument Sans, sans-serif" font-size="12">Work · Chat · Flows · Visuals</text>
-
-          <rect x="16" y="96" width="210" height="58" rx="8" fill="#1d262d" stroke="#2f3b44" stroke-width="1.2"/>
-          <text x="34" y="121" fill="#f2f5f3" font-family="Space Grotesk, sans-serif" font-size="14" font-weight="600">Slack &amp; AgentMail</text>
-          <text x="34" y="140" fill="#98a4ad" font-family="Instrument Sans, sans-serif" font-size="12">One thread per run · any agent</text>
-
-          <rect x="16" y="168" width="210" height="58" rx="8" fill="#1d262d" stroke="#2f3b44" stroke-width="1.2"/>
-          <text x="34" y="193" fill="#f2f5f3" font-family="Space Grotesk, sans-serif" font-size="14" font-weight="600">Phone Remote Control</text>
-          <text x="34" y="212" fill="#98a4ad" font-family="Instrument Sans, sans-serif" font-size="12">Approve tools &amp; inspect runs</text>
-
-          <!-- Column 2: Core Control Plane -->
-          <rect x="330" y="34" width="276" height="182" rx="10" fill="#14233c" stroke="#3b6ef0" stroke-width="1.5"/>
-          <text x="352" y="64" fill="#ffffff" font-family="Space Grotesk, sans-serif" font-size="16" font-weight="700">Conductor Control Plane</text>
-          <text x="352" y="86" fill="#a8c0f8" font-family="Instrument Sans, sans-serif" font-size="12.5">Local SQLite · Keychain · Unified MCP</text>
-          <rect x="352" y="104" width="232" height="30" rx="6" fill="#1b2f52" stroke="#3b6ef0" stroke-opacity="0.45"/>
-          <text x="364" y="123" fill="#e5eeff" font-family="JetBrains Mono, monospace" font-size="11.5">Codex · Claude · OpenCode · Kiro</text>
-          <rect x="352" y="144" width="232" height="30" rx="6" fill="#1b2f52" stroke="#3b6ef0" stroke-opacity="0.45"/>
-          <text x="364" y="163" fill="#e5eeff" font-family="JetBrains Mono, monospace" font-size="11.5">DAG Scheduler · Zod Templates</text>
-          <text x="352" y="198" fill="#98a4ad" font-family="Instrument Sans, sans-serif" font-size="11.5">Adaptive routing &amp; automatic CLI fallback</text>
-
-          <!-- Column 3: Execution Targets -->
-          <rect x="710" y="24" width="234" height="58" rx="8" fill="#1d262d" stroke="#2f3b44" stroke-width="1.2"/>
-          <text x="728" y="49" fill="#f2f5f3" font-family="Space Grotesk, sans-serif" font-size="14" font-weight="600">Local Git Worktrees</text>
-          <text x="728" y="68" fill="#98a4ad" font-family="Instrument Sans, sans-serif" font-size="12">Parallel coding without branch clashes</text>
-
-          <rect x="710" y="96" width="234" height="58" rx="8" fill="#1d262d" stroke="#2f3b44" stroke-width="1.2"/>
-          <text x="728" y="121" fill="#f2f5f3" font-family="Space Grotesk, sans-serif" font-size="14" font-weight="600">Docker Browser Sandboxes</text>
-          <text x="728" y="140" fill="#98a4ad" font-family="Instrument Sans, sans-serif" font-size="12">Isolated Linux + Chrome + Mem0</text>
-
-          <rect x="710" y="168" width="234" height="58" rx="8" fill="#1d262d" stroke="#2f3b44" stroke-width="1.2"/>
-          <text x="728" y="193" fill="#f2f5f3" font-family="Space Grotesk, sans-serif" font-size="14" font-weight="600">Remote Cloud VMs (SSH)</text>
-          <text x="728" y="212" fill="#98a4ad" font-family="Instrument Sans, sans-serif" font-size="12">GCP, AWS, or Mac Studio workers</text>
-
-          <!-- Connectors -->
-          <path d="M 226 53 H 278 V 105 H 330" fill="none" stroke="#6f8090" stroke-width="1.4" marker-end="url(#arr)"/>
-          <path d="M 226 125 H 330" fill="none" stroke="#6f8090" stroke-width="1.4" marker-end="url(#arr)"/>
-          <path d="M 226 197 H 278 V 145 H 330" fill="none" stroke="#6f8090" stroke-width="1.4" marker-end="url(#arr)"/>
-
-          <path d="M 606 105 H 658 V 53 H 710" fill="none" stroke="#6f8090" stroke-width="1.4" marker-end="url(#arr)"/>
-          <path d="M 606 125 H 710" fill="none" stroke="#6f8090" stroke-width="1.4" marker-end="url(#arr)"/>
-          <path d="M 606 145 H 658 V 197 H 710" fill="none" stroke="#6f8090" stroke-width="1.4" marker-end="url(#arr)"/>
-        </svg>
-      </div>
-    </div>
-  </section>
-
-  <section class="section" aria-label="Built-in capabilities">
-    <div class="wrap">
-      <div class="spec-header">
-        <h2>Everything you would otherwise stitch together across five tools.</h2>
-        <p>Built for daily use on macOS, with one consistent interface for permissions, memory, diagrams, and usage tracking.</p>
-      </div>
-      <div class="spec-grid">
-        <div class="spec-cell">
-          <h3>Unified MCP management</h3>
-          <p>Install and approve MCP servers once in Conductor and sync them automatically across Codex, Claude Code, and your sandbox agents.</p>
+      <div class="bento">
+        <div class="bento-card wide">
+          <h3>One thread per workflow run in Slack</h3>
+          <p>Agents post progress, pause for your reply, confirm what the review step routed next, and hand context to downstream agents inside the exact same Slack thread.</p>
+          <div class="mini-console">
+            <div><span class="accent">@Researcher</span> <span class="muted">· 09:00</span> — Summarized 14 merged PRs for v0.12</div>
+            <div><span class="ok">You</span> <span class="muted">· 09:04</span> — Looks good, add the Slack section before publishing</div>
+            <div><span class="accent">Review</span> <span class="muted">· 09:04</span> — Confirmed: rewinding to Researcher (round 1 of 3)</div>
+          </div>
         </div>
-        <div class="spec-cell">
-          <h3>Structured visual templates</h3>
-          <p>Models emit Zod-validated JSON instead of fragile HTML/CSS. Customize UML, flowchart, architecture, sequence, and custom templates in Settings.</p>
+        <div class="bento-card wide">
+          <h3>Zod-validated visual templates</h3>
+          <p>Instead of fragile model-generated HTML and CSS, models output structured JSON that fills your preconfigured UML, flowchart, architecture, sequence, or custom templates in Settings.</p>
+          <div class="mini-console">
+            <div><span class="muted">{</span> <span class="accent">"template"</span>: <span class="ok">"uml-class"</span>, <span class="accent">"classes"</span>: […], <span class="accent">"relations"</span>: […] <span class="muted">}</span></div>
+            <div class="muted">✓ Validated with Zod · Rendered to theme-aware SVG &amp; PNG</div>
+          </div>
         </div>
-        <div class="spec-cell">
-          <h3>Token, cost &amp; quota telemetry</h3>
-          <p>Track spend, token volume, and provider rate-limit windows across every CLI from one local usage dashboard.</p>
+        <div class="bento-card">
+          <h3>Unified MCP config</h3>
+          <p>Approve MCP servers once and share them across Codex, Claude Code, and your Docker sandbox agents automatically.</p>
         </div>
-        <div class="spec-cell">
-          <h3>Direct Slack agent chat</h3>
-          <p>Message any Conductor agent from your Slack channel with <span class="mono">@AgentName</span> and continue multi-turn conversations in the same thread.</p>
+        <div class="bento-card">
+          <h3>Token &amp; quota telemetry</h3>
+          <p>Track spend, token counts, and rolling provider rate limits across every CLI in one local dashboard.</p>
         </div>
-        <div class="spec-cell">
-          <h3>Spaces &amp; Mem0 memory</h3>
-          <p>Group related threads into Spaces with shared context, backed by optional local Mem0 long-term recall.</p>
-        </div>
-        <div class="spec-cell">
-          <h3>Blind Keychain secrets</h3>
-          <p>Store site logins and API keys in macOS Keychain. Browser agents type them into forms by label without ever seeing the secret value.</p>
+        <div class="bento-card">
+          <h3>Phone remote control</h3>
+          <p>Approve tool calls, watch runs, and read rendered visuals from your phone on your local network.</p>
         </div>
       </div>
     </div>
@@ -823,22 +812,18 @@ button { font: inherit; color: inherit; }
 
   <section class="section" id="install">
     <div class="wrap">
-      <div class="spec-header">
-        <h2>Get running in two minutes.</h2>
-        <p>Install the signed-out-of-the-box Apple Silicon DMG, or run directly from source.</p>
-      </div>
-      <div class="install-grid">
-        <div class="install-panel">
-          <h3>Download macOS App</h3>
-          <p>Grab the latest Apple Silicon DMG from GitHub Releases and sign in with the CLIs you already have installed.</p>
-          <div>
-            <a class="btn primary" href="https://github.com/mgm152002/Conductor/releases/latest">Download latest DMG</a>
+      <div class="install-card">
+        <div>
+          <h2>Own your agent infrastructure.</h2>
+          <p>Download the Apple Silicon DMG and connect the CLIs you already pay for — or clone the repository and run from source in two minutes.</p>
+          <div class="hero-ctas" style="justify-content: flex-start; margin-bottom: 0;">
+            <a class="btn primary" href="https://github.com/mgm152002/Conductor/releases/latest">Download for macOS</a>
+            <a class="btn" href="https://github.com/mgm152002/Conductor">Star on GitHub</a>
           </div>
         </div>
-        <div class="install-panel">
-          <h3>Run from source</h3>
-          <p>Requires Node.js 22+ on macOS. Clone the repository and launch Electron in dev mode.</p>
-          <div class="cmd-box">
+        <div class="install-right">
+          <span class="cmd-label">Build and run from source (Node.js 22+ on macOS)</span>
+          <div class="cmd-bar">
             <code id="clone-cmd">git clone https://github.com/mgm152002/Conductor.git &amp;&amp; cd Conductor &amp;&amp; npm install &amp;&amp; npm run dev</code>
             <button type="button" class="copy-btn" data-copy="clone-cmd">Copy</button>
           </div>
@@ -848,9 +833,9 @@ button { font: inherit; color: inherit; }
   </section>
 </main>
 
-<footer class="site-footer">
+<footer class="footer">
   <div class="wrap footer-inner">
-    <span>Conductor · Local-first agent orchestration for macOS</span>
+    <span>Conductor · Local-first agent control plane for macOS</span>
     <div class="footer-links">
       <a href="https://github.com/mgm152002/Conductor">GitHub</a>
       <a href="https://github.com/mgm152002/Conductor/releases">Releases</a>
@@ -864,34 +849,34 @@ button { font: inherit; color: inherit; }
   const SHOTS = {
     work: {
       src: 'screenshots/work-cloud-thread.png',
-      alt: 'Conductor desktop app running a Cloud-delegated multi-agent engineering thread with parallel waves and live worktree changes',
-      caption: '<strong>Work &amp; Waves:</strong> Plan once, run parallel subagent waves in isolated git worktrees or on a remote Cloud host, and review diffs before merging.',
-      tag: 'macOS · local or SSH VM',
+      alt: 'Conductor desktop app running a Cloud-delegated multi-agent engineering thread with Wave 1 and Wave 2 subagents and live worktree changes',
+      caption: '<strong>Work &amp; Cloud Waves:</strong> Delegate a thread to a remote Cloud VM, fan out parallel subagent waves, and sync every diff straight back to your local git worktree.',
+      tag: 'Cloud · GCP-prod · worktree',
     },
     sandboxes: {
       src: 'screenshots/agents-cloud-sandboxes.png',
       alt: 'Conductor Agents screen with Research Analyst chat, delivered PDF artifact, Watch button, and Docker sandbox controls',
       caption: '<strong>Browser Sandboxes:</strong> Give each agent an isolated Docker computer with Chrome, shell, Mem0 memory, and one-click live screen watching.',
-      tag: 'Docker · live screen',
+      tag: 'Docker · live browser · Mem0',
     },
     flows: {
       src: 'screenshots/flows-editor.png',
-      alt: 'Conductor visual Flow editor with scheduled agent steps and reply review nodes',
-      caption: '<strong>Flows &amp; Slack:</strong> Schedule multi-agent DAGs that pause for your review in Slack or email, confirm actions in-thread, and keep all agents in one thread per run.',
-      tag: 'Cron · Slack & Email',
+      alt: 'Conductor visual Flow editor with Research Analyst, QA Runner, schedule, AgentMail, and Slack Bot controls',
+      caption: '<strong>Flows &amp; Slack:</strong> Schedule multi-agent DAGs that pause for your review in Slack or email, confirm actions in-thread, and keep every agent in one thread per run.',
+      tag: 'Cron · Slack & Email threads',
     },
     cloud: {
       src: 'screenshots/remote-hosts-settings.png',
-      alt: 'Conductor Settings Remote hosts panel managing GCP and Mac Studio Cloud workers',
-      caption: '<strong>Cloud Hosts:</strong> Connect any Linux or macOS VM over SSH to offload long-running waves and sandbox fleets with live resource telemetry.',
-      tag: 'SSH · bring your own VM',
+      alt: 'Conductor Settings Remote hosts panel managing GCP-prod and Mac-Studio-Lab Cloud workers',
+      caption: '<strong>Remote Hosts:</strong> Connect any Linux or macOS VM over SSH to offload long-running waves and sandbox fleets with live CPU and memory telemetry.',
+      tag: 'SSH · GCP & Mac Studio',
     },
   };
 
   const img = document.getElementById('stage-image');
-  const caption = document.getElementById('stage-caption-text');
+  const caption = document.getElementById('stage-caption');
   const tag = document.getElementById('stage-tag');
-  const tabs = Array.from(document.querySelectorAll('.stage-tab'));
+  const tabs = Array.from(document.querySelectorAll('.showcase-tab'));
 
   tabs.forEach((tab) => {
     tab.addEventListener('click', () => {
