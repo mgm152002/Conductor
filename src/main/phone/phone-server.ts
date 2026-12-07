@@ -109,10 +109,12 @@ interface Turn { id: string; state: string; working: boolean; activity?: string;
 
 const SESSION_HMAC_KEY = randomBytes(32);
 const sha = (value: string): string => createHmac('sha256', SESSION_HMAC_KEY).update(value).digest('hex');
-const safeEqual = (a: string, b: string): boolean => timingSafeEqual(
-  createHmac('sha256', SESSION_HMAC_KEY).update(a).digest(),
-  createHmac('sha256', SESSION_HMAC_KEY).update(b).digest(),
-);
+const safeEqual = (a: string, b: string): boolean => {
+  const ba = Buffer.from(a, 'utf8');
+  const bb = Buffer.from(b, 'utf8');
+  if (ba.length !== bb.length) return false;
+  return timingSafeEqual(ba, bb);
+};
 const ALLOWED_MEM0_PATH = /^\/(?:health|memories(?:\/[a-zA-Z0-9_-]{1,128})?|v1\/memories(?:\/[a-zA-Z0-9_-]{1,128})?(?:\/search)?|search|reset)$/;
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
@@ -229,15 +231,19 @@ export class PhoneServer {
   private authorised(req: IncomingMessage): Session | undefined {
     this.prune();
     const header = req.headers.authorization ?? '';
-    const xApiKey = typeof req.headers['x-api-key'] === 'string' ? req.headers['x-api-key'] : '';
-    const token = header.startsWith('Bearer ') ? header.slice(7) : xApiKey;
-    if (token === '') return undefined;
-    const session = this.sessions.get(sha(token));
-    if (session !== undefined) {
-      session.lastSeen = this.now();
-      return session;
+    const bearer = header.startsWith('Bearer ') ? header.slice(7) : '';
+    if (bearer !== '') {
+      const session = this.sessions.get(sha(bearer));
+      if (session !== undefined) {
+        session.lastSeen = this.now();
+        return session;
+      }
+      if (this.matchesStaticToken(bearer)) {
+        return { hash: 'static', lastSeen: this.now(), label: (req.headers['user-agent'] ?? 'Remote').slice(0, 80) };
+      }
     }
-    if (this.matchesStaticToken(token)) {
+    const apiKeyHeader = req.headers['x-api-key'];
+    if (typeof apiKeyHeader === 'string' && apiKeyHeader !== '' && this.matchesStaticToken(apiKeyHeader)) {
       return { hash: 'static', lastSeen: this.now(), label: (req.headers['user-agent'] ?? 'Remote').slice(0, 80) };
     }
     return undefined;

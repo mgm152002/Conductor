@@ -17,13 +17,13 @@ export function encodeRpcValue(value: unknown): unknown {
   }
   if (Array.isArray(value)) return value.map(encodeRpcValue);
   if (isPlainObject(value)) {
-    const out: Record<string, unknown> = {};
+    const entries: Array<[string, unknown]> = [];
     for (const [k, v] of Object.entries(value)) {
       if (v !== undefined && !FORBIDDEN_KEYS.has(k)) {
-        Object.defineProperty(out, k, { value: encodeRpcValue(v), enumerable: true, writable: true, configurable: true });
+        entries.push([k, encodeRpcValue(v)]);
       }
     }
-    return out;
+    return Object.fromEntries(entries);
   }
   return value;
 }
@@ -35,12 +35,12 @@ export function decodeRpcValue(value: unknown): unknown {
     if (keys.length === 1 && keys[0] === U8_MARKER && typeof value[U8_MARKER] === 'string') {
       return new Uint8Array(Buffer.from(value[U8_MARKER], 'base64'));
     }
-    const out: Record<string, unknown> = {};
+    const entries: Array<[string, unknown]> = [];
     for (const [k, v] of Object.entries(value)) {
       if (FORBIDDEN_KEYS.has(k)) continue;
-      Object.defineProperty(out, k, { value: decodeRpcValue(v), enumerable: true, writable: true, configurable: true });
+      entries.push([k, decodeRpcValue(v)]);
     }
-    return out;
+    return Object.fromEntries(entries);
   }
   return value;
 }
