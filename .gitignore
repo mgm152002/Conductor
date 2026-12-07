@@ -35,3 +35,6 @@ npm-debug.log*
 
 # Test / coverage
 coverage/
+
+# Local social drafts
+linkedin post/
