@@ -3,6 +3,7 @@
 // Uint8Array / Buffer values (used by attachment uploads and file bytes).
 
 const U8_MARKER = '__conductorU8';
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
@@ -18,7 +19,9 @@ export function encodeRpcValue(value: unknown): unknown {
   if (isPlainObject(value)) {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value)) {
-      if (v !== undefined) out[k] = encodeRpcValue(v);
+      if (v !== undefined && !FORBIDDEN_KEYS.has(k)) {
+        Object.defineProperty(out, k, { value: encodeRpcValue(v), enumerable: true, writable: true, configurable: true });
+      }
     }
     return out;
   }
@@ -33,7 +36,10 @@ export function decodeRpcValue(value: unknown): unknown {
       return new Uint8Array(Buffer.from(value[U8_MARKER], 'base64'));
     }
     const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value)) out[k] = decodeRpcValue(v);
+    for (const [k, v] of Object.entries(value)) {
+      if (FORBIDDEN_KEYS.has(k)) continue;
+      Object.defineProperty(out, k, { value: decodeRpcValue(v), enumerable: true, writable: true, configurable: true });
+    }
     return out;
   }
   return value;

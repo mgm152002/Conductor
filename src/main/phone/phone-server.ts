@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
@@ -107,8 +107,14 @@ interface Watch { agentId: string; session: string; expires: number }
 interface TurnFile { id: string; name: string; mimeType?: string; sizeBytes?: number }
 interface Turn { id: string; state: string; working: boolean; activity?: string; files: TurnFile[]; messages: Array<{ role: 'user' | 'agent' | 'error'; text: string; html?: string; at: string }> }
 
-const sha = (value: string): string => createHash('sha256').update(value).digest('hex');
-const safeEqual = (a: string, b: string): boolean => timingSafeEqual(Buffer.from(sha(a)), Buffer.from(sha(b)));
+const SESSION_HMAC_KEY = randomBytes(32);
+const sha = (value: string): string => createHmac('sha256', SESSION_HMAC_KEY).update(value).digest('hex');
+const safeEqual = (a: string, b: string): boolean => timingSafeEqual(
+  createHmac('sha256', SESSION_HMAC_KEY).update(a).digest(),
+  createHmac('sha256', SESSION_HMAC_KEY).update(b).digest(),
+);
+const ALLOWED_MEM0_PATH = /^\/(?:health|memories(?:\/[a-zA-Z0-9_-]{1,128})?|v1\/memories(?:\/[a-zA-Z0-9_-]{1,128})?(?:\/search)?|search|reset)$/;
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
 export class PhoneServer {
   private server: Server | undefined;
@@ -709,15 +715,38 @@ export class PhoneServer {
       this.send(res, 503, { error: 'Mem0 is not configured on this host.' });
       return;
     }
+    let base: URL;
+    try {
+      base = new URL(endpoint.url);
+    } catch {
+      this.send(res, 502, { error: 'Invalid Mem0 endpoint.' });
+      return;
+    }
+    if (base.protocol !== 'http:' || !LOOPBACK_HOSTS.has(base.hostname)) {
+      this.send(res, 403, { error: 'Mem0 proxy only targets loopback endpoints.' });
+      return;
+    }
     const targetPath = url.pathname.slice('/api/mem0'.length) || '/';
-    const upstreamUrl = new URL(`${targetPath}${url.search}`, endpoint.url);
+    if (!ALLOWED_MEM0_PATH.test(targetPath)) {
+      this.send(res, 400, { error: 'Unsupported Mem0 endpoint path.' });
+      return;
+    }
+    const safeSearch = url.searchParams.toString();
+    const requestPath = safeSearch !== '' ? `${targetPath}?${safeSearch}` : targetPath;
     const headers: Record<string, string | string[] | undefined> = {
       ...req.headers,
-      host: upstreamUrl.host,
+      host: base.host,
       'x-api-key': endpoint.apiKey,
     };
     delete headers.authorization;
-    const upstream = httpRequest(upstreamUrl, { method: req.method ?? 'GET', headers }, (upRes) => {
+    const upstream = httpRequest({
+      protocol: base.protocol,
+      hostname: base.hostname,
+      port: base.port,
+      path: requestPath,
+      method: req.method ?? 'GET',
+      headers,
+    }, (upRes) => {
       res.writeHead(upRes.statusCode ?? 502, upRes.headers);
       upRes.pipe(res);
     });

@@ -49,27 +49,43 @@ export class FileSecretBackend implements KeychainReader, KeychainWriter {
     this.masterKeyOverride = options.masterKey;
   }
 
+  private readKeyFile(): Buffer {
+    const hex = readFileSync(this.keyPath, 'utf8').trim();
+    const buf = Buffer.from(hex, 'hex');
+    if (buf.length === 32) return buf;
+    throw new Error('Corrupt secrets.key file');
+  }
+
   private resolveKey(): Buffer {
     const envKey = this.masterKeyOverride ?? process.env['CONDUCTOR_SECRET_KEY'];
     if (envKey !== undefined && envKey.trim() !== '') {
       return deriveKey(envKey.trim());
     }
-    if (existsSync(this.keyPath)) {
-      const hex = readFileSync(this.keyPath, 'utf8').trim();
-      const buf = Buffer.from(hex, 'hex');
-      if (buf.length === 32) return buf;
-      throw new Error('Corrupt secrets.key file');
+    try {
+      return this.readKeyFile();
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
     }
     mkdirSync(dirname(this.keyPath), { recursive: true, mode: DIR_MODE });
     const generated = randomBytes(32);
-    writeFileSync(this.keyPath, `${generated.toString('hex')}\n`, { mode: FILE_MODE });
-    try { chmodSync(this.keyPath, FILE_MODE); } catch { /* best-effort */ }
-    return generated;
+    try {
+      writeFileSync(this.keyPath, `${generated.toString('hex')}\n`, { mode: FILE_MODE, flag: 'wx' });
+      try { chmodSync(this.keyPath, FILE_MODE); } catch { /* best-effort */ }
+      return generated;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'EEXIST') return this.readKeyFile();
+      throw err;
+    }
   }
 
   private loadVault(): VaultFile {
-    if (!existsSync(this.vaultPath)) return {};
-    const raw = readFileSync(this.vaultPath, 'utf8').trim();
+    let raw: string;
+    try {
+      raw = readFileSync(this.vaultPath, 'utf8').trim();
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return {};
+      throw err;
+    }
     if (raw === '') return {};
     const parsed = JSON.parse(raw) as unknown;
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
@@ -121,7 +137,6 @@ export class FileSecretBackend implements KeychainReader, KeychainWriter {
   }
 
   async remove(query: KeychainQuery): Promise<void> {
-    if (!existsSync(this.vaultPath)) return;
     const vault = this.loadVault();
     const id = keyId(query);
     if (!(id in vault)) return;
