@@ -95,6 +95,13 @@ export const TaskCreateRequest = z.object({
   }).optional(),
   /** Ids of attachments already ingested by the main process (max 10). */
   attachmentIds: AttachmentIdsSchema.optional(),
+  /** Optional Slack thread target so a Cloud host with send-only Slack credentials can stream & finalize replies directly (no secrets). */
+  slackReply: z.object({
+    threadTs: z.string().trim().min(1).max(60),
+    statusMessageTs: z.string().trim().min(1).max(60).optional(),
+    triggerMessageTs: z.string().trim().min(1).max(60).optional(),
+    agentName: z.string().trim().min(1).max(120),
+  }).optional(),
 });
 export const TaskCancelRequest = z.object({ id: z.string().uuid() });
 export const TaskEnqueueRequest = z.object({

@@ -23,6 +23,7 @@ import type { IpcTaskEventEmitter } from '../ipc/task-event-emitter';
 import { agentVolume, browserVolume, SHARED_VOLUME } from '../sandbox/sandbox-manager';
 import { openRemoteSandboxViewer } from '../sandbox/sandbox-viewer';
 import { shellQuote } from '../adapters/ssh-transport';
+import { responseText } from '../adapters/objective-cli-adapter';
 import { buildSshArgs, type SshTarget } from './ssh-provisioner';
 import type { RemoteConductorService } from './remote-conductor-service';
 
@@ -71,6 +72,13 @@ export interface DelegationDeps {
   dockerPath?: string;
 }
 
+export interface SlackReplyHandoff {
+  threadTs: string;
+  statusMessageTs?: string | undefined;
+  triggerMessageTs?: string | undefined;
+  agentName: string;
+}
+
 export interface DelegationResult {
   kind: 'project' | 'agent' | 'chat';
   hostId: string;
@@ -85,16 +93,25 @@ export class RemoteDelegationService {
   private readonly tarPath: string;
   private readonly dockerPath: string;
   private readonly targetsFile: string;
+  private readonly remoteThreadsFile: string;
   private targets: Record<string, string> = {};
   /** Maps local chat threadId -> remote chat threadId per host so follow-ups stay in one remote thread. */
   private readonly remoteChatThreads = new Map<string, string>();
+  /** Persisted map `${hostId}:${localThreadId}` -> last remote taskId so Cloud follow-ups chain via `parentTaskId` without resending thread history. */
+  private remoteTaskThreads: Record<string, string> = {};
+  /** Maps local delegated taskId -> remote Cloud task handle so cancellation/steering can stop the remote run. */
+  private readonly activeRemoteTasks = new Map<string, { hostId: string; remoteTaskId?: string }>();
+  /** Short cache of whether a Cloud host has Slack configured (for sleep-proof Cloud-side Slack streaming). */
+  private readonly remoteSlackCache = new Map<string, { configured: boolean; checkedAt: number }>();
 
   constructor(private readonly deps: DelegationDeps) {
     this.sshPath = deps.sshPath ?? '/usr/bin/ssh';
     this.tarPath = deps.tarPath ?? '/usr/bin/tar';
     this.dockerPath = deps.dockerPath ?? 'docker';
     this.targetsFile = join(deps.dataDir, 'delegation-targets.json');
+    this.remoteThreadsFile = join(deps.dataDir, 'remote-task-threads.json');
     this.loadTargets();
+    this.loadRemoteTaskThreads();
   }
 
   getDelegations(): Record<string, string> {
@@ -143,6 +160,35 @@ export class RemoteDelegationService {
     renameSync(tmp, this.targetsFile);
   }
 
+  private loadRemoteTaskThreads(): void {
+    if (!existsSync(this.remoteThreadsFile)) return;
+    try {
+      const parsed = JSON.parse(readFileSync(this.remoteThreadsFile, 'utf8')) as unknown;
+      if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+        const clean: Record<string, string> = {};
+        for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+          if (typeof v === 'string' && v.trim() !== '') clean[k] = v.trim();
+        }
+        this.remoteTaskThreads = clean;
+      }
+    } catch { /* start clean */ }
+  }
+
+  private setRemoteTaskThread(key: string, remoteTaskId: string): void {
+    delete this.remoteTaskThreads[key];
+    this.remoteTaskThreads[key] = remoteTaskId;
+    const keys = Object.keys(this.remoteTaskThreads);
+    if (keys.length > 500) {
+      for (const old of keys.slice(0, keys.length - 500)) delete this.remoteTaskThreads[old];
+    }
+    try {
+      mkdirSync(dirname(this.remoteThreadsFile), { recursive: true, mode: 0o700 });
+      const tmp = `${this.remoteThreadsFile}.${process.pid}.tmp`;
+      writeFileSync(tmp, JSON.stringify(this.remoteTaskThreads, null, 2), { mode: 0o600 });
+      renameSync(tmp, this.remoteThreadsFile);
+    } catch { /* best effort */ }
+  }
+
   /** Point local Mem0 at the Cloud host's `/api/mem0` proxy so Local & Cloud share live memory. */
   async linkSharedMemory(hostId: string): Promise<{ ok: boolean; url: string; detail?: string }> {
     const creds = this.deps.remoteConductor.getCredentials(hostId);
@@ -156,6 +202,25 @@ export class RemoteDelegationService {
     return { ok: true, url: mem0Url };
   }
 
+  /** Clear cached Slack readiness for a Cloud host (called when remote Slack credentials change). */
+  invalidateRemoteSlackCache(hostId: string): void {
+    this.remoteSlackCache.delete(hostId);
+  }
+
+  /** Check whether a Cloud host has Slack configured so it can stream & finalize Slack replies directly. */
+  async hasRemoteSlack(hostId: string): Promise<boolean> {
+    const hit = this.remoteSlackCache.get(hostId);
+    if (hit !== undefined && Date.now() - hit.checkedAt < 60_000) return hit.configured;
+    try {
+      const status = await this.deps.remoteConductor.callHost<{ configured?: boolean }>(hostId, 'slack.status');
+      const configured = status?.configured === true;
+      this.remoteSlackCache.set(hostId, { configured, checkedAt: Date.now() });
+      return configured;
+    } catch {
+      return false;
+    }
+  }
+
   /** Delegate a project / work thread with all project files & memories to a Cloud host. */
   async delegateProjectTask(input: {
     hostId: string;
@@ -166,6 +231,7 @@ export class RemoteDelegationService {
     agentId?: string | undefined;
     plan?: boolean | undefined;
     runOptions?: unknown;
+    slackReply?: SlackReplyHandoff | undefined;
   }): Promise<DelegationResult> {
     const creds = this.deps.remoteConductor.getCredentials(input.hostId);
     const workspace = this.deps.workspaces.get(input.workspaceId);
@@ -195,8 +261,14 @@ export class RemoteDelegationService {
     const memCount = await this.mirrorMemoriesToRemote(input.hostId, workspace.id, remoteWs.id);
     if (memCount > 0) syncedItems.push(`${memCount} project memor${memCount === 1 ? 'y' : 'ies'}`);
 
-    // 4. Only create a remote thread turn if carrying over an existing thread history or explicit objective
-    const history = input.threadId !== undefined ? this.threadContextPrefix(input.threadId, input.excludeTaskId) : '';
+    // 4. Only create a remote thread turn if carrying over an existing thread history or explicit objective.
+    //    Chain onto `parentTaskId` when this thread already exists on the Cloud host so we never resend
+    //    the entire thread history on every turn.
+    const threadKey = input.threadId !== undefined ? `${input.hostId}:${input.threadId}` : undefined;
+    const remoteParentTaskId = threadKey !== undefined ? this.remoteTaskThreads[threadKey] : undefined;
+    const history = remoteParentTaskId === undefined && input.threadId !== undefined
+      ? this.threadContextPrefix(input.threadId, input.excludeTaskId)
+      : '';
     const extra = input.objective?.trim() ?? '';
     const combined = [history, extra].filter(Boolean).join('\n\n');
     let remoteId = remoteWs.id;
@@ -204,11 +276,14 @@ export class RemoteDelegationService {
       const created = await this.deps.remoteConductor.callHost<{ id: string }>(input.hostId, 'task.create', {
         workspaceId: remoteWs.id,
         objective: combined,
+        ...(remoteParentTaskId !== undefined ? { parentTaskId: remoteParentTaskId } : {}),
         ...(input.agentId !== undefined ? { agentId: input.agentId } : {}),
         ...(input.plan === true ? { plan: true } : {}),
         ...(input.runOptions !== undefined ? { runOptions: input.runOptions } : {}),
+        ...(input.slackReply !== undefined ? { slackReply: input.slackReply } : {}),
       });
       remoteId = created.id;
+      if (threadKey !== undefined) this.setRemoteTaskThread(threadKey, created.id);
       if (history !== '') syncedItems.push('thread history');
     }
 
@@ -239,13 +314,18 @@ export class RemoteDelegationService {
     hostId: string;
     sandboxAgentId: string;
     objective?: string | undefined;
+    threadId?: string | undefined;
+    excludeTaskId?: string | undefined;
     agentId?: string | undefined;
     runOptions?: unknown;
+    slackReply?: SlackReplyHandoff | undefined;
   }): Promise<DelegationResult> {
     const creds = this.deps.remoteConductor.getCredentials(input.hostId);
     const localAgent = this.deps.sandboxAgents.get(input.sandboxAgentId);
     if (localAgent === undefined) throw new Error('Agent not found.');
     const syncedItems: string[] = [];
+    const threadKey = input.threadId !== undefined ? `${input.hostId}:${input.threadId}` : undefined;
+    const remoteParentTaskId = threadKey !== undefined ? this.remoteTaskThreads[threadKey] : undefined;
 
     // 1. Mirror SandboxAgent definition on the Cloud host (preferring CLIs that are signed in on that host)
     let orderedClis = localAgent.clis;
@@ -282,8 +362,9 @@ export class RemoteDelegationService {
     }
     syncedItems.push(`Agent definition (${localAgent.name})`);
 
-    // 2. Stream Docker named volumes (agent workspace, shared memory.md volume, browser profile) over SSH
-    if (creds.sshHost !== undefined) {
+    // 2. Stream Docker named volumes on initial delegation (skip on follow-ups in the same remote thread
+    //    so we don't overwrite files/browser state the Cloud agent created in earlier turns).
+    if (creds.sshHost !== undefined && remoteParentTaskId === undefined) {
       const target: SshTarget = { sshHost: creds.sshHost, sshPort: creds.sshPort, sshKeyPath: creds.sshKeyPath };
       const volumePairs: Array<[string, string, string]> = [
         [agentVolume(localAgent.id), agentVolume(remoteAgent.id), 'agent workspace volume'],
@@ -296,17 +377,27 @@ export class RemoteDelegationService {
       }
     }
 
-    // 3. Only launch a task if an objective was explicitly provided; otherwise agent + volumes are ready on Cloud
+    // 3. Only launch a task if an objective was explicitly provided; otherwise agent + volumes are ready on Cloud.
+    //    When continuing a delegated thread, pass `parentTaskId` so the Cloud host resumes the same
+    //    thread & provider session; if no remote parent is known yet (e.g. after a restart or mid-thread
+    //    `/delegate`), prepend prior local turns + assistant replies so the agent keeps full context.
     let remoteId = remoteAgent.id;
-    const objective = input.objective?.trim() ?? '';
-    if (objective !== '') {
+    const rawObjective = input.objective?.trim() ?? '';
+    if (rawObjective !== '') {
+      const history = remoteParentTaskId === undefined && input.threadId !== undefined
+        ? this.threadContextPrefix(input.threadId, input.excludeTaskId)
+        : '';
+      const objective = [history, rawObjective].filter(Boolean).join('\n\n');
       const created = await this.deps.remoteConductor.callHost<{ id: string }>(input.hostId, 'task.create', {
-        sandboxAgentId: remoteAgent.id,
+        ...(remoteParentTaskId !== undefined ? { parentTaskId: remoteParentTaskId } : { sandboxAgentId: remoteAgent.id }),
         objective,
         ...(input.agentId !== undefined ? { agentId: input.agentId } : {}),
         ...(input.runOptions !== undefined ? { runOptions: input.runOptions } : {}),
+        ...(input.slackReply !== undefined ? { slackReply: input.slackReply } : {}),
       });
       remoteId = created.id;
+      if (threadKey !== undefined) this.setRemoteTaskThread(threadKey, created.id);
+      if (history !== '') syncedItems.push('thread history');
     }
 
     return {
@@ -536,6 +627,7 @@ export class RemoteDelegationService {
       sandboxAgentId?: string | undefined;
       plan?: boolean | undefined;
       runOptions?: unknown;
+      slackReply?: SlackReplyHandoff | undefined;
     },
   ): Promise<Task> {
     const creds = this.deps.remoteConductor.getCredentials(hostId);
@@ -550,8 +642,29 @@ export class RemoteDelegationService {
     localTask = this.deps.stateMachine.transition({ taskId: localTask.id, to: 'RUNNING', eventPayload: { reason: `Running on Cloud (${creds.name})` } }).task;
     this.deps.taskEvents.emit('task.updated', localTask);
 
+    this.activeRemoteTasks.set(localTask.id, { hostId });
     void this.driveRemoteTask(hostId, localTask, input);
     return localTask;
+  }
+
+  /** Cancel a Cloud-delegated task both remotely and locally (used by /steer and task cancellation). */
+  async cancelDelegatedTask(localTaskId: string): Promise<boolean> {
+    const active = this.activeRemoteTasks.get(localTaskId);
+    if (active === undefined) return false;
+    this.activeRemoteTasks.delete(localTaskId);
+    if (active.remoteTaskId !== undefined) {
+      await this.deps.remoteConductor.callHost(active.hostId, 'task.cancel', { id: active.remoteTaskId }).catch(() => undefined);
+    }
+    const cur = this.deps.stateMachine.getTask(localTaskId);
+    if (cur !== undefined && !['COMPLETED', 'FAILED', 'CANCELLED'].includes(cur.state)) {
+      const settled = this.deps.stateMachine.transition({
+        taskId: localTaskId,
+        to: 'CANCELLED',
+        eventPayload: { reason: 'Cancelled delegated Cloud task' },
+      }).task;
+      this.deps.taskEvents.emit('task.updated', settled);
+    }
+    return true;
   }
 
   private async driveRemoteTask(
@@ -565,6 +678,7 @@ export class RemoteDelegationService {
       sandboxAgentId?: string | undefined;
       plan?: boolean | undefined;
       runOptions?: unknown;
+      slackReply?: SlackReplyHandoff | undefined;
     },
   ): Promise<void> {
     const creds = this.deps.remoteConductor.getCredentials(hostId);
@@ -583,8 +697,11 @@ export class RemoteDelegationService {
           hostId,
           sandboxAgentId: input.sandboxAgentId,
           objective: input.objective,
+          threadId: localTask.threadId ?? input.parentTaskId ?? localTask.id,
+          excludeTaskId: localTask.id,
           ...(input.agentId !== undefined ? { agentId: input.agentId } : {}),
           ...(input.runOptions !== undefined ? { runOptions: input.runOptions } : {}),
+          ...(input.slackReply !== undefined ? { slackReply: input.slackReply } : {}),
         });
         remoteTaskId = res.remoteId;
       } else {
@@ -592,13 +709,21 @@ export class RemoteDelegationService {
           hostId,
           workspaceId: input.workspaceId,
           objective: input.objective,
-          ...(input.parentTaskId !== undefined ? { threadId: localTask.threadId ?? input.parentTaskId, excludeTaskId: localTask.id } : {}),
+          threadId: localTask.threadId ?? input.parentTaskId ?? localTask.id,
+          excludeTaskId: localTask.id,
           ...(input.agentId !== undefined ? { agentId: input.agentId } : {}),
           ...(input.plan === true ? { plan: true } : {}),
           ...(input.runOptions !== undefined ? { runOptions: input.runOptions } : {}),
+          ...(input.slackReply !== undefined ? { slackReply: input.slackReply } : {}),
         });
         remoteTaskId = res.remoteId;
       }
+
+      if (!this.activeRemoteTasks.has(localTask.id) || this.deps.stateMachine.getTask(localTask.id)?.state === 'CANCELLED') {
+        await this.deps.remoteConductor.callHost(hostId, 'task.cancel', { id: remoteTaskId }).catch(() => undefined);
+        return;
+      }
+      this.activeRemoteTasks.set(localTask.id, { hostId, remoteTaskId });
 
       // Mirror remote task_steps and task_events verbatim into the local DB
       // so timeline.ts renders thinking, tool calls, streaming replies, and
@@ -721,8 +846,14 @@ export class RemoteDelegationService {
 
       for (let attempt = 0; attempt < 600; attempt += 1) {
         await new Promise((r) => setTimeout(r, 1_000));
+        if (!this.activeRemoteTasks.has(localTask.id) || this.deps.stateMachine.getTask(localTask.id)?.state === 'CANCELLED') {
+          return;
+        }
         const remoteTask = await syncRemoteDetails();
         if (remoteTask === undefined) continue;
+        if (!this.activeRemoteTasks.has(localTask.id) || this.deps.stateMachine.getTask(localTask.id)?.state === 'CANCELLED') {
+          return;
+        }
         if (['COMPLETED', 'FAILED', 'CANCELLED', 'BLOCKED'].includes(remoteTask.state)) {
           // One final pass to pick up any trailing flush events
           await syncRemoteDetails();
@@ -750,6 +881,8 @@ export class RemoteDelegationService {
         const failed = this.deps.stateMachine.transition({ taskId: localTask.id, to: 'FAILED', eventPayload: { reason: msg } }).task;
         this.deps.taskEvents.emit('task.updated', failed);
       } catch { /* already terminal */ }
+    } finally {
+      this.activeRemoteTasks.delete(localTask.id);
     }
   }
 
@@ -937,13 +1070,42 @@ export class RemoteDelegationService {
   private threadContextPrefix(threadId: string, excludeTaskId?: string): string {
     const rows = (excludeTaskId !== undefined
       ? this.deps.store.db.prepare(
-        'SELECT objective, state FROM tasks WHERE (id = ? OR thread_id = ?) AND id != ? ORDER BY created_at ASC LIMIT 8',
+        'SELECT id, objective, state FROM tasks WHERE (id = ? OR thread_id = ?) AND id != ? ORDER BY created_at ASC LIMIT 8',
       ).all(threadId, threadId, excludeTaskId)
       : this.deps.store.db.prepare(
-        'SELECT objective, state FROM tasks WHERE id = ? OR thread_id = ? ORDER BY created_at ASC LIMIT 8',
-      ).all(threadId, threadId)) as Array<{ objective: string; state: string }>;
+        'SELECT id, objective, state FROM tasks WHERE id = ? OR thread_id = ? ORDER BY created_at ASC LIMIT 8',
+      ).all(threadId, threadId)) as Array<{ id: string; objective: string; state: string }>;
     if (rows.length === 0) return '';
-    return `Earlier messages in this thread:\n${rows.map((r, i) => `${i + 1}. ${r.objective.slice(0, 400)}`).join('\n')}`;
+    const turns = rows.map((r, i) => {
+      const reply = this.taskAssistantReply(r.id);
+      const userLine = `${i + 1}. User: ${r.objective.slice(0, 1_500)}`;
+      return reply !== '' ? `${userLine}\n   Assistant: ${reply.slice(0, 3_000)}` : userLine;
+    });
+    return `Earlier conversation in this thread:\n${turns.join('\n\n')}`;
+  }
+
+  private taskAssistantReply(taskId: string): string {
+    try {
+      const events = this.deps.store.db.prepare(
+        `SELECT payload FROM task_events WHERE task_id = ? AND kind = 'stream'
+           AND json_extract(payload, '$.kind') = 'stdout'
+         ORDER BY rowid ASC`,
+      ).all(taskId) as Array<{ payload: string }>;
+      if (events.length === 0) return '';
+      const chunks: string[] = [];
+      for (const row of events) {
+        try {
+          const data = (JSON.parse(row.payload) as { data?: unknown }).data;
+          if (typeof data === 'string') chunks.push(data);
+        } catch { /* ignore malformed event */ }
+      }
+      const raw = chunks.join('\n').trim();
+      if (raw === '') return '';
+      const parsed = responseText(raw).trim();
+      return parsed !== '' ? parsed : raw;
+    } catch {
+      return '';
+    }
   }
 
   private async mirrorMemoriesToRemote(hostId: string, localWorkspaceId: string | undefined, remoteWorkspaceId: string | undefined): Promise<number> {

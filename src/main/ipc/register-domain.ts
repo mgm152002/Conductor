@@ -119,6 +119,13 @@ export interface DomainHandlerDeps {
   deleteProject?: (workspaceId: string) => Promise<ProjectDeletionResult>;
   /** Deletes a conversation thread and everything stored for its tasks. */
   deleteThread?: (threadId: string) => Promise<ThreadDeletionResult>;
+  /** Optional hook when a task is created with a Slack reply handoff target (used on Cloud hosts with send-only Slack credentials). */
+  onTaskSlackReply?: (task: Task, slackReply: {
+    threadTs: string;
+    statusMessageTs?: string | undefined;
+    triggerMessageTs?: string | undefined;
+    agentName: string;
+  }) => void;
   /** Optional hook to delegate task creation to a Cloud host while keeping the task in Local UI. */
   onTaskCreate?: (input: {
     workspaceId: string;
@@ -366,7 +373,14 @@ export function registerDomainHandlers(deps: DomainHandlerDeps): void {
         return delegated;
       }
       return deps.runner.create({workspaceId:resolvedWorkspaceId,objective:input.objective,...(input.attachmentIds ? {attachmentIds:input.attachmentIds}:{}),...(input.acceptanceCriteria ? {acceptanceCriteria:input.acceptanceCriteria}:{}),...(parentTaskId ? {parentTaskId}:{}),...(fork !== undefined ? {fork:true}:{}),...(agentId ? {agentId}:{}),...(input.plan === true && bindTo === undefined ? {plan:true}:{}),...(input.runOptions ? {runOptions:parseRunOptions(input.runOptions)}:{}),
-        ...(bindTo !== undefined && deps.sandboxAgents !== undefined ? { onCreated: (task: Task) => { deps.sandboxAgents!.bindThread(task.threadId ?? task.id, bindTo); } } : {})});
+        onCreated: (task: Task) => {
+          if (bindTo !== undefined && deps.sandboxAgents !== undefined) {
+            deps.sandboxAgents.bindThread(task.threadId ?? task.id, bindTo);
+          }
+          if (input.slackReply !== undefined) {
+            deps.onTaskSlackReply?.(task, input.slackReply);
+          }
+        }});
     },
   );
 
