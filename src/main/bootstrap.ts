@@ -33,7 +33,7 @@ import { WorkingStyleWriter } from './domain/working-style-writer';
 import { captureFinishedTask, composeStepWorkingStyle, isWatchedStep, recordAnsweredQuestion, safeWorkingStyleRunInput } from './domain/working-style-capture';
 import { startInterview as startWorkingStyleInterview } from './domain/working-style-interview';
 import { extractNoticed } from '@shared/working-style';
-import { GENERAL_WORKSPACE_ID, type Task } from '@shared/domain';
+import { GENERAL_WORKSPACE_ID, type AgentQuestionRequest, type Task } from '@shared/domain';
 import { FilesConnectorLifecycle } from './connectors/files-connector';
 import { createMemoryIngestionSink } from './connectors/memory-ingestion-sink';
 import { ConnectorRuntime } from './connectors/connector-runtime';
@@ -487,6 +487,8 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
   // transparently delegate work to a Cloud host while staying in the Local UI.
   // eslint-disable-next-line prefer-const
   let remoteDelegationRef: RemoteDelegationService | undefined;
+  // eslint-disable-next-line prefer-const
+  let remoteConductorRef: RemoteConductorService | undefined;
 
   const chat = new ChatService(
     store, registry, join(dataDir, 'chat-sandbox'),
@@ -815,12 +817,105 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
     listClis: () => registry.listAdapters().map((entry) => ({ id: entry.id, name: entry.name, available: entry.available })),
     workspaceId: () => sandboxAgents.agentWorkspaceId(),
     isWorkflowThread: (threadTs) => flows.handlesSlackThread(threadTs),
+    cancelTask: async (taskId) => {
+      const cancelledRemote = await remoteDelegationRef?.cancelDelegatedTask(taskId) ?? false;
+      if (!cancelledRemote) {
+        await orchestrator.cancelTask(taskId);
+        await runner.waitForIdle(taskId);
+      }
+    },
+    cloud: {
+      listHosts: () => (remoteConductorRef?.status().profiles ?? []).map((p) => ({ id: p.id, name: p.name, url: p.url })),
+      hasSlackHandoff: (hostId) => remoteDelegationRef?.hasRemoteSlack(hostId) ?? Promise.resolve(false),
+      createDelegatedTask: async (hostId, input) => {
+        if (remoteDelegationRef === undefined) throw new Error('Cloud delegation is not ready.');
+        return remoteDelegationRef.runDelegatedTask(hostId, input);
+      },
+      onThreadDelegated: (threadId, hostId) => {
+        remoteDelegationRef?.setDelegation(`thread:${threadId}`, hostId);
+      },
+    },
+    models: {
+      getCatalog: (cliId) => modelCatalogs.get(cliId),
+      listClisForAgent: (agentId) => sandboxAgents.get(agentId)?.clis ?? [],
+    },
+    resolveNotificationThread: (threadTs) => {
+      const taskId = slackBot.taskForThread(threadTs);
+      if (taskId === undefined) return undefined;
+      const task = stateMachine.getTask(taskId);
+      const agent = task !== undefined ? sandboxAgents.agentForTask(task) : undefined;
+      if (agent !== undefined) {
+        return { taskId, agentKind: 'sandbox', agentId: agent.id, agentName: agent.name };
+      }
+      return undefined;
+    },
+    questions: {
+      answer: (questionId, answers) => agentQuestions.answer(questionId, answers),
+      resolveAgent: (taskId, fallbackAgent) => {
+        const task = stateMachine.getTask(taskId);
+        const agent = task !== undefined ? sandboxAgents.agentForTask(task) : undefined;
+        if (agent !== undefined) return { kind: 'sandbox', id: agent.id, name: agent.name };
+        const cli = registry.listAdapters().find((a) => a.id === fallbackAgent);
+        return cli !== undefined ? { kind: 'cli', id: cli.id, name: cli.name } : undefined;
+      },
+    },
+    workflows: {
+      list: () => {
+        const dagEntries: Array<{ id: string; name: string; kind: 'workflow' }> = [];
+        try {
+          const dagRows = store.db.prepare(
+            'SELECT workflow_id, name FROM workflows ORDER BY version DESC, created_at DESC LIMIT 100',
+          ).all() as Array<{ workflow_id: string; name: string }>;
+          const seenDag = new Set<string>();
+          for (const row of dagRows) {
+            if (seenDag.has(row.workflow_id)) continue;
+            seenDag.add(row.workflow_id);
+            dagEntries.push({ id: row.workflow_id, name: row.name || row.workflow_id, kind: 'workflow' });
+          }
+        } catch { /* workflows table unavailable */ }
+        return [
+          ...flows.list().map((f) => ({ id: f.id, name: f.name, kind: 'flow' as const, ...(f.input ? { description: f.input.slice(0, 100) } : {}) })),
+          ...dagEntries,
+        ];
+      },
+      trigger: async (entry, input) => {
+        if (entry.kind === 'flow') {
+          const hostId = remoteDelegationRef?.resolveHost([`flow:${entry.id}`]);
+          if (hostId !== undefined && remoteDelegationRef !== undefined) {
+            const run = await remoteDelegationRef.runDelegatedFlow(hostId, entry.id, input);
+            const host = remoteConductorRef?.status().profiles.find((p) => p.id === hostId)?.name;
+            return { runId: run.id, status: run.status, ...(host !== undefined ? { host } : {}) };
+          }
+          const run = await flows.run(entry.id, 'manual', input);
+          return { runId: run.id, status: run.status };
+        }
+        const activeWs = workspaces.activeWorkspaceId() ?? ensureGeneralWorkspace();
+        const hostId = remoteDelegationRef?.resolveHost([`workflow:${entry.id}`]);
+        if (hostId !== undefined && remoteDelegationRef !== undefined) {
+          const run = await remoteDelegationRef.runDelegatedWorkflow(hostId, entry.id, undefined, activeWs);
+          const host = remoteConductorRef?.status().profiles.find((p) => p.id === hostId)?.name;
+          return { runId: run.id, status: run.state, ...(host !== undefined ? { host } : {}) };
+        }
+        const wf = workflows.get(entry.id);
+        const run = await runner.startWorkflow(wf, activeWs);
+        return { runId: run.id, status: run.state };
+      },
+    },
     attachments: {
       ingest: ({ name, bytes }) => attachments.ingestBytes({ name, bytes, mimeType: 'application/octet-stream' }, { allowDocuments: true }),
       discard: (id) => attachments.discard(id),
     },
   });
   slackBridge.setTaskCreator((input) => runner.create(input));
+  sandboxAgents.setSlackNotificationObserver((info) => {
+    slackBridge.registerNotificationThread({
+      threadTs: info.threadTs,
+      taskId: info.taskId,
+      agentKind: 'sandbox',
+      agentId: info.agentId,
+      agentName: info.agentName,
+    });
+  });
   slackBridge.setReplyReader((taskId) => {
     const task = stateMachine.getTask(taskId);
     if (task === undefined) return { text: '' };
@@ -835,9 +930,26 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
   // A group's parts that wait on another member start when that member's task ends.
   // The final state arrives as a task update (not when the step settles), so listen for it.
   taskEvents.subscribe((channel, payload) => {
+    if (channel === 'question.requested') {
+      const request = payload as AgentQuestionRequest | undefined;
+      if (request !== undefined && typeof request.id === 'string') {
+        void slackBridge.questionRequested(request).catch(() => undefined);
+      }
+      return;
+    }
+    if (channel === 'task.stream') {
+      const ev = payload as { taskId?: unknown; kind?: unknown } | undefined;
+      if (ev !== undefined && typeof ev.taskId === 'string') {
+        slackBridge.taskProgress(ev.taskId, typeof ev.kind === 'string' ? ev.kind : undefined);
+      }
+      return;
+    }
     if (channel !== 'task.updated') return;
     const task = payload as Task | undefined;
     if (task !== undefined && typeof task.id === 'string') {
+      if (task.state === 'RUNNING' || task.state === 'PLANNING' || task.state === 'CONTEXT_LOADING') {
+        slackBridge.taskProgress(task.id);
+      }
       void sandboxAgents.taskSettled(task).catch(() => undefined);
       void flows.taskSettled(task).catch(() => undefined);
       void slackBridge.taskSettled(task).catch(() => undefined);
@@ -943,6 +1055,9 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
     }),
     refreshUsageLimits: async () => { await Promise.all([quotaPolling.refresh(), modelPricing.refresh()]); },
     usageSummary: (input) => usageSummary(store, input, agentName, { adapters: registry.listAdapters(), pricing: modelPricing.priceFor, limitStatuses: quotaPolling.limitStatuses() }),
+    onTaskSlackReply: (task, slackReply) => {
+      slackBridge.attachRemoteSlackReply(task.id, slackReply);
+    },
     onTaskCreate: async (input) => {
       if (remoteDelegationRef === undefined) return undefined;
       if (input.parentTaskId !== undefined) {
@@ -1031,6 +1146,7 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
     checkCliStatus: (target) => remoteCliAuth.checkStatus(target),
   });
   remoteDelegationRef = remoteDelegation;
+  remoteConductorRef = remoteConductor;
   router.handle('remoteConductor.status', REMOTE_CONDUCTOR_SCHEMAS['remoteConductor.status'], () => remoteConductor.status(), { localOnly: true });
   router.handle('remoteConductor.connect', REMOTE_CONDUCTOR_SCHEMAS['remoteConductor.connect'], (_e, input) => remoteConductor.connect(input), { localOnly: true });
   router.handle('remoteConductor.connectSaved', REMOTE_CONDUCTOR_SCHEMAS['remoteConductor.connectSaved'], (_e, input) => remoteConductor.connectSaved(input.id), { localOnly: true });
@@ -1067,6 +1183,58 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
   router.handle('remoteConductor.sandboxStop', REMOTE_CONDUCTOR_SCHEMAS['remoteConductor.sandboxStop'], (_e, input) => remoteDelegation.stopCloudSandbox(input.hostId, input.agentId), { localOnly: true });
   router.handle('remoteConductor.sandboxClearBrowser', REMOTE_CONDUCTOR_SCHEMAS['remoteConductor.sandboxClearBrowser'], (_e, input) => remoteDelegation.clearCloudSandboxBrowser(input.hostId, input.agentId), { localOnly: true });
   router.handle('remoteConductor.sandboxWatch', REMOTE_CONDUCTOR_SCHEMAS['remoteConductor.sandboxWatch'], (_e, input) => remoteDelegation.watchCloudSandbox(input.hostId, input.agentId, input.label), { localOnly: true });
+  const fetchRemoteCredsStatus = async (hostId: string) => {
+    type RemoteSlackStatus = { configured?: boolean; channelId?: string; team?: string; sendOnly?: boolean; listening?: boolean };
+    type RemoteMailStatus = { configured?: boolean; inbox?: string; owner?: string };
+    const [remoteSlack, remoteMail] = await Promise.all([
+      remoteConductor.callHost<RemoteSlackStatus>(hostId, 'slack.status').catch((): RemoteSlackStatus => ({ configured: false })),
+      remoteConductor.callHost<RemoteMailStatus>(hostId, 'mail.status').catch((): RemoteMailStatus => ({ configured: false })),
+    ]);
+    return {
+      slack: {
+        configured: remoteSlack.configured === true,
+        ...(remoteSlack.channelId !== undefined ? { channelId: remoteSlack.channelId } : {}),
+        ...(remoteSlack.team !== undefined ? { team: remoteSlack.team } : {}),
+        ...(remoteSlack.sendOnly !== undefined ? { sendOnly: remoteSlack.sendOnly } : {}),
+        ...(remoteSlack.listening !== undefined ? { listening: remoteSlack.listening } : {}),
+      },
+      mail: {
+        configured: remoteMail.configured === true,
+        ...(remoteMail.inbox !== undefined ? { inbox: remoteMail.inbox } : {}),
+        ...(remoteMail.owner !== undefined ? { owner: remoteMail.owner } : {}),
+      },
+      localSlackAvailable: slackBot.sendOnlyCredentials() !== undefined,
+    };
+  };
+  router.handle('remoteConductor.credsStatus', REMOTE_CONDUCTOR_SCHEMAS['remoteConductor.credsStatus'], (_e, input) => fetchRemoteCredsStatus(input.id), { localOnly: true });
+  router.handle('remoteConductor.credsSetSlack', REMOTE_CONDUCTOR_SCHEMAS['remoteConductor.credsSetSlack'], async (_e, input) => {
+    const localCreds = input.useLocal === true ? slackBot.sendOnlyCredentials() : undefined;
+    const botToken = input.useLocal === true ? localCreds?.botToken : input.botToken?.trim();
+    const channelId = input.useLocal === true ? localCreds?.channelId : input.channelId?.trim();
+    if (!botToken || !channelId) {
+      throw new Error(input.useLocal === true ? 'Connect Slack locally first before syncing to a Cloud host.' : 'Provide both a Slack Bot Token (xoxb-) and Channel ID.');
+    }
+    await remoteConductor.callHost(input.id, 'slack.connect', {
+      botToken,
+      channelId,
+      sendOnly: input.sendOnly ?? true,
+    });
+    remoteDelegation.invalidateRemoteSlackCache(input.id);
+    return fetchRemoteCredsStatus(input.id);
+  }, { localOnly: true });
+  router.handle('remoteConductor.credsClearSlack', REMOTE_CONDUCTOR_SCHEMAS['remoteConductor.credsClearSlack'], async (_e, input) => {
+    await remoteConductor.callHost(input.id, 'slack.disconnect');
+    remoteDelegation.invalidateRemoteSlackCache(input.id);
+    return fetchRemoteCredsStatus(input.id);
+  }, { localOnly: true });
+  router.handle('remoteConductor.credsSetMail', REMOTE_CONDUCTOR_SCHEMAS['remoteConductor.credsSetMail'], async (_e, input) => {
+    await remoteConductor.callHost(input.id, 'mail.connect', { apiKey: input.apiKey, owner: input.owner });
+    return fetchRemoteCredsStatus(input.id);
+  }, { localOnly: true });
+  router.handle('remoteConductor.credsClearMail', REMOTE_CONDUCTOR_SCHEMAS['remoteConductor.credsClearMail'], async (_e, input) => {
+    await remoteConductor.callHost(input.id, 'mail.disconnect');
+    return fetchRemoteCredsStatus(input.id);
+  }, { localOnly: true });
   host.onBeforeQuit(() => { remoteConductor.disconnect(); remoteCliAuth.stopAll(); });
   registerIntegrationHandlers({
     router, registry, secrets: secretStore, mcp, cliMcp, sandboxes, phone, tiers, sandboxAgents, flows, mail: agentMail, slack: slackBot, deviceChrome, remote: remoteHosts, assistant, learning: selfLearning, learningLoop, learningCron, modelCatalogs, workingStyle, workingStyleWriter,

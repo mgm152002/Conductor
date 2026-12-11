@@ -205,7 +205,44 @@ export const REMOTE_CONDUCTOR_SCHEMAS = {
     agentId: z.string().trim().min(1).max(200),
     label: z.string().trim().max(120).optional(),
   }),
+  'remoteConductor.credsStatus': z.object({
+    id: z.string().trim().min(1).max(120),
+  }),
+  'remoteConductor.credsSetSlack': z.object({
+    id: z.string().trim().min(1).max(120),
+    useLocal: z.boolean().optional(),
+    botToken: z.string().trim().max(200).optional(),
+    channelId: z.string().trim().max(40).optional(),
+    sendOnly: z.boolean().optional(),
+  }),
+  'remoteConductor.credsClearSlack': z.object({
+    id: z.string().trim().min(1).max(120),
+  }),
+  'remoteConductor.credsSetMail': z.object({
+    id: z.string().trim().min(1).max(120),
+    apiKey: z.string().trim().min(8).max(200),
+    owner: z.string().trim().min(3).max(200),
+  }),
+  'remoteConductor.credsClearMail': z.object({
+    id: z.string().trim().min(1).max(120),
+  }),
 } as const;
+
+export interface RemoteHostCredentialsStatus {
+  slack: {
+    configured: boolean;
+    channelId?: string;
+    team?: string;
+    sendOnly?: boolean;
+    listening?: boolean;
+  };
+  mail: {
+    configured: boolean;
+    inbox?: string;
+    owner?: string;
+  };
+  localSlackAvailable: boolean;
+}
 
 export interface CloudHostSandboxStatus {
   hostId: string;
@@ -249,4 +286,9 @@ export interface RemoteConductorBridge {
   sandboxStop(hostId: string, agentId: string): Promise<void>;
   sandboxClearBrowser(hostId: string, agentId: string): Promise<void>;
   sandboxWatch(hostId: string, agentId: string, label?: string): Promise<void>;
+  credsStatus(id: string): Promise<RemoteHostCredentialsStatus>;
+  credsSetSlack(input: { id: string; useLocal?: boolean; botToken?: string; channelId?: string; sendOnly?: boolean }): Promise<RemoteHostCredentialsStatus>;
+  credsClearSlack(id: string): Promise<RemoteHostCredentialsStatus>;
+  credsSetMail(input: { id: string; apiKey: string; owner: string }): Promise<RemoteHostCredentialsStatus>;
+  credsClearMail(id: string): Promise<RemoteHostCredentialsStatus>;
 }

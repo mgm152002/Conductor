@@ -464,6 +464,11 @@ const conductor = {
     sandboxStop: (hostId, agentId) => invoke('remoteConductor.sandboxStop', { hostId, agentId }),
     sandboxClearBrowser: (hostId, agentId) => invoke('remoteConductor.sandboxClearBrowser', { hostId, agentId }),
     sandboxWatch: (hostId, agentId, label) => invoke('remoteConductor.sandboxWatch', { hostId, agentId, ...(label !== undefined ? { label } : {}) }),
+    credsStatus: (id) => invoke('remoteConductor.credsStatus', { id }),
+    credsSetSlack: (input) => invoke('remoteConductor.credsSetSlack', input),
+    credsClearSlack: (id) => invoke('remoteConductor.credsClearSlack', { id }),
+    credsSetMail: (input) => invoke('remoteConductor.credsSetMail', input),
+    credsClearMail: (id) => invoke('remoteConductor.credsClearMail', { id }),
   } satisfies RemoteConductorBridge,
   dataControl: {
     // User-configurable data-control settings (retention, indexing, sync),

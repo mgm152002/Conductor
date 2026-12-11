@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { RemoteCliId, RemoteCliStatusEntry, RemoteConductorProfile, RemoteConductorState } from '@shared/remote-conductor';
+import type { RemoteCliId, RemoteCliStatusEntry, RemoteConductorProfile, RemoteConductorState, RemoteHostCredentialsStatus } from '@shared/remote-conductor';
 import { useHostContextStore } from '../../stores/host-context-store';
 import { cn } from '../../lib/cn';
 import { Alert, Badge, Button, EmptyState, inputClassName } from '../ui/primitives';
@@ -59,6 +59,13 @@ export function RemoteHostsSettings(): React.JSX.Element {
   const [checkingCliId, setCheckingCliId] = useState<string | null>(null);
   const [syncingMcpId, setSyncingMcpId] = useState<string | null>(null);
   const [linkingMemId, setLinkingMemId] = useState<string | null>(null);
+  const [remoteCreds, setRemoteCreds] = useState<Record<string, RemoteHostCredentialsStatus>>({});
+  const [credsBusyId, setCredsBusyId] = useState<string | null>(null);
+  const [credsFormHostId, setCredsFormHostId] = useState<string | null>(null);
+  const [slackTokenDraft, setSlackTokenDraft] = useState('');
+  const [slackChannelDraft, setSlackChannelDraft] = useState('');
+  const [mailKeyDraft, setMailKeyDraft] = useState('');
+  const [mailOwnerDraft, setMailOwnerDraft] = useState('');
 
   const openRemoteDialog = useHostContextStore((s) => s.openDialog);
   const provision = useHostContextStore((s) => s.provision);
@@ -106,6 +113,105 @@ export function RemoteHostsSettings(): React.JSX.Element {
     }
   }, [authSession?.state, expandedId, state, drafts, probeCliStatus]);
 
+  const loadRemoteCreds = useCallback(async (hostId: string) => {
+    setCredsBusyId(hostId);
+    try {
+      const status = await window.conductor.remoteConductor.credsStatus(hostId);
+      setRemoteCreds((prev) => ({ ...prev, [hostId]: status }));
+    } catch { /* non-fatal if host offline */ } finally {
+      setCredsBusyId((cur) => (cur === hostId ? null : cur));
+    }
+  }, []);
+
+  async function syncRemoteSlackLocal(profile: RemoteConductorProfile): Promise<void> {
+    setCredsBusyId(profile.id);
+    setError(null);
+    setSavedNotice(null);
+    try {
+      const next = await window.conductor.remoteConductor.credsSetSlack({ id: profile.id, useLocal: true, sendOnly: true });
+      setRemoteCreds((prev) => ({ ...prev, [profile.id]: next }));
+      setSavedNotice(`Enabled send-only Slack streaming on ${profile.name}. Delegated threads now finish even if your laptop sleeps.`);
+    } catch (err) {
+      setError(clean(err));
+    } finally {
+      setCredsBusyId((cur) => (cur === profile.id ? null : cur));
+    }
+  }
+
+  async function saveRemoteSlackManual(profile: RemoteConductorProfile): Promise<void> {
+    setCredsBusyId(profile.id);
+    setError(null);
+    setSavedNotice(null);
+    try {
+      const next = await window.conductor.remoteConductor.credsSetSlack({
+        id: profile.id,
+        botToken: slackTokenDraft.trim(),
+        channelId: slackChannelDraft.trim(),
+        sendOnly: true,
+      });
+      setRemoteCreds((prev) => ({ ...prev, [profile.id]: next }));
+      setSlackTokenDraft('');
+      setSlackChannelDraft('');
+      setCredsFormHostId(null);
+      setSavedNotice(`Saved send-only Slack credentials on ${profile.name}.`);
+    } catch (err) {
+      setError(clean(err));
+    } finally {
+      setCredsBusyId((cur) => (cur === profile.id ? null : cur));
+    }
+  }
+
+  async function clearRemoteSlack(profile: RemoteConductorProfile): Promise<void> {
+    setCredsBusyId(profile.id);
+    setError(null);
+    setSavedNotice(null);
+    try {
+      const next = await window.conductor.remoteConductor.credsClearSlack(profile.id);
+      setRemoteCreds((prev) => ({ ...prev, [profile.id]: next }));
+      setSavedNotice(`Removed Slack credentials from ${profile.name}.`);
+    } catch (err) {
+      setError(clean(err));
+    } finally {
+      setCredsBusyId((cur) => (cur === profile.id ? null : cur));
+    }
+  }
+
+  async function saveRemoteMail(profile: RemoteConductorProfile): Promise<void> {
+    setCredsBusyId(profile.id);
+    setError(null);
+    setSavedNotice(null);
+    try {
+      const next = await window.conductor.remoteConductor.credsSetMail({
+        id: profile.id,
+        apiKey: mailKeyDraft.trim(),
+        owner: mailOwnerDraft.trim(),
+      });
+      setRemoteCreds((prev) => ({ ...prev, [profile.id]: next }));
+      setMailKeyDraft('');
+      setMailOwnerDraft('');
+      setSavedNotice(`Saved AgentMail credentials on ${profile.name}.`);
+    } catch (err) {
+      setError(clean(err));
+    } finally {
+      setCredsBusyId((cur) => (cur === profile.id ? null : cur));
+    }
+  }
+
+  async function clearRemoteMail(profile: RemoteConductorProfile): Promise<void> {
+    setCredsBusyId(profile.id);
+    setError(null);
+    setSavedNotice(null);
+    try {
+      const next = await window.conductor.remoteConductor.credsClearMail(profile.id);
+      setRemoteCreds((prev) => ({ ...prev, [profile.id]: next }));
+      setSavedNotice(`Removed AgentMail credentials from ${profile.name}.`);
+    } catch (err) {
+      setError(clean(err));
+    } finally {
+      setCredsBusyId((cur) => (cur === profile.id ? null : cur));
+    }
+  }
+
   function toggleExpand(profile: RemoteConductorProfile): void {
     setSavedNotice(null);
     setError(null);
@@ -117,6 +223,9 @@ export function RemoteHostsSettings(): React.JSX.Element {
     setExpandedId(profile.id);
     if (profile.sshHost !== undefined && cliStatuses[profile.id] === undefined) {
       void probeCliStatus(profile);
+    }
+    if (remoteCreds[profile.id] === undefined) {
+      void loadRemoteCreds(profile.id);
     }
   }
 
@@ -619,6 +728,142 @@ export function RemoteHostsSettings(): React.JSX.Element {
                             ) : null}
                           </div>
                         ) : null}
+                      </div>
+
+                      {/* Remote Credentials (Sleep-proof Send-Only Slack & Mail) */}
+                      <div className="flex flex-col gap-2 rounded-lg border border-border/50 bg-card/30 p-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="text-[11px] font-medium text-foreground">Remote credentials</span>
+                            <span className="text-[10px] text-muted-foreground">Stored on this Cloud host for sleep-proof Slack streaming</span>
+                          </div>
+                          <Button size="xs" variant="ghost" disabled={credsBusyId === profile.id} onClick={() => { void loadRemoteCreds(profile.id); }}>
+                            {credsBusyId === profile.id ? <Spinner size={10} /> : <RotateIcon size={10} />}
+                            Refresh
+                          </Button>
+                        </div>
+
+                        {(() => {
+                          const creds = remoteCreds[profile.id];
+                          const slackCfg = creds?.slack;
+                          const mailCfg = creds?.mail;
+                          const busy = credsBusyId === profile.id;
+                          return (
+                            <div className="flex flex-col gap-2">
+                              {/* Slack row */}
+                              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/40 bg-background/50 px-2.5 py-2">
+                                <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs">
+                                  <span className="font-medium text-foreground">Slack</span>
+                                  {slackCfg?.configured ? (
+                                    <Badge tone="success">
+                                      {slackCfg.sendOnly ? 'Send-only' : 'Connected'}
+                                      {slackCfg.channelId ? ` · ${slackCfg.channelId}` : ''}
+                                    </Badge>
+                                  ) : (
+                                    <Badge>Not set</Badge>
+                                  )}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {creds?.localSlackAvailable ? (
+                                    <Button size="xs" variant="outline" disabled={busy} onClick={() => { void syncRemoteSlackLocal(profile); }}>
+                                      Sync local (send-only)
+                                    </Button>
+                                  ) : null}
+                                  <Button
+                                    size="xs"
+                                    variant="ghost"
+                                    disabled={busy}
+                                    onClick={() => { setCredsFormHostId((cur) => (cur === `slack:${profile.id}` ? null : `slack:${profile.id}`)); }}
+                                  >
+                                    {slackCfg?.configured ? 'Replace' : 'Set token'}
+                                  </Button>
+                                  {slackCfg?.configured ? (
+                                    <Button size="xs" variant="ghost" className="text-destructive-foreground" disabled={busy} onClick={() => { void clearRemoteSlack(profile); }}>
+                                      Revoke
+                                    </Button>
+                                  ) : null}
+                                </div>
+                              </div>
+
+                              {credsFormHostId === `slack:${profile.id}` ? (
+                                <div className="grid grid-cols-1 gap-2 rounded-md border border-border/50 bg-background/70 p-2 sm:grid-cols-2">
+                                  <input
+                                    type="password"
+                                    className={`${inputClassName} font-mono text-xs`}
+                                    value={slackTokenDraft}
+                                    onChange={(e) => { setSlackTokenDraft(e.target.value); }}
+                                    placeholder="Slack Bot Token (xoxb-...)"
+                                    autoComplete="off"
+                                  />
+                                  <div className="flex gap-1.5">
+                                    <input
+                                      className={`${inputClassName} flex-1 font-mono text-xs`}
+                                      value={slackChannelDraft}
+                                      onChange={(e) => { setSlackChannelDraft(e.target.value); }}
+                                      placeholder="Channel ID (C0123456789)"
+                                      spellCheck={false}
+                                    />
+                                    <Button size="xs" variant="primary" disabled={busy || !slackTokenDraft.trim() || !slackChannelDraft.trim()} onClick={() => { void saveRemoteSlackManual(profile); }}>
+                                      Save
+                                    </Button>
+                                  </div>
+                                </div>
+                              ) : null}
+
+                              {/* AgentMail row */}
+                              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/40 bg-background/50 px-2.5 py-2">
+                                <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs">
+                                  <span className="font-medium text-foreground">AgentMail</span>
+                                  {mailCfg?.configured ? (
+                                    <Badge tone="success">{mailCfg.inbox ?? mailCfg.owner ?? 'Connected'}</Badge>
+                                  ) : (
+                                    <Badge>Not set</Badge>
+                                  )}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <Button
+                                    size="xs"
+                                    variant="ghost"
+                                    disabled={busy}
+                                    onClick={() => { setCredsFormHostId((cur) => (cur === `mail:${profile.id}` ? null : `mail:${profile.id}`)); }}
+                                  >
+                                    {mailCfg?.configured ? 'Replace' : 'Set key'}
+                                  </Button>
+                                  {mailCfg?.configured ? (
+                                    <Button size="xs" variant="ghost" className="text-destructive-foreground" disabled={busy} onClick={() => { void clearRemoteMail(profile); }}>
+                                      Revoke
+                                    </Button>
+                                  ) : null}
+                                </div>
+                              </div>
+
+                              {credsFormHostId === `mail:${profile.id}` ? (
+                                <div className="grid grid-cols-1 gap-2 rounded-md border border-border/50 bg-background/70 p-2 sm:grid-cols-2">
+                                  <input
+                                    type="password"
+                                    className={`${inputClassName} font-mono text-xs`}
+                                    value={mailKeyDraft}
+                                    onChange={(e) => { setMailKeyDraft(e.target.value); }}
+                                    placeholder="AgentMail API key"
+                                    autoComplete="off"
+                                  />
+                                  <div className="flex gap-1.5">
+                                    <input
+                                      className={`${inputClassName} flex-1 font-mono text-xs`}
+                                      value={mailOwnerDraft}
+                                      onChange={(e) => { setMailOwnerDraft(e.target.value); }}
+                                      placeholder="Owner email"
+                                      spellCheck={false}
+                                    />
+                                    <Button size="xs" variant="primary" disabled={busy || !mailKeyDraft.trim() || !mailOwnerDraft.trim()} onClick={() => { void saveRemoteMail(profile); }}>
+                                      Save
+                                    </Button>
+                                  </div>
+                                </div>
+                              ) : null}
+                            </div>
+                          );
+                        })()}
                       </div>
 
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
