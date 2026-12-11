@@ -230,9 +230,15 @@ export class SandboxAgentService {
 
   /** Tasks outside group chats that should share one sandbox (a workflow's steps). */
   private runThreadBridge: { get(taskId: string): RunThreadContext | undefined; record(taskId: string, patch: Partial<RunThreadState>): void } | undefined;
+  private slackNotificationObserver: ((info: { threadTs: string; taskId: string; agentId: string; agentName: string }) => void) | undefined;
 
   setRunThread(bridge: { get(taskId: string): RunThreadContext | undefined; record(taskId: string, patch: Partial<RunThreadState>): void }): void {
     this.runThreadBridge = bridge;
+  }
+
+  /** Notified whenever a sandbox agent posts a Slack message via `slack_send`, so Slack replies can route back to it. */
+  setSlackNotificationObserver(observer: (info: { threadTs: string; taskId: string; agentId: string; agentName: string }) => void): void {
+    this.slackNotificationObserver = observer;
   }
 
   setSandboxScope(scope: (taskId: string) => { key: string; name: string; label: string } | undefined): void {
@@ -758,7 +764,7 @@ export class SandboxAgentService {
       lockOwner: { id: task.id, name: agent.name },
       ...(this.deps.mem0 !== undefined ? { memory: agentMemory(this.deps.mem0, agent.id) } : {}),
       ...(this.deps.mail?.status().configured === true ? { mail: this.mailFor(task.id) } : {}),
-      ...(this.deps.slack?.status().configured === true ? { slack: this.slackFor(task.id, !noSandbox && tools.includes('files') ? sandbox : undefined) } : {}),
+      ...(this.deps.slack?.status().configured === true ? { slack: this.slackFor(task.id, { id: agent.id, name: agent.name }, !noSandbox && tools.includes('files') ? sandbox : undefined) } : {}),
       ...(sandboxKey.startsWith(GROUP_KEY_PREFIX) ? { workspaceIsShared: true } : {}),
       returnFile: async (input, endpoint) => {
         const bytes = await readSandboxFile(endpoint, input.path);
@@ -880,7 +886,11 @@ export class SandboxAgentService {
     };
   }
 
-  private slackFor(taskId: string, sandbox?: () => Promise<SandboxEndpoint>): NonNullable<import('./sandbox-gateway').GatewaySessionConfig['slack']> {
+  private slackFor(
+    taskId: string,
+    agent: { id: string; name: string },
+    sandbox?: () => Promise<SandboxEndpoint>,
+  ): NonNullable<import('./sandbox-gateway').GatewaySessionConfig['slack']> {
     const slack = this.deps.slack!;
     const line = (m: import('./slack-bot').SlackMessage): string => `${m.at} · ${m.botId !== '' ? 'bot' : m.userId} · ${m.text}`;
     return {
@@ -897,6 +907,14 @@ export class SandboxAgentService {
         });
         if (sent.threadTs !== '') {
           this.runThreadBridge?.record(taskId, { slackThreadTs: sent.threadTs });
+          try {
+            this.slackNotificationObserver?.({
+              threadTs: sent.threadTs,
+              taskId,
+              agentId: agent.id,
+              agentName: agent.name,
+            });
+          } catch { /* observer never blocks agent sends */ }
         }
         return sent.summary;
       },

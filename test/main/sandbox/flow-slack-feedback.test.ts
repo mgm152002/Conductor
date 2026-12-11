@@ -269,10 +269,12 @@ describe('SlackAgentBridge (interact with any agent via Slack)', () => {
         expect(new Headers(init?.headers).get('authorization')).toBe('Bearer xoxb-test');
         return new Response('hello');
       }
-      if (url.endsWith('/chat.postMessage')) {
-        posted.push(JSON.parse(String(init?.body)));
+      if (url.endsWith('/chat.postMessage') || url.endsWith('/chat.update')) {
+        const payload = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        posted.push({ ...payload, ...(payload['thread_ts'] === undefined ? { thread_ts: threadTs } : {}) });
         return ok({ ts: '1700000011.000100' });
       }
+      if (url.endsWith('/reactions.add') || url.endsWith('/reactions.remove')) return ok({});
       if (url.endsWith('/files.getUploadURLExternal')) {
         const form = new URLSearchParams(String(init?.body));
         const name = form.get('filename');
@@ -316,10 +318,11 @@ describe('SlackAgentBridge (interact with any agent via Slack)', () => {
     expect(create).toHaveBeenCalledWith(expect.objectContaining({ attachmentIds: ['input-id'], objective: expect.stringMatching(/attached files/i) }));
     await bridge.taskSettled({ id: task.id, state: 'COMPLETED' });
 
-    const message = posted.find((item) => typeof item['markdown_text'] === 'string');
+    const message = posted.find((item) => typeof item['text'] === 'string' && String(item['text']).includes('Results'));
     expect(message).toMatchObject({ channel, thread_ts: threadTs });
-    expect(message?.['markdown_text']).toContain('# Results\n\n**Done.**\n\n| Name | Value |');
-    expect(message?.['markdown_text']).not.toContain('```artifact');
+    expect(message?.['text']).toContain('*Results*\n\n*Done.*');
+    expect(message?.['text']).toContain('Name   | Value\n-------+------\nSample | 42');
+    expect(message?.['text']).not.toContain('```artifact');
     expect(uploaded).toEqual(expect.arrayContaining(['name,value\nSample,42', 'returned file']));
     expect(shared.flatMap((item) => item['files'])).toEqual(expect.arrayContaining([
       { id: 'report.csv', title: 'report.csv' }, { id: 'returned.txt', title: 'returned.txt' },
@@ -344,13 +347,23 @@ describe('SlackAgentBridge (interact with any agent via Slack)', () => {
 
   it('routes Slack messages to any agent, keeps thread continuity, and skips workflow threads', async () => {
     const posted: Array<{ text: string; thread_ts?: string }> = [];
+    const threadByTs = new Map<string, string>();
     const fakeFetch = vi.fn(async (input: string | URL, init?: RequestInit) => {
       const url = String(input);
       const body = typeof init?.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : undefined;
       if (url.endsWith('/auth.test')) return new Response(JSON.stringify({ ok: true, user_id: 'U_BOT', team: 'Acme' }));
       if (url.endsWith('/chat.postMessage')) {
-        posted.push({ text: String(body?.['markdown_text'] ?? body?.['text'] ?? ''), ...(typeof body?.['thread_ts'] === 'string' ? { thread_ts: body['thread_ts'] } : {}) });
-        return new Response(JSON.stringify({ ok: true, ts: '1700000099.000100' }));
+        const ts = '1700000099.000100';
+        const t = typeof body?.['thread_ts'] === 'string' ? body['thread_ts'] : undefined;
+        if (t !== undefined) threadByTs.set(ts, t);
+        posted.push({ text: String(body?.['markdown_text'] ?? body?.['text'] ?? ''), ...(t !== undefined ? { thread_ts: t } : {}) });
+        return new Response(JSON.stringify({ ok: true, ts }));
+      }
+      if (url.endsWith('/chat.update')) {
+        const ts = typeof body?.['ts'] === 'string' ? body['ts'] : '';
+        const t = threadByTs.get(ts);
+        posted.push({ text: String(body?.['markdown_text'] ?? body?.['text'] ?? ''), ...(t !== undefined ? { thread_ts: t } : {}) });
+        return new Response(JSON.stringify({ ok: true, ts }));
       }
       return new Response(JSON.stringify({ ok: true }));
     }) as unknown as typeof fetch;
