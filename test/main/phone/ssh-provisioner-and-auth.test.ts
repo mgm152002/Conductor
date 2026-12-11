@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildSshArgs, cliInstallScript } from '@main/remote-conductor/ssh-provisioner';
+import { buildSshArgs, cliInstallScript, isAsarPath } from '@main/remote-conductor/ssh-provisioner';
 import {
   extractAuthUrl,
   extractCallbackPort,
@@ -31,6 +31,14 @@ describe('SSH provisioner helpers', () => {
     expect(cliInstallScript('antigravity', 'Darwin')).toContain('brew install --cask antigravity-cli');
     expect(cliInstallScript('antigravity', 'Linux')).toContain('https://antigravity.google/cli/install.sh');
     expect(cliInstallScript('kiro', 'Linux')).toContain('cli.kiro.dev/install');
+  });
+
+  it('detects packaged Electron .asar paths so bundle upload stages them first', () => {
+    expect(isAsarPath('/Applications/Conductor.app/Contents/Resources/app.asar')).toBe(true);
+    expect(isAsarPath('/Applications/Conductor.app/Contents/Resources/app.asar/out/main')).toBe(true);
+    expect(isAsarPath('C:\\Program Files\\Conductor\\resources\\app.asar')).toBe(true);
+    expect(isAsarPath('/Users/manoj/Desktop/Conductor-repo')).toBe(false);
+    expect(isAsarPath('/Users/manoj/Desktop/Conductor-repo/app.asar.unpacked')).toBe(false);
   });
 });
 

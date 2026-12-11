@@ -1,7 +1,8 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import type { RemoteCliId, RemoteProvisionInput, RemoteProvisionStatus } from '@shared/remote-conductor';
 import { assertSshHost, shellQuote } from '../adapters/ssh-transport';
 import { SANDBOX_IMAGE } from '../sandbox/sandbox-manager';
@@ -76,6 +77,28 @@ export function cliBinaryName(cli: RemoteCliId): string {
     case 'antigravity': return 'agy';
     case 'kiro': return 'kiro-cli';
   }
+}
+
+export function isAsarPath(targetPath: string): boolean {
+  return /(?:^|[\\/])[^\\/]+\.asar(?:$|[\\/])/i.test(targetPath);
+}
+
+/**
+ * Recursively copy a file or directory using standard Node `fs` APIs so it works
+ * transparently when `src` lives inside an Electron `app.asar` archive (which
+ * external binaries like `tar` cannot `chdir` into).
+ */
+function copyTreeFromFs(src: string, dest: string): void {
+  const stats = statSync(src);
+  if (stats.isDirectory()) {
+    mkdirSync(dest, { recursive: true });
+    for (const entry of readdirSync(src, { withFileTypes: true })) {
+      copyTreeFromFs(join(src, entry.name), join(dest, entry.name));
+    }
+    return;
+  }
+  mkdirSync(dirname(dest), { recursive: true });
+  writeFileSync(dest, readFileSync(src));
 }
 
 function resolveAppRoot(override?: string): string {
@@ -304,22 +327,57 @@ export class SshProvisioner {
       if (existsSync(join(appRoot, 'package-lock.json'))) files.push('package-lock.json');
       if (existsSync(join(appRoot, '.npmrc'))) files.push('.npmrc');
       if (existsSync(join(appRoot, 'services', 'mem0'))) files.push('services/mem0');
-      const tar = spawn(this.tarPath, ['-czf', '-', '-C', appRoot, ...files], { stdio: ['ignore', 'pipe', 'pipe'] });
+
+      let stagingDir: string | undefined;
+      let tarRoot = appRoot;
+      const cleanup = (): void => {
+        if (stagingDir !== undefined) {
+          try { rmSync(stagingDir, { recursive: true, force: true }); } catch { /* ignore */ }
+          stagingDir = undefined;
+        }
+      };
+
+      // Packaged Electron apps load from `.../Resources/app.asar`, which Node's
+      // patched `fs` can read but external `tar` cannot `chdir` into. Stage the
+      // bundle files into a real temporary directory before tarring.
+      if (isAsarPath(appRoot)) {
+        try {
+          stagingDir = mkdtempSync(join(tmpdir(), 'conductor-bundle-'));
+          for (const rel of files) {
+            copyTreeFromFs(join(appRoot, rel), join(stagingDir, rel));
+          }
+          tarRoot = stagingDir;
+        } catch (err) {
+          cleanup();
+          reject(err);
+          return;
+        }
+      }
+
+      const tar = spawn(this.tarPath, ['-czf', '-', '-C', tarRoot, ...files], { stdio: ['ignore', 'pipe', 'pipe'] });
       const sshArgs = buildSshArgs(target, ['-T']);
       sshArgs.push('mkdir -p "$HOME/conductor-remote" && tar -xzf - -C "$HOME/conductor-remote"');
       const ssh = spawn(this.sshPath, sshArgs, { stdio: ['pipe', 'pipe', 'pipe'] });
       this.trackChild(job.id, tar);
       this.trackChild(job.id, ssh);
       let errText = '';
+      let settled = false;
+      const finish = (err?: Error): void => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (err !== undefined) reject(err);
+        else resolvePromise();
+      };
       tar.stdout.pipe(ssh.stdin);
       tar.stderr.on('data', (c: Buffer) => { errText += c.toString('utf8'); });
       ssh.stderr.on('data', (c: Buffer) => { errText += c.toString('utf8'); });
       ssh.stdout.on('data', (c: Buffer) => { this.log(job, c.toString('utf8')); });
-      tar.once('error', reject);
-      ssh.once('error', reject);
+      tar.once('error', (err) => finish(err));
+      ssh.once('error', (err) => finish(err));
       ssh.once('close', (code) => {
-        if (code === 0) resolvePromise();
-        else reject(new Error(errText.trim() || `Bundle upload failed (exit ${String(code)})`));
+        if (code === 0) finish();
+        else finish(new Error(errText.trim() || `Bundle upload failed (exit ${String(code)})`));
       });
     });
   }
