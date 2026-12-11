@@ -97,6 +97,7 @@ export const INTEGRATION_SCHEMAS = {
     channelId: z.string().trim().min(5).max(40),
     appToken: z.string().trim().max(200).optional(),
     ownerUserId: z.string().trim().max(40).optional(),
+    sendOnly: z.boolean().optional(),
   }),
   'slack.disconnect': z.void(),
   'agents.group.create': z.object({ name: z.string().max(60), agentIds: z.array(uuid).min(2).max(12) }),
@@ -272,8 +273,8 @@ export interface IntegrationsBridge {
     disconnect(): Promise<void>;
   };
   slack: {
-    status(): Promise<{ configured: boolean; channelId?: string; team?: string; botUserId?: string; ownerUserId?: string; socketMode: boolean; listening: boolean }>;
-    connect(input: IntegrationRequest<'slack.connect'>): Promise<{ configured: boolean; channelId?: string; team?: string; botUserId?: string; ownerUserId?: string; socketMode: boolean; listening: boolean }>;
+    status(): Promise<{ configured: boolean; channelId?: string; team?: string; botUserId?: string; ownerUserId?: string; sendOnly?: boolean; socketMode: boolean; listening: boolean }>;
+    connect(input: IntegrationRequest<'slack.connect'>): Promise<{ configured: boolean; channelId?: string; team?: string; botUserId?: string; ownerUserId?: string; sendOnly?: boolean; socketMode: boolean; listening: boolean }>;
     disconnect(): Promise<void>;
   };
   /** Conductor's own Chrome on this Mac, which agents can browse with. */

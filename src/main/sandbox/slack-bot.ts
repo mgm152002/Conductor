@@ -1,7 +1,7 @@
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { MAX_ATTACHMENT_BYTES } from '@shared/attachments';
-import { prepareSlackReply, slackMarkdownChunks, type SlackUpload } from './slack-reply';
+import { markdownToSlackMrkdwn, prepareSlackReply, slackMarkdownChunks, type SlackUpload } from './slack-reply';
 
 // SlackBot connects a user-created Slack bot (Bot Token xoxb-... + Channel ID,
 // plus optional App-Level Token xapp-... for live Socket Mode) so workflow
@@ -31,6 +31,7 @@ interface Saved {
   channelId: string;
   appToken?: string;
   ownerUserId?: string;
+  sendOnly?: boolean;
   botUserId: string;
   team?: string;
   /** task id -> Slack thread_ts values it posted in */
@@ -43,6 +44,7 @@ export interface SlackStatus {
   team?: string;
   botUserId?: string;
   ownerUserId?: string;
+  sendOnly?: boolean;
   socketMode: boolean;
   listening: boolean;
 }
@@ -52,6 +54,8 @@ export interface SlackConnectInput {
   channelId: string;
   appToken?: string | undefined;
   ownerUserId?: string | undefined;
+  /** When true, only sends/updates messages via HTTPS API — never opens Socket Mode or listens for incoming messages. */
+  sendOnly?: boolean | undefined;
 }
 
 export interface SlackSendResult {
@@ -115,8 +119,9 @@ export class SlackBot {
         this.saved = {
           botToken: value.botToken,
           channelId: value.channelId,
-          ...(typeof value.appToken === 'string' && value.appToken !== '' ? { appToken: value.appToken } : {}),
+          ...(typeof value.appToken === 'string' && value.appToken !== '' && value.sendOnly !== true ? { appToken: value.appToken } : {}),
           ...(typeof value.ownerUserId === 'string' && value.ownerUserId !== '' ? { ownerUserId: value.ownerUserId } : {}),
+          ...(value.sendOnly === true ? { sendOnly: true } : {}),
           botUserId: str(value.botUserId),
           ...(typeof value.team === 'string' && value.team !== '' ? { team: value.team } : {}),
           threads: value.threads ?? {},
@@ -135,9 +140,16 @@ export class SlackBot {
       ...(this.saved.team !== undefined ? { team: this.saved.team } : {}),
       ...(this.saved.botUserId !== '' ? { botUserId: this.saved.botUserId } : {}),
       ...(this.saved.ownerUserId !== undefined ? { ownerUserId: this.saved.ownerUserId } : {}),
-      socketMode: this.saved.appToken !== undefined,
-      listening: this.listening,
+      ...(this.saved.sendOnly === true ? { sendOnly: true } : {}),
+      socketMode: this.saved.sendOnly !== true && this.saved.appToken !== undefined,
+      listening: this.saved.sendOnly !== true && this.listening,
     };
+  }
+
+  /** Export minimal send-only credentials (botToken + channelId) for explicit user-initiated Cloud host sync. */
+  sendOnlyCredentials(): { botToken: string; channelId: string } | undefined {
+    if (this.saved === undefined) return undefined;
+    return { botToken: this.saved.botToken, channelId: this.saved.channelId };
   }
 
   private persist(): void {
@@ -197,7 +209,8 @@ export class SlackBot {
   async connect(input: SlackConnectInput): Promise<SlackStatus> {
     const botToken = input.botToken.trim();
     const channelId = input.channelId.trim();
-    const appToken = input.appToken?.trim() || undefined;
+    const sendOnly = input.sendOnly === true;
+    const appToken = sendOnly ? undefined : (input.appToken?.trim() || undefined);
     const ownerUserId = input.ownerUserId?.trim() || undefined;
 
     if (!/^xoxb-[A-Za-z0-9-]+$/.test(botToken)) {
@@ -219,12 +232,14 @@ export class SlackBot {
       channelId,
       ...(appToken !== undefined ? { appToken } : {}),
       ...(ownerUserId !== undefined ? { ownerUserId } : {}),
+      ...(sendOnly ? { sendOnly: true } : {}),
       botUserId,
       ...(team !== undefined ? { team } : {}),
       threads: this.saved?.threads ?? {},
     };
     this.persist();
-    this.listen();
+    if (sendOnly) this.stop();
+    else this.listen();
     return this.status();
   }
 
@@ -242,6 +257,77 @@ export class SlackBot {
   /** Post a message to the configured channel, or reply inside `threadTs` when provided. */
   async send(body: string, taskId?: string, options?: { threadTs?: string }): Promise<SlackSendResult> {
     return this.post({ text: body.slice(0, 35_000) }, taskId, options?.threadTs);
+  }
+
+  /** Update an existing Slack message in-place (used for loading indicators and live response streaming). */
+  async update(ts: string, body: string, options?: { markdown?: boolean }): Promise<void> {
+    const saved = this.need();
+    if (ts.trim() === '') return;
+    const text = options?.markdown === true
+      ? markdownToSlackMrkdwn(body).slice(0, 35_000)
+      : body.slice(0, 35_000);
+    await this.api('chat.update', saved.botToken, {
+      channel: saved.channelId,
+      ts,
+      text,
+      unfurl_links: false,
+      unfurl_media: false,
+    });
+  }
+
+  /** Replace an existing Slack message with final Slack mrkdwn and post any overflow chunks or files in the thread. */
+  async updateReply(
+    ts: string,
+    body: string,
+    options?: { threadTs?: string; files?: readonly SlackUpload[] },
+  ): Promise<SlackSendResult> {
+    const saved = this.need();
+    const { markdown, files } = prepareSlackReply(body);
+    const uploads = [...files, ...(options?.files ?? [])];
+    const content = markdown || (uploads.length > 0 ? 'Files from this reply:' : '(No written response.)');
+    const [first, ...more] = slackMarkdownChunks(content);
+    const resolvedThread = options?.threadTs?.trim() || ts;
+    // Slack's `chat.update` accepts native `mrkdwn` in `text` (unlike `chat.postMessage`, it does not support `markdown_text`).
+    await this.api('chat.update', saved.botToken, {
+      channel: saved.channelId,
+      ts,
+      text: markdownToSlackMrkdwn(first ?? '').slice(0, 35_000),
+      unfurl_links: false,
+      unfurl_media: false,
+    });
+    for (const chunk of more) {
+      await this.post({ markdown_text: chunk, unfurl_links: false, unfurl_media: false }, undefined, resolvedThread, saved);
+    }
+    const failed: string[] = [];
+    for (const file of uploads) {
+      try { await this.upload(file, resolvedThread, saved); }
+      catch (error) { failed.push(`${file.name} (${error instanceof Error ? error.message : 'upload failed'})`); }
+    }
+    const summary = `Updated Slack reply in thread ${resolvedThread}.`;
+    if (failed.length === 0) return { summary, threadTs: resolvedThread, ts };
+    const notice = `Could not attach these files:\n${failed.map((name) => `• ${name}`).join('\n')}`;
+    await this.post({ text: notice, mrkdwn: false }, undefined, resolvedThread, saved);
+    return { summary: `${summary}\n${notice}`, threadTs: resolvedThread, ts };
+  }
+
+  /** Add a reaction emoji to a Slack message (best-effort; ignores missing scope or duplicate reactions). */
+  async addReaction(ts: string, name: string): Promise<void> {
+    if (this.saved === undefined || ts.trim() === '') return;
+    await this.api('reactions.add', this.saved.botToken, {
+      channel: this.saved.channelId,
+      timestamp: ts,
+      name,
+    }).catch(() => undefined);
+  }
+
+  /** Remove a reaction emoji from a Slack message (best-effort). */
+  async removeReaction(ts: string, name: string): Promise<void> {
+    if (this.saved === undefined || ts.trim() === '') return;
+    await this.api('reactions.remove', this.saved.botToken, {
+      channel: this.saved.channelId,
+      timestamp: ts,
+      name,
+    }).catch(() => undefined);
   }
 
   /** Post standard Markdown and share the reply's files in the same thread. */
@@ -343,6 +429,17 @@ export class SlackBot {
     return taskIds.flatMap((id) => this.saved?.threads[id] ?? []);
   }
 
+  /** Find the most recent taskId that posted into `threadTs` (for replying to agent notifications). */
+  taskForThread(threadTs: string): string | undefined {
+    if (this.saved === undefined || threadTs === '') return undefined;
+    const entries = Object.entries(this.saved.threads);
+    for (let i = entries.length - 1; i >= 0; i -= 1) {
+      const [taskId, threads] = entries[i]!;
+      if (threads.includes(threadTs)) return taskId;
+    }
+    return undefined;
+  }
+
   private toMessage(item: Json, channelId: string): SlackMessage {
     const ts = str(item['ts']);
     const files = Array.isArray(item['files']) ? item['files'].map(slackFile).filter((file) => file !== null) : [];
@@ -400,11 +497,11 @@ export class SlackBot {
     return () => { this.listeners.delete(listener); };
   }
 
-  /** Start live Socket Mode listener when an App-Level Token (`xapp-`) is configured. */
+  /** Start live Socket Mode listener when an App-Level Token (`xapp-`) is configured and not in send-only mode. */
   listen(): void {
     this.stop();
     const saved = this.saved;
-    if (saved?.appToken === undefined) return;
+    if (saved?.sendOnly === true || saved?.appToken === undefined) return;
     void this.openSocket(saved.appToken);
   }
 
