@@ -11,11 +11,27 @@ export function useMem0Health(): Mem0Health | null {
   const [health, setHealth] = useState<Mem0Health | null>(null);
   useEffect(() => {
     let active = true;
+    let consecutiveFailures = 0;
+    const apply = (next: Mem0Health): void => {
+      if (!active) return;
+      if (next.reachable) {
+        consecutiveFailures = 0;
+        setHealth(next);
+        return;
+      }
+      consecutiveFailures += 1;
+      setHealth((prev) => {
+        // Ignore a single transient timeout while a remote/local task is busy;
+        // still report offline immediately if the very first check failed.
+        if (prev?.reachable === true && consecutiveFailures < 2) return prev;
+        return next;
+      });
+    };
     const check = (): void => {
       void window.conductor.chat.mem0Health()
-        .then((result) => { if (active) setHealth(result); })
+        .then(apply)
         .catch(() => {
-          if (active) setHealth({ reachable: false, detail: 'Could not reach the memory service.', checkedAt: new Date().toISOString() });
+          apply({ reachable: false, detail: 'Could not reach the memory service.', checkedAt: new Date().toISOString() });
         });
     };
     check();

@@ -21,6 +21,7 @@ export class Mem0Error extends Error {
 export class Mem0Client {
   private baseUrl: string;
   private apiKey: string | undefined;
+  private verifiedAuth: string | undefined;
   private readonly connectionFile: string | undefined;
   private readonly urlOverride: string | undefined;
   private readonly fetcher: typeof fetch;
@@ -81,16 +82,17 @@ export class Mem0Client {
     try { base = Mem0Client.normalizeUrl(input.url); } catch (error) { return { ok: false, detail: (error as Error).message }; }
     const apiKey = input.apiKey.trim();
     if (apiKey === '') return { ok: false, detail: 'Enter the Mem0 API key.' };
+    const probeTimeoutMs = Math.min(this.timeoutMs, 10_000);
     try {
       const health = await this.fetcher(`${base}/health`, {
-        method: 'GET', redirect: 'error', signal: AbortSignal.timeout(Math.min(this.timeoutMs, 5_000)),
+        method: 'GET', redirect: 'error', signal: AbortSignal.timeout(probeTimeoutMs),
         headers: { 'ngrok-skip-browser-warning': 'true' },
       });
       if (!health.ok) return { ok: false, detail: `Mem0 responded with HTTP ${health.status}.` };
     } catch { return { ok: false, detail: 'Mem0 is unreachable. Check the URL and that the service is running.' }; }
     try {
       const auth = await this.fetcher(`${base}/memories?${new URLSearchParams({ user_id: 'conductor-setup-check', top_k: '1' })}`, {
-        method: 'GET', redirect: 'error', signal: AbortSignal.timeout(Math.min(this.timeoutMs, 5_000)),
+        method: 'GET', redirect: 'error', signal: AbortSignal.timeout(probeTimeoutMs),
         headers: { 'X-API-Key': apiKey, 'ngrok-skip-browser-warning': 'true' },
       });
       if (auth.status === 401 || auth.status === 403) return { ok: false, detail: 'Mem0 rejected the API key.' };
@@ -110,6 +112,7 @@ export class Mem0Client {
     chmodSync(this.connectionFile, 0o600);
     this.baseUrl = url;
     this.apiKey = apiKey;
+    this.verifiedAuth = undefined;
   }
 
   private async request(path: string, method = 'GET', body?: unknown): Promise<unknown> {
@@ -141,7 +144,26 @@ export class Mem0Client {
       return { reachable: false, detail: 'Invalid local Mem0 connection configuration.' };
     }
     if (!this.apiKey?.trim()) return { reachable: false, detail: 'Set up a Mem0 API key to connect.' };
+    const authKey = `${this.baseUrl}\0${this.apiKey}`;
+    // Once auth has been verified for this URL + key, probe only `/health` on
+    // subsequent polls so periodic checks don't contend on Mem0's global lock
+    // while a delegated or local task is running embedding/search operations.
+    if (this.verifiedAuth === authKey) {
+      try {
+        const res = await this.fetcher(`${this.baseUrl}/health`, {
+          method: 'GET', redirect: 'error', signal: AbortSignal.timeout(Math.min(this.timeoutMs, 10_000)),
+          headers: { 'ngrok-skip-browser-warning': 'true' },
+        });
+        if (res.ok) return { reachable: true };
+        this.verifiedAuth = undefined;
+        return { reachable: false, detail: `Mem0 responded with HTTP ${res.status}.` };
+      } catch {
+        this.verifiedAuth = undefined;
+        return { reachable: false, detail: 'Mem0 is unreachable. Check the URL and that the service is running.' };
+      }
+    }
     const result = await this.test({ url: this.baseUrl, apiKey: this.apiKey });
+    if (result.ok) this.verifiedAuth = authKey;
     return { reachable: result.ok, ...(result.detail !== undefined ? { detail: result.detail } : {}) };
   }
 

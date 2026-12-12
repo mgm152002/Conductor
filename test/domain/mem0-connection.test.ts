@@ -71,3 +71,19 @@ it('reports a rejected saved API key even when the server is healthy', async () 
 
   expect(await client.health()).toMatchObject({ reachable: false, detail: 'Mem0 rejected the API key.' });
 });
+
+it('caches verified auth so subsequent health polls only probe /health without contending on /memories', async () => {
+  const urls: string[] = [];
+  const fetcher: typeof fetch = async (input) => {
+    urls.push(String(input));
+    return new Response('{}', { status: 200 });
+  };
+  const client = new Mem0Client({ connectionFile, fetch: fetcher });
+
+  expect(await client.health()).toEqual({ reachable: true });
+  expect(urls.map((u) => new URL(u).pathname)).toEqual(['/health', '/memories']);
+
+  urls.length = 0;
+  expect(await client.health()).toEqual({ reachable: true });
+  expect(urls.map((u) => new URL(u).pathname)).toEqual(['/health']);
+});
