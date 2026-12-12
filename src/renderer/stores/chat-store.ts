@@ -80,14 +80,35 @@ export const useChatStore = create<ChatState>((set) => ({
     const previous = state.conversations[incoming.thread.id];
     if (previous && (previous.messages.length > incoming.messages.length || previous.thread.updatedAt > incoming.thread.updatedAt)) return state;
     // IPC replies and live events can cross. Preserve the more advanced reply.
+    const previousById = previous !== undefined
+      ? new Map(previous.messages.map((item) => [item.id, item]))
+      : undefined;
     const messages = incoming.messages.map((message) => {
-      const old = previous?.messages.find((item) => item.id === message.id);
+      const old = previousById?.get(message.id);
       if (old && message.status === 'streaming' && (old.status !== 'streaming' || old.content.length > message.content.length)) return old;
+      // Preserve identical message object identity so memoized message rows skip re-rendering.
+      if (old && old.content === message.content && old.status === message.status
+        && old.error === message.error && old.agentId === message.agentId && old.model === message.model
+        && old.attachments.length === message.attachments.length
+        && (old.activity?.length ?? 0) === (message.activity?.length ?? 0)
+        && old.status !== 'streaming') {
+        return old;
+      }
       return message;
     });
+    // Avoid cloning and re-sorting the sidebar threads list on streaming chunks
+    // when the thread metadata and ordering have not changed.
+    const existingThread = state.threads.find((thread) => thread.id === incoming.thread.id);
+    const threadUnchanged = existingThread !== undefined
+      && existingThread.title === incoming.thread.title
+      && existingThread.agentId === incoming.thread.agentId
+      && existingThread.spaceId === incoming.thread.spaceId
+      && existingThread.updatedAt === incoming.thread.updatedAt;
     return {
       conversations: { ...state.conversations, [incoming.thread.id]: { ...incoming, messages } },
-      threads: [...state.threads.filter((thread) => thread.id !== incoming.thread.id), incoming.thread].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+      ...(threadUnchanged
+        ? {}
+        : { threads: [...state.threads.filter((thread) => thread.id !== incoming.thread.id), incoming.thread].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)) }),
     };
   }); },
 }));

@@ -1,4 +1,4 @@
-import { Suspense, lazy, useState } from 'react';
+import { Suspense, lazy, memo, useState } from 'react';
 import type { TimelineItem, WorkEntry } from '../../lib/timeline';
 import { cn } from '../../lib/cn';
 
@@ -30,7 +30,7 @@ import { UserText } from './UserText';
 // Renders the chat timeline built by lib/timeline: right-aligned user bubble,
 // collapsible "work log" groups, assistant prose, errors, and diagnostics.
 
-function UserMessage({ item }: { item: Extract<TimelineItem, { kind: 'user' }> }): React.JSX.Element {
+const UserMessage = memo(function UserMessage({ item }: { item: Extract<TimelineItem, { kind: 'user' }> }): React.JSX.Element {
   const checks = item.criteria.filter((criterion) => criterion !== 'response: nonempty');
   return (
     <div className="group/msg flex flex-col items-end gap-1">
@@ -55,9 +55,9 @@ function UserMessage({ item }: { item: Extract<TimelineItem, { kind: 'user' }> }
       <MessageActions text={item.text} at={item.at} align="end" />
     </div>
   );
-}
+});
 
-function WorkRow({ entry }: { entry: WorkEntry }): React.JSX.Element {
+const WorkRow = memo(function WorkRow({ entry }: { entry: WorkEntry }): React.JSX.Element {
   const [manualOpen, setManualOpen] = useState<boolean | null>(null);
   const expandable = entry.detail !== undefined && entry.detail !== '';
   // Rows stay still while the agent works: no auto-expanding output, no
@@ -93,9 +93,9 @@ function WorkRow({ entry }: { entry: WorkEntry }): React.JSX.Element {
       ) : null}
     </li>
   );
-}
+});
 
-function WorkGroup({ item, live }: { item: Extract<TimelineItem, { kind: 'work' }>; live: boolean }): React.JSX.Element {
+const WorkGroup = memo(function WorkGroup({ item, live }: { item: Extract<TimelineItem, { kind: 'work' }>; live: boolean }): React.JSX.Element {
   const [open, setOpen] = useState(false);
   const entries = item.entries;
   const commands = entries.filter((e) => e.icon === 'terminal').length;
@@ -128,9 +128,9 @@ function WorkGroup({ item, live }: { item: Extract<TimelineItem, { kind: 'work' 
       {expanded ? <ul className="flex flex-col py-1">{entries.map((entry) => <WorkRow key={entry.id} entry={entry} />)}</ul> : null}
     </div>
   );
-}
+});
 
-function Diagnostics({ text }: { text: string }): React.JSX.Element {
+const Diagnostics = memo(function Diagnostics({ text }: { text: string }): React.JSX.Element {
   const [open, setOpen] = useState(false);
   const lines = text.split('\n').length;
   return (
@@ -144,9 +144,9 @@ function Diagnostics({ text }: { text: string }): React.JSX.Element {
       {open ? <pre className="mx-2.5 mb-2.5 max-h-80 overflow-auto rounded-lg bg-code px-3 py-2 font-mono text-2xs leading-relaxed whitespace-pre-wrap break-words text-muted-foreground">{text}</pre> : null}
     </div>
   );
-}
+});
 
-export function MessagesTimeline({ items, live }: { items: TimelineItem[]; live: boolean }): React.JSX.Element {
+export const MessagesTimeline = memo(function MessagesTimeline({ items, live }: { items: TimelineItem[]; live: boolean }): React.JSX.Element {
   const lastWorkIndex = items.map((i) => i.kind).lastIndexOf('work');
   return (
     <ol className="flex flex-col gap-5" aria-live="polite" aria-relevant="additions text" aria-label="Conversation">
@@ -191,4 +191,4 @@ export function MessagesTimeline({ items, live }: { items: TimelineItem[]; live:
       ))}
     </ol>
   );
-}
+});

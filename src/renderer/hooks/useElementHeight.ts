@@ -9,7 +9,11 @@ export function useElementHeight<T extends HTMLElement>(): [React.RefObject<T | 
     if (element === null) return;
     setHeight(element.offsetHeight);
     if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(() => { setHeight(element.offsetHeight); });
+    const observer = new ResizeObserver((entries) => {
+      const box = entries[0]?.borderBoxSize?.[0];
+      const next = box !== undefined ? Math.round(box.blockSize) : element.offsetHeight;
+      setHeight((prev) => (prev === next ? prev : next));
+    });
     observer.observe(element);
     return () => { observer.disconnect(); };
   }, []);

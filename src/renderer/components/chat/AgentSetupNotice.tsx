@@ -31,14 +31,29 @@ export function AgentSetupNotice({ onFixed }: { onFixed?: () => void }): React.J
         window.conductor.permissions.getProfile(),
         window.conductor.dataControl.listConsents(),
       ]);
-      setState({ agents, profile, consented: new Set(consents.filter((c) => c.revokedAt === undefined).map((c) => c.provider)) });
+      const consented = new Set(consents.filter((c) => c.revokedAt === undefined).map((c) => c.provider));
+      setState((prev) => {
+        if (prev !== null && prev.profile === profile && prev.consented.size === consented.size
+          && [...consented].every((id) => prev.consented.has(id))
+          && JSON.stringify(prev.agents) === JSON.stringify(agents)) {
+          return prev;
+        }
+        return { agents, profile, consented };
+      });
     } catch { /* surfaced elsewhere */ }
   }, []);
+  const isReady = state !== null && (() => {
+    const local = state.agents.filter((a) => a.available && !a.remote);
+    const remote = state.agents.filter((a) => a.available && a.remote);
+    return (local.length > 0 || remote.length > 0) && state.profile !== 'read_only'
+      && (remote.length > 0 || local.some((a) => state.consented.has(a.id)));
+  })();
   useEffect(() => {
     void load();
-    const timer = window.setInterval(() => { void load(); }, 10_000);
+    // Once setup is ready, back off polling from 10s to 60s to avoid 3 idle IPCs every 10s.
+    const timer = window.setInterval(() => { void load(); }, isReady ? 60_000 : 10_000);
     return () => { window.clearInterval(timer); };
-  }, [load]);
+  }, [load, isReady]);
 
   if (state === null) return null;
   const local = state.agents.filter((a) => a.available && !a.remote);

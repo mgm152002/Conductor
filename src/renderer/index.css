@@ -610,8 +610,9 @@ body {
 /* Glass surface for floating cards: a translucent popover with blur. */
 @utility dropdown-glass {
   background: color-mix(in srgb, var(--popover) 94%, transparent);
-  -webkit-backdrop-filter: blur(20px) saturate(1.12);
-  backdrop-filter: blur(20px) saturate(1.12);
+  -webkit-backdrop-filter: blur(12px) saturate(1.1);
+  backdrop-filter: blur(12px) saturate(1.1);
+  transform: translateZ(0);
   border: 1px solid color-mix(in srgb, var(--foreground) 10%, transparent);
 }
 
@@ -779,12 +780,15 @@ body {
 .dark .shadow-composer { box-shadow: 0 14px 32px -18px rgb(0 0 0 / 75%); }
 
 /* Message boxes float over the conversation: translucent, with the messages
-   blurred behind them as they scroll underneath. */
+   blurred behind them as they scroll underneath. Keep blur radius moderate
+   and promote to its own GPU layer to avoid heavy readback stalls while
+   streaming/scrolling on Retina displays. */
 .composer-glass {
-  background: color-mix(in srgb, var(--popover) 72%, transparent);
-  -webkit-backdrop-filter: blur(18px) saturate(1.4);
-  backdrop-filter: blur(18px) saturate(1.4);
+  background: color-mix(in srgb, var(--popover) 84%, transparent);
+  -webkit-backdrop-filter: blur(10px) saturate(1.25);
+  backdrop-filter: blur(10px) saturate(1.25);
+  transform: translateZ(0);
 }
 .dark .composer-glass {
-  background: color-mix(in srgb, var(--card) 68%, transparent);
+  background: color-mix(in srgb, var(--card) 82%, transparent);
 }

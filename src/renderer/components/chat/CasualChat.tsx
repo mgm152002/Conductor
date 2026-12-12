@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { NavLink } from 'react-router-dom';
 import type { RunChoice } from '@shared/agent-models';
-import type { ChatSpace, ChatThread } from '@shared/chat-contract';
+import type { ChatMessage, ChatSpace, ChatThread } from '@shared/chat-contract';
 import { useChatStore } from '../../stores/chat-store';
 import { useComposerStore } from '../../stores/composer-store';
 import { useAgents } from '../../hooks/useAgents';
@@ -31,7 +31,75 @@ import { useMentions, type MentionCommand } from '../mentions/useMentions';
 import { LEARN_COMMAND, runLearnCommand } from '../../lib/learn-command';
 import { WorkingIndicator } from './WorkingIndicator';
 import { UserText } from './UserText';
-import { ReplyContext } from '../../lib/reply-context';
+import { ReplyContext, type ReplySender } from '../../lib/reply-context';
+
+const ChatMessageRow = memo(function ChatMessageRow({
+  message,
+  handoffFrom,
+  handoffToName,
+  requestText,
+  canFork,
+  onFork,
+}: {
+  message: ChatMessage;
+  handoffFrom?: { agentName: string; model?: string } | undefined;
+  handoffToName?: string | undefined;
+  requestText?: string | undefined;
+  canFork: boolean;
+  onFork: (messageId: string) => void;
+}): React.JSX.Element {
+  const timelineItems = useMemo(
+    () => (message.role === 'assistant' ? buildChatMessageTimeline(message) : null),
+    [message],
+  );
+  const handleFork = useMemo(
+    () => (canFork ? () => { onFork(message.id); } : undefined),
+    [canFork, onFork, message.id],
+  );
+  const fallbackArtifact = useMemo(() => {
+    if (message.role !== 'assistant' || message.status !== 'complete' || message.content.trim() === ''
+      || hasArtifactBlock(message.content) || hasDeliveredFileLink(message.content) || requestText === undefined) {
+      return null;
+    }
+    const kind = requestedArtifactKind(requestText);
+    return kind !== null ? synthesizeSpec(kind, requestText, message.content) : null;
+  }, [message.role, message.status, message.content, requestText]);
+
+  return (
+    <div className="group/msg flex flex-col gap-7">
+      {handoffFrom !== undefined && message.agentId !== undefined ? (
+        <HandoffDivider
+          fromAgent={handoffFrom.agentName}
+          toAgentId={message.agentId}
+          toAgent={handoffToName ?? message.agentId}
+          {...(handoffFrom.model !== undefined ? { fromModel: handoffFrom.model } : {})}
+          {...(message.model !== undefined ? { toModel: message.model } : {})}
+          reason="The CLI or model changed between replies"
+        />
+      ) : null}
+      <article aria-label={message.role === 'user' ? 'You' : 'Assistant'} className={cn('min-w-0 [overflow-wrap:anywhere]', message.role === 'user' && 'ml-auto max-w-[80%] rounded-2xl bg-message px-4 py-2.5 text-message-foreground')}>
+        {message.role === 'user' && message.attachments.length > 0 ? <div className="mb-2"><AttachmentTray attachments={message.attachments} /></div> : null}
+        {message.role === 'user'
+          ? <UserText text={message.content} />
+          : (message.content || (message.activity?.length ?? 0) > 0 || message.error) && timelineItems !== null
+            ? <MessagesTimeline items={timelineItems} live={message.status === 'streaming'} />
+            : message.status === 'streaming' ? <WorkingIndicator label="Thinking" /> : null}
+        {message.role === 'assistant' && message.status === 'streaming' && message.content ? null : message.role === 'assistant' && message.status === 'streaming' && (message.activity?.length ?? 0) > 0 && !message.content ? <WorkingIndicator className="mt-1.5" label="Working" /> : null}
+        {message.status === 'cancelled' ? <p className="mt-2 text-xs text-muted-foreground">Stopped.</p> : null}
+      </article>
+      {message.status !== 'streaming' ? (
+        <MessageActions
+          className="-mt-6"
+          align={message.role === 'user' ? 'end' : 'start'}
+          text={message.content}
+          at={message.createdAt}
+          {...(handleFork !== undefined ? { onFork: handleFork } : {})}
+        />
+      ) : null}
+      {fallbackArtifact !== null ? <GeneratedArtifact spec={fallbackArtifact} /> : null}
+    </div>
+  );
+});
 
 /** Project-free conversation: no plans, project context or task workflow. */
 export function CasualChat(): React.JSX.Element {
@@ -87,7 +155,6 @@ export function CasualChat(): React.JSX.Element {
   const selectedAgent = (agents.some((agent) => agent.id === agentId) ? agentId : '')
     || conversation?.thread.agentId || agents[0]?.id || '';
   const runChoice: RunChoice = chatChoices[selectedAgent] ?? {};
-  const agentName = (id: string): string => agents.find((agent) => agent.id === id)?.name ?? id;
 
   useEffect(() => {
     void window.conductor.chat.listSpaces().then((list) => { useChatStore.getState().setSpaces(list); }).catch(() => undefined);
@@ -116,10 +183,18 @@ export function CasualChat(): React.JSX.Element {
     return () => { active = false; };
   }, [selectedId, revision]);
 
+  const scrollFrame = useRef<number | null>(null);
   useEffect(() => {
-    const element = scroller.current;
-    if (element && stick.current) element.scrollTop = element.scrollHeight;
+    if (!stick.current || scrollFrame.current !== null) return;
+    scrollFrame.current = requestAnimationFrame(() => {
+      scrollFrame.current = null;
+      const element = scroller.current;
+      if (element && stick.current) element.scrollTop = element.scrollHeight;
+    });
   }, [conversation, dockHeight]);
+  useEffect(() => () => {
+    if (scrollFrame.current !== null) cancelAnimationFrame(scrollFrame.current);
+  }, []);
 
   useEffect(() => {
     const element = textarea.current;
@@ -189,6 +264,49 @@ export function CasualChat(): React.JSX.Element {
       store.select(forked.thread.id);
     } catch (err) { setError(err instanceof Error ? err.message : 'Could not fork the chat'); }
   }
+
+  // Stable refs/callbacks so typing in the composer or streaming one message
+  // never invalidates memoized historical ChatMessageRow elements.
+  const sendRef = useRef(send);
+  sendRef.current = send;
+  const stableReply = useCallback<ReplySender>((reply) => sendRef.current(reply), []);
+  const forkRef = useRef(fork);
+  forkRef.current = fork;
+  const stableFork = useCallback((messageId: string) => { void forkRef.current(messageId); }, []);
+
+  // Precompute per-message handoff and preceding-user-prompt metadata in O(M)
+  // instead of O(M^2) array slicing inside the render loop.
+  const messageRows = useMemo(() => {
+    const list = conversation?.messages ?? [];
+    let lastAssistant: ChatMessage | undefined;
+    let lastUserContent: string | undefined;
+    return list.map((message) => {
+      let handoffFrom: { agentName: string; model?: string } | undefined;
+      if (message.role === 'assistant') {
+        const showHandoff = lastAssistant !== undefined && message.agentId !== undefined
+          && (lastAssistant.agentId !== message.agentId
+            || (lastAssistant.model !== undefined && message.model !== undefined && lastAssistant.model !== message.model))
+          && !messageShowsCurrentHandoff(message);
+        if (showHandoff && lastAssistant?.agentId !== undefined) {
+          handoffFrom = {
+            agentName: agents.find((a) => a.id === lastAssistant!.agentId)?.name ?? lastAssistant.agentId,
+            ...(lastAssistant.model !== undefined ? { model: lastAssistant.model } : {}),
+          };
+        }
+        if (message.agentId !== undefined) lastAssistant = message;
+      } else if (message.role === 'user') {
+        lastUserContent = message.content;
+      }
+      return {
+        message,
+        handoffFrom,
+        handoffToName: message.agentId !== undefined
+          ? (agents.find((a) => a.id === message.agentId)?.name ?? message.agentId)
+          : undefined,
+        requestText: message.role === 'assistant' ? lastUserContent : undefined,
+      };
+    });
+  }, [conversation?.messages, agents]);
 
   async function stop(): Promise<void> {
     if (selectedId === null) return;
@@ -264,57 +382,19 @@ export function CasualChat(): React.JSX.Element {
       <div ref={scroller} onScroll={(event) => { const el = event.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }} className={hasMessages ? 'min-h-0 flex-1 overflow-y-auto' : 'shrink-0 pt-[22vh]'}>
         {hasMessages ? (
           <div className="mx-auto flex w-full max-w-(--chat-max) flex-col gap-7 px-6 pt-8" style={{ paddingBottom: dockHeight + 24 }} aria-label="Chat messages">
-            {conversation?.messages.map((message, index) => {
-              // A handoff divider wherever the replying CLI or model changed
-              // from the previous reply: the switch is visible in the answer
-              // space, with the new CLI's mark, instead of happening silently.
-              const previousAssistant = message.role === 'assistant'
-                ? [...(conversation?.messages.slice(0, index) ?? [])].reverse().find((m) => m.role === 'assistant' && m.agentId !== undefined)
-                : undefined;
-              const showHandoff = previousAssistant !== undefined && message.agentId !== undefined
-                && (previousAssistant.agentId !== message.agentId
-                  || (previousAssistant.model !== undefined && message.model !== undefined && previousAssistant.model !== message.model))
-                // Replies recorded before this dedupe may already carry the
-                // same switch as an inline handoff activity.
-                && !messageShowsCurrentHandoff(message);
-              return (
-              <div key={message.id} className="group/msg flex flex-col gap-7">
-                {showHandoff ? (
-                  <HandoffDivider
-                    fromAgent={agentName(previousAssistant!.agentId!)}
-                    toAgentId={message.agentId!}
-                    toAgent={agentName(message.agentId!)}
-                    {...(previousAssistant!.model !== undefined ? { fromModel: previousAssistant!.model } : {})}
-                    {...(message.model !== undefined ? { toModel: message.model } : {})}
-                    reason="The CLI or model changed between replies"
-                  />
-                ) : null}
-              <article aria-label={message.role === 'user' ? 'You' : 'Assistant'} className={cn('min-w-0 [overflow-wrap:anywhere]', message.role === 'user' && 'ml-auto max-w-[80%] rounded-2xl bg-message px-4 py-2.5 text-message-foreground')}>
-                {message.role === 'user' && message.attachments.length > 0 ? <div className="mb-2"><AttachmentTray attachments={message.attachments} /></div> : null}
-                {message.role === 'user' ? <UserText text={message.content} /> : (message.content || (message.activity?.length ?? 0) > 0 || message.error) ? <ReplyContext.Provider value={send}><MessagesTimeline items={buildChatMessageTimeline(message)} live={message.status === 'streaming'} /></ReplyContext.Provider> : message.status === 'streaming' ? <WorkingIndicator label="Thinking" /> : null}
-                {message.role === 'assistant' && message.status === 'streaming' && message.content ? null : message.role === 'assistant' && message.status === 'streaming' && (message.activity?.length ?? 0) > 0 && !message.content ? <WorkingIndicator className="mt-1.5" label="Working" /> : null}
-                {message.status === 'cancelled' ? <p className="mt-2 text-xs text-muted-foreground">Stopped.</p> : null}
-              </article>
-              {message.status !== 'streaming' ? (
-                <MessageActions
-                  className="-mt-6"
-                  align={message.role === 'user' ? 'end' : 'start'}
-                  text={message.content}
-                  at={message.createdAt}
-                  {...(message.role === 'assistant' && !busy ? { onFork: () => { void fork(message.id); } } : {})}
+            <ReplyContext.Provider value={stableReply}>
+              {messageRows.map((row) => (
+                <ChatMessageRow
+                  key={row.message.id}
+                  message={row.message}
+                  handoffFrom={row.handoffFrom}
+                  handoffToName={row.handoffToName}
+                  requestText={row.requestText}
+                  canFork={row.message.role === 'assistant' && !busy}
+                  onFork={stableFork}
                 />
-              ) : null}
-              {(() => {
-                // Fallback: the user asked for a file but this agent (any CLI)
-                // replied in plain text — Conductor still builds the file.
-                if (message.role !== 'assistant' || message.status !== 'complete' || message.content.trim() === '' || hasArtifactBlock(message.content) || hasDeliveredFileLink(message.content)) return null;
-                const request = [...(conversation?.messages.slice(0, index) ?? [])].reverse().find((m) => m.role === 'user');
-                const kind = request !== undefined ? requestedArtifactKind(request.content) : null;
-                return kind !== null && request !== undefined ? <GeneratedArtifact spec={synthesizeSpec(kind, request.content, message.content)} /> : null;
-              })()}
-              </div>
-              );
-            })}
+              ))}
+            </ReplyContext.Provider>
           </div>
         ) : (
           <div className="flex flex-col items-center px-6 pb-5 text-center">

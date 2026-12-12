@@ -79,13 +79,23 @@ function WaveGroup({ index, total, count, done, failed, live, children }: { inde
   );
 }
 
-export function ThreadDetailsCard({ task, project, details, className }: { task: Task; project: Workspace | undefined; details: TaskDetails | null; className?: string }): React.JSX.Element | null {
+export function ThreadDetailsCard({ task, project, details, className, changes: providedChanges }: {
+  task: Task; project: Workspace | undefined; details: TaskDetails | null; className?: string;
+  /** Shared workspace changes from a parent (e.g. ThreadDetailsFloat) so only one git poll runs. */
+  changes?: import('@shared/task-view').WorkspaceChanges | null | undefined;
+}): React.JSX.Element | null {
   const openDetails = useUiStore((s) => s.openDetails);
   const activeHost = useHostContextStore((s) => s.active);
   const profiles = useHostContextStore((s) => s.profiles);
   const delegations = useHostContextStore((s) => s.delegations);
   const sandboxAgent = useThreadSandboxAgent(task.threadId ?? task.id);
-  const { changes } = useWorkspaceChanges(project?.id ?? null, task.updatedAt, isWorkingState(task.state), task.id);
+  const ownChanges = useWorkspaceChanges(
+    providedChanges === undefined ? (project?.id ?? null) : null,
+    `${task.id}:${task.state}`,
+    providedChanges === undefined && isWorkingState(task.state),
+    task.id,
+  );
+  const changes = providedChanges !== undefined ? providedChanges : ownChanges.changes;
   const [opened, setOpened] = useState<string | null>(null);
   if (project === undefined) return null;
   const host = resolveExecutionHost({ active: activeHost, profiles, delegations }, [
@@ -175,6 +185,9 @@ export function ThreadDetailsCard({ task, project, details, className }: { task:
 export function ThreadDetailsFloat({ task, project, details }: { task: Task; project: Workspace | undefined; details: TaskDetails | null }): React.JSX.Element | null {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
+  // Run a single shared git-status poll here instead of duplicating it across
+  // both the wide pinned card and the narrow popover card.
+  const { changes } = useWorkspaceChanges(project?.id ?? null, `${task.id}:${task.state}`, isWorkingState(task.state), task.id);
   useEffect(() => { setOpen(false); }, [task.id]);
   useEffect(() => {
     if (!open) return undefined;
@@ -197,7 +210,7 @@ export function ThreadDetailsFloat({ task, project, details }: { task: Task; pro
   const live = (details?.steps ?? []).some((s) => stepIds.has(s.id) && s.status === 'running');
   return (
     <>
-      <ThreadDetailsCard task={task} project={project} details={details} className="absolute top-[64px] right-3 z-20 hidden @min-[60rem]:block" />
+      <ThreadDetailsCard task={task} project={project} details={details} changes={changes} className="absolute top-[64px] right-3 z-20 hidden @min-[60rem]:block" />
       <div ref={box} className="absolute top-[64px] right-3 z-20 flex flex-col items-end gap-2 @min-[60rem]:hidden">
         <button type="button" aria-expanded={open} aria-label="Thread details" onClick={() => { setOpen((v) => !v); }}
           className="dropdown-glass flex h-8 cursor-pointer items-center gap-2 rounded-full px-3 text-[13px] font-medium text-foreground/80 shadow-lg/5 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
@@ -205,7 +218,7 @@ export function ThreadDetailsFloat({ task, project, details }: { task: Task; pro
           {plan !== null && ids.length > 0 ? <>Subagents <span className="text-xs font-normal text-muted-foreground tabular-nums">{done}/{ids.length}</span></> : 'Details'}
           <ChevronDownIcon size={13} className={cn('text-muted-foreground transition-transform', open && 'rotate-180')} />
         </button>
-        {open ? <ThreadDetailsCard task={task} project={project} details={details} /> : null}
+        {open ? <ThreadDetailsCard task={task} project={project} details={details} changes={changes} /> : null}
       </div>
     </>
   );

@@ -86,3 +86,29 @@ it('removes cached chat state and clears the selection only for the selected thr
     selectedId: null,
   });
 });
+
+it('preserves threads array reference and completed message identity during streaming updates', () => {
+  const store = useChatStore.getState();
+  const base: ChatConversation = {
+    thread: { id: 'chat-1', title: 'Hello', agentId: 'codex', createdAt: '2026-10-25', updatedAt: '2026-10-25' },
+    messages: [
+      { id: 'u1', threadId: 'chat-1', role: 'user', content: 'Hi', status: 'complete', createdAt: '2026-10-25', attachments: [] },
+      { id: 'a1', threadId: 'chat-1', role: 'assistant', content: 'Hel', status: 'streaming', createdAt: '2026-10-25', attachments: [] },
+    ],
+  };
+  store.receive(base);
+  const threadsBefore = useChatStore.getState().threads;
+  const userMsgBefore = useChatStore.getState().conversations['chat-1']?.messages[0];
+
+  store.receive({
+    thread: { ...base.thread },
+    messages: [
+      { ...base.messages[0]! },
+      { ...base.messages[1]!, content: 'Hello world' },
+    ],
+  });
+
+  expect(useChatStore.getState().threads).toBe(threadsBefore);
+  expect(useChatStore.getState().conversations['chat-1']?.messages[0]).toBe(userMsgBefore);
+  expect(useChatStore.getState().conversations['chat-1']?.messages[1]?.content).toBe('Hello world');
+});

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import type { ChatSpace, ChatThread } from '@shared/chat-contract';
 import { GENERAL_WORKSPACE_ID, type Task, type Workspace } from '@shared/domain';
@@ -62,7 +62,7 @@ function compactAge(iso: string): string {
   return `${Math.round(minutes / 43_200)}mo`;
 }
 
-function ThreadRow({ thread, project, selected, pendingApproval, tierInfo, snoozedUntil, onOpen, onRename, onDelete, onMarkSettled, onSnooze, onClearTier }: {
+const ThreadRow = memo(function ThreadRow({ thread, project, selected, pendingApproval, tierInfo, snoozedUntil, onOpen, onOpenPr, onRename, onDelete, onMarkSettled, onSnooze, onClearTier }: {
   thread: ThreadView;
   /** In the all-projects list, the project badge leading the row. */
   project?: Workspace | undefined;
@@ -70,15 +70,15 @@ function ThreadRow({ thread, project, selected, pendingApproval, tierInfo, snooz
   pendingApproval: boolean;
   tierInfo: ThreadTierInfo;
   snoozedUntil?: string | undefined;
-  onOpen: () => void;
-  onRename: () => void;
-  onDelete: () => void;
-  onMarkSettled: () => void;
-  onSnooze: () => void;
-  onClearTier: () => void;
+  onOpen: (thread: ThreadView, tierInfo: ThreadTierInfo) => void;
+  onOpenPr: (workspaceId: string, prNumber: number) => void;
+  onRename: (thread: ThreadView) => void;
+  onDelete: (thread: ThreadView) => void;
+  onMarkSettled: (thread: ThreadView) => void;
+  onSnooze: (thread: ThreadView) => void;
+  onClearTier: (threadKey: string) => void;
 }): React.JSX.Element {
   const task = thread.latest;
-  const navigate = useNavigate();
   const prNumber = thread.root.prNumber ?? prNumberFromUrl(thread.root.prUrl);
   const snoozeCountdown = snoozedUntil !== undefined ? formatSnoozeCountdown(snoozedUntil) : null;
   const status = threadStatus(task, pendingApproval);
@@ -98,7 +98,7 @@ function ThreadRow({ thread, project, selected, pendingApproval, tierInfo, snooz
     >
       <button
         type="button"
-        onClick={onOpen}
+        onClick={() => { onOpen(thread, tierInfo); }}
         aria-current={selected ? 'page' : undefined}
         title={thread.root.objective}
         className="flex h-8 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-[var(--control-radius)] ps-2.5 pe-2 text-left outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
@@ -137,7 +137,7 @@ function ThreadRow({ thread, project, selected, pendingApproval, tierInfo, snooz
       {thread.root.prUrl !== undefined ? (
         <button
           type="button"
-          onClick={() => { if (prNumber !== null) navigate(prPath(thread.root.workspaceId, prNumber)); }}
+          onClick={() => { if (prNumber !== null) onOpenPr(thread.root.workspaceId, prNumber); }}
           aria-label={`Open pull request ${prNumber !== null ? `#${prNumber} ` : ''}for thread: ${threadTitle(thread.root)}`}
           title={`Pull request${prNumber !== null ? ` #${prNumber}` : ''}${thread.root.prState !== undefined ? ` · ${thread.root.prState}` : ''} — open in the PR reader`}
           className={cn(
@@ -155,7 +155,7 @@ function ThreadRow({ thread, project, selected, pendingApproval, tierInfo, snooz
         {tierInfo.tier !== 'settled' ? (
           <button
             type="button"
-            onClick={onMarkSettled}
+            onClick={() => { onMarkSettled(thread); }}
             aria-label={`Mark thread as settled: ${title}`}
             title="Mark as settled"
             className="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring"
@@ -166,7 +166,7 @@ function ThreadRow({ thread, project, selected, pendingApproval, tierInfo, snooz
         {tierInfo.tier === 'snoozed' || tierInfo.tier === 'settled' ? (
           <button
             type="button"
-            onClick={onClearTier}
+            onClick={() => { onClearTier(thread.key); }}
             aria-label={tierInfo.tier === 'snoozed' ? `Wake thread: ${title}` : `Move thread back to Needs attention: ${title}`}
             title={tierInfo.tier === 'snoozed' ? 'Wake now' : 'Move back to Needs attention'}
             className="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring"
@@ -176,7 +176,7 @@ function ThreadRow({ thread, project, selected, pendingApproval, tierInfo, snooz
         ) : (
           <button
             type="button"
-            onClick={onSnooze}
+            onClick={() => { onSnooze(thread); }}
             aria-label={`Snooze thread: ${title}`}
             title="Snooze — choose when it wakes up"
             className="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring"
@@ -186,7 +186,7 @@ function ThreadRow({ thread, project, selected, pendingApproval, tierInfo, snooz
         )}
         <button
           type="button"
-          onClick={onRename}
+          onClick={() => { onRename(thread); }}
           aria-label={`Rename thread: ${title}`}
           title="Rename thread"
           className="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring"
@@ -195,7 +195,7 @@ function ThreadRow({ thread, project, selected, pendingApproval, tierInfo, snooz
         </button>
         <button
           type="button"
-          onClick={onDelete}
+          onClick={() => { onDelete(thread); }}
           aria-label={`Delete thread: ${threadTitle(thread.root)}`}
           title="Delete thread"
           className="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-destructive-foreground focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring"
@@ -205,7 +205,7 @@ function ThreadRow({ thread, project, selected, pendingApproval, tierInfo, snooz
       </span>
     </li>
   );
-}
+});
 
 /**
  * Work's thread list: one flat list across every project,
@@ -226,6 +226,21 @@ function WorkThreads({ project, projects, active, tasks, focusedKey, pendingTask
 }): React.JSX.Element {
   const tierPrefs = useThreadTierStore((s) => s.prefs);
   const { openThread, newThread } = useThreadNavigation();
+  const navigate = useNavigate();
+  const handleOpenThread = useCallback((thread: ThreadView, tierInfo: ThreadTierInfo) => {
+    if (tierInfo.attentionReason === 'snooze-woke') useThreadTierStore.getState().clear(thread.key);
+    void openThread(thread.latest);
+    onNavigate?.();
+  }, [openThread, onNavigate]);
+  const handleOpenPr = useCallback((workspaceId: string, prNumber: number) => {
+    void navigate(prPath(workspaceId, prNumber));
+  }, [navigate]);
+  const handleMarkSettled = useCallback((thread: ThreadView) => {
+    useThreadTierStore.getState().markSettled(thread.key, thread.latest.updatedAt);
+  }, []);
+  const handleClearTier = useCallback((key: string) => {
+    useThreadTierStore.getState().clear(key);
+  }, []);
   // Every tier — Needs attention included — is a collapsible section.
   // Working and Needs attention start open; Settled and Snoozed start
   // hidden. After that, a section auto-collapses whenever a thread lands
@@ -273,12 +288,16 @@ function WorkThreads({ project, projects, active, tasks, focusedKey, pendingTask
     hasPendingApproval: thread.tasks.some((task) => pendingTaskIds.has(task.id)),
     hasPendingQuestion: thread.tasks.some((task) => pendingQuestionTaskIds.has(task.id)),
   });
-  const tierGroups = useMemo(
-    () => groupThreadsByTier(threads, tierPrefs, signalsFor, now),
+  const { tierGroups, tierInfoByKey } = useMemo(() => {
+    const groups = groupThreadsByTier(threads, tierPrefs, signalsFor, now);
+    const info = new Map<string, ThreadTierInfo>();
+    for (const thread of threads) {
+      info.set(thread.key, classifyThreadTier(thread, tierPrefs[thread.key], signalsFor(thread), now));
+    }
+    return { tierGroups: groups, tierInfoByKey: info };
     // signalsFor is derived from the two id sets below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [threads, tierPrefs, pendingTaskIds, pendingQuestionTaskIds, now],
-  );
+  }, [threads, tierPrefs, pendingTaskIds, pendingQuestionTaskIds, now]);
   // Snooze timer: arm a timeout for the earliest pending wake in this
   // project. When it fires, `now` passes `snoozedUntil`, so the thread
   // leaves Snoozed and lands in Needs attention ("Snooze ended") on time
@@ -450,7 +469,7 @@ function WorkThreads({ project, projects, active, tasks, focusedKey, pendingTask
                   {!tierCollapsed ? (
                     <ul className="flex flex-col gap-px pb-1">
                       {group.threads.map((thread) => {
-                        const tierInfo = classifyThreadTier(thread, tierPrefs[thread.key], signalsFor(thread), now);
+                        const tierInfo = tierInfoByKey.get(thread.key) ?? classifyThreadTier(thread, tierPrefs[thread.key], signalsFor(thread), now);
                         const pref = tierPrefs[thread.key];
                         return (
                           <ThreadRow
@@ -461,18 +480,13 @@ function WorkThreads({ project, projects, active, tasks, focusedKey, pendingTask
                             pendingApproval={pendingTaskIds.has(thread.latest.id) || thread.tasks.some((task) => pendingTaskIds.has(task.id))}
                             tierInfo={tierInfo}
                             snoozedUntil={pref?.mode === 'snoozed' ? pref.snoozedUntil : undefined}
-                            onOpen={() => {
-                              // Opening a woken snooze acknowledges it; it then
-                              // falls back to the tier its state dictates.
-                              if (tierInfo.attentionReason === 'snooze-woke') useThreadTierStore.getState().clear(thread.key);
-                              void openThread(thread.latest);
-                              onNavigate?.();
-                            }}
-                            onRename={() => { setRenamingThread(thread); }}
-                            onDelete={() => { setDeletingThread(thread); }}
-                            onMarkSettled={() => { useThreadTierStore.getState().markSettled(thread.key, thread.latest.updatedAt); }}
-                            onSnooze={() => { setSnoozingThread(thread); }}
-                            onClearTier={() => { useThreadTierStore.getState().clear(thread.key); }}
+                            onOpen={handleOpenThread}
+                            onOpenPr={handleOpenPr}
+                            onRename={setRenamingThread}
+                            onDelete={setDeletingThread}
+                            onMarkSettled={handleMarkSettled}
+                            onSnooze={setSnoozingThread}
+                            onClearTier={handleClearTier}
                           />
                         );
                       })}
@@ -807,12 +821,12 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void } = {}): React
         {MORE.map(({ to, label, Icon }) => (
           <NavLink key={to} to={to} onClick={onNavigate} aria-label={label} title={label} aria-current={path === to ? 'page' : undefined} className={cn(SIDEBAR_ICON, 'relative size-6')}>
             <Icon />
-            {to === '/active-tasks' && running > 0 ? <span className="absolute top-0.5 right-0.5 size-1.5 rounded-full bg-primary" aria-label={`${running} running`} /> : null}
+            {to === '/active-tasks' && running > 0 ? <span className="pointer-events-none absolute -top-px -right-px size-1.5 rounded-full bg-primary ring-2 ring-sidebar" aria-label={`${running} running`} /> : null}
           </NavLink>
         ))}
         <button type="button" aria-label="Remote Conductor" title="Remote Conductor" onClick={openRemoteDialog} className={cn(SIDEBAR_ICON, 'relative size-6')}>
           <ServerIcon />
-          {remoteActive ? <span className="absolute top-0.5 right-0.5 size-1.5 rounded-full bg-emerald-500" aria-label="Connected to remote host" /> : null}
+          {remoteActive ? <span className="pointer-events-none absolute -top-px -right-px size-1.5 rounded-full bg-emerald-500 ring-2 ring-sidebar" aria-label="Connected to remote host" /> : null}
         </button>
         <button type="button" aria-label="Control on phone" title="Control on phone" onClick={() => { setPhoneOpen(true); }} className={cn(SIDEBAR_ICON, 'size-6')}><PhoneIcon /></button>
       </div>

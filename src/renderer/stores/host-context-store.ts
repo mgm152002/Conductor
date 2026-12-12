@@ -123,10 +123,19 @@ export const useHostContextStore = create<HostContextState>((set, get) => ({
       ]);
       const active = state?.active ?? null;
       const profiles = state?.profiles ?? [];
-      document.title = active !== null ? `Conductor — Cloud: ${active.name}` : 'Conductor — Local';
-      set({ active, profiles, ...(delegations !== undefined ? { delegations } : {}), loaded: true });
+      const nextTitle = active !== null ? `Conductor — Cloud: ${active.name}` : 'Conductor — Local';
+      if (document.title !== nextTitle) document.title = nextTitle;
+      const prev = get();
+      const nextDelegations = delegations ?? prev.delegations;
+      const unchanged = prev.loaded
+        && JSON.stringify(prev.active) === JSON.stringify(active)
+        && JSON.stringify(prev.profiles) === JSON.stringify(profiles)
+        && JSON.stringify(prev.delegations) === JSON.stringify(nextDelegations);
+      if (!unchanged) {
+        set({ active, profiles, ...(delegations !== undefined ? { delegations } : {}), loaded: true });
+      }
     } catch {
-      set({ loaded: true });
+      if (!get().loaded) set({ loaded: true });
     }
   },
   setDelegation: async (entityKey, hostId) => {
