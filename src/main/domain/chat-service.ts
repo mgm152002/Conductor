@@ -41,6 +41,8 @@ interface Run {
   contentLength: number;
   /** The reply text last written, to tell growth from replacement. */
   contentText?: string;
+  /** Cached conversation snapshot for fast live streaming emits without re-querying SQLite on every chunk. */
+  snapshot?: ChatConversation | undefined;
 }
 
 /** The terminal outcome of one agent attempt in the fallback loop. */
@@ -301,7 +303,10 @@ export class ChatService {
       db.prepare('UPDATE chat_threads SET space_id=NULL WHERE space_id=?').run(spaceId);
       db.prepare('DELETE FROM chat_spaces WHERE id=?').run(spaceId);
     });
-    for (const threadId of affected) this.emit(threadId);
+    for (const threadId of affected) {
+      this.invalidateRunSnapshot(threadId);
+      this.emit(threadId);
+    }
   }
 
   /** Move a chat into a space (or out, with null). Resolves to the updated thread. */
@@ -310,6 +315,7 @@ export class ChatService {
     if (spaceId !== null) this.requireSpace(spaceId);
     this.store.db.prepare('UPDATE chat_threads SET space_id=? WHERE id=?').run(spaceId, threadId);
     if (spaceId !== null) this.store.db.prepare('UPDATE chat_spaces SET updated_at=? WHERE id=?').run(new Date().toISOString(), spaceId);
+    this.invalidateRunSnapshot(threadId);
     this.emit(threadId);
     return this.get(threadId).thread;
   }
@@ -355,20 +361,24 @@ export class ChatService {
   get(threadId: string): ChatConversation {
     const row = this.store.db.prepare('SELECT * FROM chat_threads WHERE id=?').get(threadId) as ThreadRow | undefined;
     if (!row) throw new Error(`Chat thread ${threadId} was not found`);
+    const activeRun = this.runs.get(threadId);
     const messages = (this.store.db.prepare('SELECT * FROM chat_messages WHERE thread_id=? ORDER BY rowid').all(threadId) as MessageRow[])
-      .map((m): ChatMessage => ({
-        id: m.id,
-        threadId: m.thread_id,
-        role: m.role,
-        content: m.content,
-        status: m.status,
-        createdAt: m.created_at,
-        ...(m.agent_id !== null ? { agentId: m.agent_id } : {}),
-        ...(m.model !== null ? { model: m.model } : {}),
-        attachments: this.attachments?.listChat(m.id) ?? [],
-        activity: parseActivity(m.activity_json),
-        ...(m.error !== null ? { error: m.error } : {}),
-      }));
+      .map((m): ChatMessage => {
+        const isLive = activeRun !== undefined && activeRun.messageId === m.id && m.status === 'streaming';
+        return {
+          id: m.id,
+          threadId: m.thread_id,
+          role: m.role,
+          content: isLive && activeRun.contentText !== undefined ? activeRun.contentText : m.content,
+          status: m.status,
+          createdAt: m.created_at,
+          ...(m.agent_id !== null ? { agentId: m.agent_id } : {}),
+          ...(m.model !== null ? { model: m.model } : {}),
+          attachments: this.attachments?.listChat(m.id) ?? [],
+          activity: isLive ? [...activeRun.activity] : parseActivity(m.activity_json),
+          ...(m.error !== null ? { error: m.error } : {}),
+        };
+      });
     return { thread: threadFrom(row), messages };
   }
 
@@ -415,7 +425,8 @@ export class ChatService {
     const pending: Run = { adapter, messageId: assistantId, cancelled: false, ready, started, done, finish, activity: [], contentLength: 0 };
     this.runs.set(threadId, pending);
     const snapshot = this.get(threadId);
-    this.emit(threadId);
+    pending.snapshot = snapshot;
+    this.emit(threadId, snapshot);
     if (previous === undefined && this.generateTitle !== undefined) {
       // Name the new chat in the background, with the selected agent/model
       // this first reply will run on — resolved exactly as the reply itself
@@ -426,7 +437,10 @@ export class ChatService {
         if (title === undefined) return;
         const changed = this.store.db.prepare('UPDATE chat_threads SET title=? WHERE id=? AND title=?')
           .run(title, threadId, placeholderTitle);
-        if (changed.changes > 0) this.emit(threadId);
+        if (changed.changes > 0) {
+          this.invalidateRunSnapshot(threadId);
+          this.emit(threadId);
+        }
       }).catch(() => undefined);
     }
     const conversation: NonNullable<ObjectiveInput['conversation']> = [];
@@ -460,17 +474,22 @@ export class ChatService {
     // Macrotask scheduling lets IPC return the durable pending snapshot first.
     setImmediate(() => { void (async () => {
       try {
-        const current = attachmentIds.length > 0
-          ? await this.attachments!.materialize(
-            attachmentIds,
-            join(this.sandboxPath, 'attachments', threadId, userId),
-            { messageId: userId },
-          )
-          : [];
+        // Run independent pre-flight I/O in parallel to cut time-to-first-token.
+        const [current, earlier, recalled, mcpServers] = await Promise.all([
+          attachmentIds.length > 0
+            ? this.attachments!.materialize(
+              attachmentIds,
+              join(this.sandboxPath, 'attachments', threadId, userId),
+              { messageId: userId },
+            )
+            : Promise.resolve([] as ObjectiveAttachment[]),
+          this.earlierAttachments(threadId, history, new Set(attachmentIds)),
+          this.recall(input.content),
+          this.optionsMcpServers?.() ?? Promise.resolve([]),
+        ]);
         // Files from earlier in the thread stay readable on follow-up turns.
-        const materialized = [...current, ...await this.earlierAttachments(threadId, history, new Set(attachmentIds))];
-        const contextData = [...await this.recall(input.content), ...this.spaceContext(threadId, effectiveSpaceId)];
-        const mcpServers = await (this.optionsMcpServers?.() ?? Promise.resolve([]));
+        const materialized = [...current, ...earlier];
+        const contextData = [...recalled, ...this.spaceContext(threadId, effectiveSpaceId)];
         const savedTemplates = this.settings?.resolve(VISUAL_TEMPLATES_SETTING_KEY);
         const visualTemplates = resolveVisualTemplates(savedTemplates === NO_VALUE ? undefined : savedTemplates);
         const instruction = CHAT_BASE_INSTRUCTION + buildVisualOutputInstruction(visualTemplates) + ARTIFACT_OUTPUT_INSTRUCTION;
@@ -564,6 +583,7 @@ export class ChatService {
     if (clean.length > 120) throw new Error('Chat title is too long');
     this.get(threadId);
     this.store.db.prepare('UPDATE chat_threads SET title=? WHERE id=?').run(clean, threadId);
+    this.invalidateRunSnapshot(threadId);
     const thread = this.get(threadId).thread;
     this.emit(threadId);
     return thread;
@@ -867,40 +887,66 @@ export class ChatService {
       run.started();
       if (run.cancelled) void this.cancelSession(run).catch(() => {});
       const codex = run.adapter.record.id === 'codex';
-      let lastSnapshotWrite = 0;
-      for await (const event of run.adapter.stream(run.handle)) {
-        // Chat replies count towards Usage like task runs do.
-        const sample = usageFromEvent(event);
-        if (sample !== undefined) {
-          const model = input.models?.[run.adapter.record.id];
-          try {
-            recordChatUsage(this.store, {
-              sessionId: `chat:${input.stepId ?? threadId}:${run.adapter.record.id}:${model ?? ''}`,
-              threadId, adapterId: run.adapter.record.id,
-              sample: { ...(model !== undefined ? { model } : {}), ...sample },
-            });
-          } catch { /* usage is informational; never fail a reply over it */ }
+      const STREAM_EMIT_MS = 50;
+      const STREAM_PERSIST_MS = 250;
+      let lastStreamEmit = 0;
+      let lastStreamPersist = 0;
+      let streamTimer: ReturnType<typeof setTimeout> | undefined;
+      const clearStreamTimer = (): void => {
+        if (streamTimer !== undefined) { clearTimeout(streamTimer); streamTimer = undefined; }
+      };
+      const flushStreamSnapshot = (force = false): void => {
+        clearStreamTimer();
+        if (run.cancelled || content === '') return;
+        const now = Date.now();
+        const wait = STREAM_EMIT_MS - (now - lastStreamEmit);
+        if (!force && wait > 0) {
+          streamTimer = setTimeout(() => { flushStreamSnapshot(true); }, wait);
+          return;
         }
-        if (run.cancelled) continue;
-        // Streamed reply snapshots (ACP/Codex deltas): replace the content so
-        // the chat streams word-by-word, throttled to avoid a write per token.
-        if (event.kind === 'log') {
-          const data = obj(event.data);
-          if (data?.['kind'] === 'reply' && typeof data['message'] === 'string') {
-            content = data['message'];
-            const now = Date.now();
-            if (now - lastSnapshotWrite >= 120) { lastSnapshotWrite = now; this.write(threadId, run, content, 'streaming'); }
-            continue;
+        lastStreamEmit = now;
+        const persist = force || now - lastStreamPersist >= STREAM_PERSIST_MS;
+        if (persist) lastStreamPersist = now;
+        this.emitStreamingContent(threadId, run, content, persist);
+      };
+      try {
+        for await (const event of run.adapter.stream(run.handle)) {
+          // Chat replies count towards Usage like task runs do.
+          const sample = usageFromEvent(event);
+          if (sample !== undefined) {
+            const model = input.models?.[run.adapter.record.id];
+            try {
+              recordChatUsage(this.store, {
+                sessionId: `chat:${input.stepId ?? threadId}:${run.adapter.record.id}:${model ?? ''}`,
+                threadId, adapterId: run.adapter.record.id,
+                sample: { ...(model !== undefined ? { model } : {}), ...sample },
+              });
+            } catch { /* usage is informational; never fail a reply over it */ }
           }
+          if (run.cancelled) continue;
+          // Streamed reply snapshots (ACP/Codex/Claude/Antigravity deltas):
+          // push to the UI every ~50ms from the cached snapshot and checkpoint
+          // to SQLite every ~250ms, avoiding a full-thread DB read+write per token.
+          if (event.kind === 'log') {
+            const data = obj(event.data);
+            if (data?.['kind'] === 'reply' && typeof data['message'] === 'string') {
+              content = data['message'];
+              flushStreamSnapshot();
+              continue;
+            }
+          }
+          this.recordActivity(threadId, run, event);
+          if (event.kind === 'stderr' && typeof event.data === 'string') { errorLines.push(event.data); continue; }
+          if (event.kind !== 'stdout' || typeof event.data !== 'string') continue;
+          const text = codex ? responseText(event.data) : event.data;
+          if (text === '') continue;
+          clearStreamTimer();
+          // A final full reply after streamed snapshots replaces, not appends.
+          content = content === '' || text === content || text.startsWith(content) ? text : `${content}\n${text}`;
+          this.write(threadId, run, content, 'streaming');
         }
-        this.recordActivity(threadId, run, event);
-        if (event.kind === 'stderr' && typeof event.data === 'string') { errorLines.push(event.data); continue; }
-        if (event.kind !== 'stdout' || typeof event.data !== 'string') continue;
-        const text = codex ? responseText(event.data) : event.data;
-        if (text === '') continue;
-        // A final full reply after streamed snapshots replaces, not appends.
-        content = content === '' || text === content || text.startsWith(content) ? text : `${content}\n${text}`;
-        this.write(threadId, run, content, 'streaming');
+      } finally {
+        clearStreamTimer();
       }
       const result: AdapterResult = await run.adapter.await(run.handle);
       if (run.cancelled) return { kind: 'cancelled' };
@@ -933,7 +979,13 @@ export class ChatService {
   private setReplyAgent(threadId: string, run: Run, agentId: string, model?: string): void {
     this.store.db.prepare('UPDATE chat_messages SET agent_id=?, model=? WHERE id=?')
       .run(agentId, model ?? null, run.messageId);
-    this.emit(threadId);
+    const snapshot = this.patchRunSnapshot(threadId, run, (msg) => {
+      const next: ChatMessage = { ...msg, agentId };
+      if (model !== undefined) next.model = model;
+      else delete next.model;
+      return next;
+    });
+    this.emit(threadId, snapshot);
   }
 
   /**
@@ -957,7 +1009,32 @@ export class ChatService {
     });
     this.store.db.prepare('UPDATE chat_messages SET activity_json=? WHERE id=?')
       .run(JSON.stringify(run.activity), run.messageId);
-    this.emit(threadId);
+    const snapshot = this.patchRunSnapshot(threadId, run, (msg) => ({
+      ...msg,
+      activity: [...run.activity],
+    }));
+    this.emit(threadId, snapshot);
+  }
+
+  /** Fast live-streaming path: updates the cached snapshot in memory and optionally checkpoints to SQLite. */
+  private emitStreamingContent(threadId: string, run: Run, content: string, persist: boolean): void {
+    const previous = run.contentText ?? '';
+    if (previous !== '' && !content.startsWith(previous)) {
+      for (const entry of run.activity) if ((entry.contentOffset ?? 0) > 0) entry.contentOffset = 0;
+    }
+    run.contentText = content;
+    run.contentLength = content.length;
+    if (persist) {
+      this.store.db.prepare('UPDATE chat_messages SET content=?, activity_json=? WHERE id=?')
+        .run(content, JSON.stringify(run.activity), run.messageId);
+    }
+    const snapshot = this.patchRunSnapshot(threadId, run, (msg) => ({
+      ...msg,
+      content,
+      status: 'streaming',
+      activity: [...run.activity],
+    }));
+    this.emit(threadId, snapshot);
   }
 
   private write(threadId: string, run: Run, content: string | undefined, status: ChatMessage['status'], error?: string): void {
@@ -973,12 +1050,24 @@ export class ChatService {
       run.contentText = content;
       run.contentLength = content.length;
     }
+    const now = new Date().toISOString();
     this.store.transaction(({ db }) => {
       db.prepare('UPDATE chat_messages SET content=coalesce(?,content),status=?,error=?,activity_json=? WHERE id=?')
         .run(content ?? null, status, error ?? null, JSON.stringify(run.activity), run.messageId);
-      db.prepare('UPDATE chat_threads SET updated_at=? WHERE id=?').run(new Date().toISOString(), threadId);
+      db.prepare('UPDATE chat_threads SET updated_at=? WHERE id=?').run(now, threadId);
     });
-    this.emit(threadId);
+    const snapshot = this.patchRunSnapshot(threadId, run, (msg) => {
+      const next: ChatMessage = {
+        ...msg,
+        content: content ?? msg.content,
+        status,
+        activity: [...run.activity],
+      };
+      if (error !== undefined) next.error = error;
+      else delete next.error;
+      return next;
+    }, now);
+    this.emit(threadId, snapshot);
   }
 
   private reportReply(threadId: string, run: Run, content: string): void {
@@ -998,14 +1087,45 @@ export class ChatService {
       if (label === undefined || label.trim() === '') return;
       run.activity.push({ ...update, contentOffset: run.contentLength, id: randomUUID(), label: label.trim(), kind: update.kind ?? 'tool' });
     }
+    const now = new Date().toISOString();
     this.store.transaction(({ db }) => {
       db.prepare('UPDATE chat_messages SET activity_json=? WHERE id=?').run(JSON.stringify(run.activity), run.messageId);
-      db.prepare('UPDATE chat_threads SET updated_at=? WHERE id=?').run(new Date().toISOString(), threadId);
+      db.prepare('UPDATE chat_threads SET updated_at=? WHERE id=?').run(now, threadId);
     });
-    this.emit(threadId);
+    const snapshot = this.patchRunSnapshot(threadId, run, (msg) => ({
+      ...msg,
+      activity: [...run.activity],
+    }), now);
+    this.emit(threadId, snapshot);
   }
 
-  private emit(threadId: string): void {
-    try { this.updated(this.get(threadId)); } catch { /* Renderer transport never owns execution. */ }
+  private invalidateRunSnapshot(threadId: string): void {
+    const run = this.runs.get(threadId);
+    if (run !== undefined) run.snapshot = undefined;
+  }
+
+  private patchRunSnapshot(
+    threadId: string,
+    run: Run,
+    patchMessage: (message: ChatMessage) => ChatMessage,
+    updatedAt?: string,
+  ): ChatConversation {
+    const base = run.snapshot ?? this.get(threadId);
+    const index = base.messages.findIndex((m) => m.id === run.messageId);
+    if (index === -1) {
+      const fresh = this.get(threadId);
+      run.snapshot = fresh;
+      return fresh;
+    }
+    const messages = base.messages.slice();
+    messages[index] = patchMessage(base.messages[index]!);
+    const thread = updatedAt !== undefined ? { ...base.thread, updatedAt } : base.thread;
+    const next: ChatConversation = { thread, messages };
+    run.snapshot = next;
+    return next;
+  }
+
+  private emit(threadId: string, snapshot?: ChatConversation): void {
+    try { this.updated(snapshot ?? this.get(threadId)); } catch { /* Renderer transport never owns execution. */ }
   }
 }

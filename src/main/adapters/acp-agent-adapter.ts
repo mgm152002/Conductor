@@ -449,36 +449,54 @@ export class AcpAgentAdapter extends GatedAgentAdapter {
     let thought = '';
     // Streamed snapshots: thought and reply text are pushed incrementally
     // under a stable key so the timeline updates one row in place instead of
-    // staying silent until the turn ends.
+    // staying silent until the turn ends. Leading+trailing 50ms throttle keeps
+    // streaming smooth without stalling on short chunks.
+    const STREAM_INTERVAL_MS = 50;
     let thoughtPushed = 0;
     let messagePushed = 0;
     let lastThoughtPush = 0;
     let lastMessagePush = 0;
+    let thoughtTimer: ReturnType<typeof setTimeout> | undefined;
+    let messageTimer: ReturnType<typeof setTimeout> | undefined;
     const pushThought = (force = false): void => {
+      if (thoughtTimer !== undefined) { clearTimeout(thoughtTimer); thoughtTimer = undefined; }
+      if (thought.trim() === '' || (!force && thought.length === thoughtPushed)) return;
       const now = Date.now();
-      if (!force && (thought.length - thoughtPushed < 24 || now - lastThoughtPush < 300)) return;
+      const wait = STREAM_INTERVAL_MS - (now - lastThoughtPush);
+      if (!force && wait > 0) {
+        thoughtTimer = setTimeout(() => { pushThought(true); }, wait);
+        return;
+      }
       thoughtPushed = thought.length;
       lastThoughtPush = now;
-      if (thought.trim() !== '') live.events.push('log', { message: thought, kind: 'reasoning', key: 'acp:thought', status: force ? 'neutral' : 'running', source: name });
+      live.events.push('log', { message: thought, kind: 'reasoning', key: 'acp:thought', status: force ? 'neutral' : 'running', source: name });
     };
     const pushMessage = (force = false): void => {
+      if (messageTimer !== undefined) { clearTimeout(messageTimer); messageTimer = undefined; }
+      if (message.trim() === '' || (!force && message.length === messagePushed)) return;
       const now = Date.now();
-      if (!force && (message.length - messagePushed < 24 || now - lastMessagePush < 300)) return;
+      const wait = STREAM_INTERVAL_MS - (now - lastMessagePush);
+      if (!force && wait > 0) {
+        messageTimer = setTimeout(() => { pushMessage(true); }, wait);
+        return;
+      }
       messagePushed = message.length;
       lastMessagePush = now;
-      if (message.trim() !== '') live.events.push('log', { message, kind: 'reply', key: 'acp:reply', status: force ? 'neutral' : 'running', source: name });
+      live.events.push('log', { message, kind: 'reply', key: 'acp:reply', status: force ? 'neutral' : 'running', source: name });
     };
     // Tool calls declined during the current turn. ACP agents such as OpenCode
     // end the turn with stopReason "cancelled" when one is declined; that is
     // not a user cancellation, so `run` can ask the agent to carry on.
     let declinedTools = 0;
     const flushThought = (): void => {
+      if (thoughtTimer !== undefined) { clearTimeout(thoughtTimer); thoughtTimer = undefined; }
       pushThought(true);
       thought = '';
       thoughtPushed = 0;
     };
     const flush = (): void => {
       flushThought();
+      if (messageTimer !== undefined) { clearTimeout(messageTimer); messageTimer = undefined; }
       pushMessage(true);
       if (message.trim() !== '') live.events.push('stdout', message.replace(/\n+$/, ''));
       message = '';
@@ -614,6 +632,8 @@ export class AcpAgentAdapter extends GatedAgentAdapter {
       if (method === 'session/update' && (sessionId === undefined || params['sessionId'] === sessionId)) onUpdate(params);
     });
     child.once('close', () => {
+      if (thoughtTimer !== undefined) { clearTimeout(thoughtTimer); thoughtTimer = undefined; }
+      if (messageTimer !== undefined) { clearTimeout(messageTimer); messageTimer = undefined; }
       for (const waiter of pending.values()) { if (waiter.timer) clearTimeout(waiter.timer); waiter.reject(new Error(`${name} exited`)); }
       pending.clear();
     });

@@ -137,7 +137,7 @@ export class ClaudeCodeAdapter extends GatedAgentAdapter {
         const allowed = [...mcpServers.flatMap((server) => [`mcp__${server.key}__*`, `mcp__${server.key}`]), ...webAllowed];
         const tools = `${web ? 'Read,Glob,Grep,WebSearch,WebFetch' : 'Read,Glob,Grep'},${CLAUDE_QUESTION_TOOL}`;
         return {
-          args: ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'default', '--tools', tools,
+          args: ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', 'default', '--tools', tools,
             '--mcp-config', JSON.stringify({ mcpServers: config }),
             '--permission-prompt-tool', `mcp__${CLAUDE_APPROVAL_SERVER}__${PERMISSION_TOOL}`,
             ...(allowed.length > 0 ? ['--allowedTools', ...allowed] : []), ...modelArgs],
@@ -146,7 +146,7 @@ export class ClaudeCodeAdapter extends GatedAgentAdapter {
       }
       const tools = web ? 'Read,Glob,Grep,WebSearch,WebFetch' : 'Read,Glob,Grep';
       if (mcpServers.length === 0) {
-        return { args: ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'dontAsk', '--tools', tools, ...(web ? ['--allowedTools', ...webAllowed] : []), ...modelArgs], cwd: data.rootPath, stdin };
+        return { args: ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', 'dontAsk', '--tools', tools, ...(web ? ['--allowedTools', ...webAllowed] : []), ...modelArgs], cwd: data.rootPath, stdin };
       }
       const config: Record<string, unknown> = {};
       const mcpEnv: Record<string, string> = {};
@@ -159,7 +159,7 @@ export class ClaudeCodeAdapter extends GatedAgentAdapter {
       }
       const allowed = [...mcpServers.flatMap((server) => [`mcp__${server.key}__*`, `mcp__${server.key}`]), ...webAllowed];
       return {
-        args: ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'dontAsk', '--tools', tools,
+        args: ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', 'dontAsk', '--tools', tools,
           '--mcp-config', JSON.stringify({ mcpServers: config }), '--allowedTools', ...allowed, ...modelArgs],
         cwd: data.rootPath, stdin, env: mcpEnv,
       };
@@ -202,7 +202,7 @@ export class ClaudeCodeAdapter extends GatedAgentAdapter {
       ? ['--tools', canAsk ? `Read,Glob,Grep,${CLAUDE_QUESTION_TOOL}` : 'Read,Glob,Grep', '--allowedTools', `mcp__${SANDBOX_MCP_KEY}`, `mcp__${SANDBOX_MCP_KEY}__*`]
       : [];
     return {
-      args: ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'default',
+      args: ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', 'default',
         '--mcp-config', JSON.stringify(mcpConfig), '--permission-prompt-tool', `mcp__${CLAUDE_APPROVAL_SERVER}__${PERMISSION_TOOL}`, ...sandboxOnly, ...modelArgs],
       cwd: data.rootPath, stdin, env: mcpEnv,
     };
@@ -223,11 +223,105 @@ export class ClaudeCodeAdapter extends GatedAgentAdapter {
     // Arguments per tool_use id, so the matching tool_result can show what
     // ran above what it produced.
     const toolArgs = new Map<string, string>();
+    // Token-by-token streaming from `--include-partial-messages` (`stream_event`
+    // envelopes): accumulate the active text/thinking block and emit throttled
+    // snapshots every ~50ms (leading + trailing) so the UI streams smoothly
+    // instead of waiting for an entire assistant turn to complete.
+    const STREAM_INTERVAL_MS = 50;
+    let partialReply = '';
+    let partialReplyPushed = 0;
+    let partialReplySeq = 0;
+    let lastReplyPush = 0;
+    let replyTimer: ReturnType<typeof setTimeout> | undefined;
+    let partialThought = '';
+    let partialThoughtPushed = 0;
+    let partialThoughtSeq = 0;
+    let lastThoughtPush = 0;
+    let thoughtTimer: ReturnType<typeof setTimeout> | undefined;
+    let activeThoughtKey: string | undefined;
+
+    const pushPartialReply = (force = false): void => {
+      if (replyTimer !== undefined) { clearTimeout(replyTimer); replyTimer = undefined; }
+      if (partialReply.trim() === '' || (!force && partialReply.length === partialReplyPushed)) return;
+      const now = Date.now();
+      const wait = STREAM_INTERVAL_MS - (now - lastReplyPush);
+      if (!force && wait > 0) {
+        replyTimer = setTimeout(() => { pushPartialReply(true); }, wait);
+        return;
+      }
+      partialReplyPushed = partialReply.length;
+      lastReplyPush = now;
+      live.events.push('log', {
+        message: partialReply,
+        kind: 'reply',
+        key: `claude:reply:${partialReplySeq}`,
+        status: force ? 'neutral' : 'running',
+        source: 'Claude Code',
+      });
+    };
+    const pushPartialThought = (force = false): void => {
+      if (thoughtTimer !== undefined) { clearTimeout(thoughtTimer); thoughtTimer = undefined; }
+      if (partialThought.trim() === '' || (!force && partialThought.length === partialThoughtPushed)) return;
+      const now = Date.now();
+      const wait = STREAM_INTERVAL_MS - (now - lastThoughtPush);
+      if (!force && wait > 0) {
+        thoughtTimer = setTimeout(() => { pushPartialThought(true); }, wait);
+        return;
+      }
+      partialThoughtPushed = partialThought.length;
+      lastThoughtPush = now;
+      activeThoughtKey = `claude:thought:${partialThoughtSeq}`;
+      live.events.push('log', {
+        message: partialThought.trim(),
+        kind: 'reasoning',
+        key: activeThoughtKey,
+        status: force ? 'neutral' : 'running',
+        source: 'Claude Code',
+      });
+    };
+    const clearTimers = (): void => {
+      if (replyTimer !== undefined) { clearTimeout(replyTimer); replyTimer = undefined; }
+      if (thoughtTimer !== undefined) { clearTimeout(thoughtTimer); thoughtTimer = undefined; }
+    };
+
     createInterface({ input: child.stdout }).on('line', (line) => {
       lines.push(line);
       let event: Json | null = null;
       try { event = obj(JSON.parse(line)); } catch { return; }
       if (event === null) return;
+      if (event['type'] === 'stream_event') {
+        const inner = obj(event['event']);
+        const innerType = str(inner?.['type']);
+        if (innerType === 'content_block_start') {
+          const blockType = str(obj(inner?.['content_block'])?.['type']);
+          if (blockType === 'text') {
+            if (replyTimer !== undefined) { clearTimeout(replyTimer); replyTimer = undefined; }
+            partialReply = '';
+            partialReplyPushed = 0;
+            partialReplySeq += 1;
+          } else if (blockType === 'thinking') {
+            if (thoughtTimer !== undefined) { clearTimeout(thoughtTimer); thoughtTimer = undefined; }
+            partialThought = '';
+            partialThoughtPushed = 0;
+            partialThoughtSeq += 1;
+            activeThoughtKey = undefined;
+          }
+        } else if (innerType === 'content_block_delta') {
+          const delta = obj(inner?.['delta']);
+          const deltaType = str(delta?.['type']);
+          if (deltaType === 'text_delta' && typeof delta?.['text'] === 'string') {
+            partialReply += delta['text'];
+            pushPartialReply();
+          } else if (deltaType === 'thinking_delta' && typeof delta?.['thinking'] === 'string') {
+            partialThought += delta['thinking'];
+            pushPartialThought();
+          }
+        } else if (innerType === 'content_block_stop') {
+          if (partialReply !== '') pushPartialReply(true);
+          if (partialThought !== '') pushPartialThought(true);
+        }
+        return;
+      }
       if (event['type'] === 'assistant') {
         const content = Array.isArray(obj(event['message'])?.['content']) ? obj(event['message'])!['content'] as unknown[] : [];
         for (const raw of content) {
@@ -237,12 +331,22 @@ export class ClaudeCodeAdapter extends GatedAgentAdapter {
           if (type === 'text') {
             const text = str(block['text']);
             if (text !== undefined) {
+              if (replyTimer !== undefined) { clearTimeout(replyTimer); replyTimer = undefined; }
+              partialReply = '';
+              partialReplyPushed = 0;
               assistantText += text;
               live.events.push('stdout', text.replace(/\n+$/, ''));
             }
           } else if (type === 'thinking') {
             const text = str(block['thinking']) ?? str(block['text']);
-            if (text !== undefined && text.trim() !== '') live.events.push('log', { message: text.trim(), kind: 'reasoning', source: 'Claude Code' });
+            if (text !== undefined && text.trim() !== '') {
+              if (thoughtTimer !== undefined) { clearTimeout(thoughtTimer); thoughtTimer = undefined; }
+              const key = activeThoughtKey;
+              activeThoughtKey = undefined;
+              partialThought = '';
+              partialThoughtPushed = 0;
+              live.events.push('log', { message: text.trim(), kind: 'reasoning', ...(key !== undefined ? { key, status: 'neutral' } : {}), source: 'Claude Code' });
+            }
           } else if (type === 'tool_use') {
             const tool = str(block['name']) ?? 'tool';
             const id = str(block['id']);
@@ -300,6 +404,7 @@ export class ClaudeCodeAdapter extends GatedAgentAdapter {
       if (event['type'] === 'result') envelope = event;
     });
     child.once('close', () => {
+      clearTimers();
       const final = envelope ?? parseResult(lines.join('\n'));
       if (final === null) {
         for (const line of lines) if (!line.trim().startsWith('{')) live.events.push('stdout', line);

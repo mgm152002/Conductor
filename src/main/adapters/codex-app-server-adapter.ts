@@ -397,14 +397,30 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
     // Incremental text: app-server sends delta notifications between
     // item/started and item/completed. Accumulate per item and push throttled
-    // snapshots under a stable key so the UI streams instead of waiting.
+    // snapshots (50ms leading+trailing) under a stable key so the UI streams
+    // smoothly without flooding storage on fast bursts or stalling on pauses.
+    const STREAM_INTERVAL_MS = 50;
     const deltaText = new Map<string, string>();
     const deltaPushed = new Map<string, number>();
+    const deltaLastPush = new Map<string, number>();
+    const deltaTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    const clearDeltaTimer = (itemId: string): void => {
+      const existing = deltaTimers.get(itemId);
+      if (existing !== undefined) { clearTimeout(existing); deltaTimers.delete(itemId); }
+    };
     const pushDelta = (itemId: string, kind: 'reply' | 'reasoning', force = false): void => {
+      clearDeltaTimer(itemId);
       const text = deltaText.get(itemId) ?? '';
       const pushed = deltaPushed.get(itemId) ?? 0;
-      if (text.trim() === '' || (!force && text.length - pushed < 24)) return;
+      if (text.trim() === '' || (!force && text.length === pushed)) return;
+      const now = Date.now();
+      const wait = STREAM_INTERVAL_MS - (now - (deltaLastPush.get(itemId) ?? 0));
+      if (!force && wait > 0) {
+        deltaTimers.set(itemId, setTimeout(() => { pushDelta(itemId, kind, true); }, wait));
+        return;
+      }
       deltaPushed.set(itemId, text.length);
+      deltaLastPush.set(itemId, now);
       this.push(live, 'log', { message: text, kind: kind === 'reply' ? 'reply' : 'reasoning', key: `codex:${kind}:${itemId}`, status: force ? 'neutral' : 'running', source: this.config.name });
     };
 
@@ -449,7 +465,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
           // Flush the last streamed snapshot before the completed item, so
           // the completed reply supersedes it rather than being followed by it.
           const itemId = str(item?.['id']);
-          if (itemId !== undefined) { pushDelta(itemId, mapped?.['type'] === 'reasoning' ? 'reasoning' : 'reply', true); deltaText.delete(itemId); deltaPushed.delete(itemId); }
+          if (itemId !== undefined) { pushDelta(itemId, mapped?.['type'] === 'reasoning' ? 'reasoning' : 'reply', true); deltaText.delete(itemId); deltaPushed.delete(itemId); deltaLastPush.delete(itemId); clearDeltaTimer(itemId); }
           if (mapped !== null) this.emit(live, { type: 'item.completed', item: mapped });
           break;
         }
@@ -525,6 +541,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
     errLines.on('line', (line) => { stderrTail.push(line); if (stderrTail.length > 20) stderrTail.shift(); });
     child.once('error', (error) => { this.finish(live, { status: 'failed', error: error.message }); });
     child.once('close', (code, signal) => {
+      for (const timer of deltaTimers.values()) clearTimeout(timer);
+      deltaTimers.clear();
       for (const waiter of pending.values()) { clearTimeout(waiter.timer); waiter.reject(new Error('Codex exited')); }
       pending.clear();
       turnDone?.({ status: 'failed', error: stderrTail.filter((l) => !/^\s*$/.test(l)).slice(-3).join('\n') || `Codex exited (${signal ?? code})` });

@@ -85,6 +85,62 @@ describe('Claude Code stream-json activity', () => {
     const stdout = events.filter((event) => event.kind === 'stdout').map((event) => String(event.data));
     expect(stdout).toEqual(['All done.']);
   });
+
+  it('streams partial text_delta and thinking_delta events incrementally via --include-partial-messages', async () => {
+    const partialAgent = String.raw`
+const out = (event) => process.stdout.write(JSON.stringify(event) + '\n');
+out({ type: 'system', subtype: 'init' });
+out({ type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } } });
+out({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'Checking ' } } });
+out({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'files.' } } });
+out({ type: 'stream_event', event: { type: 'content_block_stop', index: 0 } });
+out({ type: 'stream_event', event: { type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } } });
+out({ type: 'stream_event', event: { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'Hello ' } } });
+setTimeout(() => {
+  out({ type: 'stream_event', event: { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'world!' } } });
+  out({ type: 'stream_event', event: { type: 'content_block_stop', index: 1 } });
+  out({ type: 'assistant', message: { content: [{ type: 'thinking', thinking: 'Checking files.' }, { type: 'text', text: 'Hello world!' }] } });
+  out({ type: 'result', subtype: 'success', is_error: false, result: 'Hello world!' });
+}, 70);
+`;
+    const dir = mkdtempSync(join(tmpdir(), 'conductor-claude-partial-'));
+    dirs.push(dir);
+    const script = join(dir, 'claude.mjs');
+    writeFileSync(script, partialAgent);
+    const bridge = new ApprovalBridge();
+    bridges.push(bridge);
+    let spawnedArgs: readonly string[] = [];
+    const env = fakeEnvironment(script);
+    const wrappedEnv: CliEnvironment = {
+      ...env,
+      spawn: (executable, args, options) => {
+        spawnedArgs = args;
+        return env.spawn(executable, args, options);
+      },
+    };
+    const adapter = new ClaudeCodeAdapter(
+      { id: 'claude-code', name: 'Claude Code', command: 'fake-claude', capabilities: [capability] },
+      async () => 'accept',
+      wrappedEnv,
+      undefined,
+      bridge,
+    );
+
+    const handle = await adapter.start({ objective: 'Say hello', rootPath: dir, mode: 'trusted_automation', taskId: 't', stepId: 's' });
+    const events: AdapterStreamEvent[] = [];
+    for await (const event of adapter.stream(handle)) events.push(event);
+    expect((await adapter.await(handle)).status).toBe('succeeded');
+
+    expect(spawnedArgs).toContain('--include-partial-messages');
+    const replySnapshots = events
+      .filter((e) => e.kind === 'log' && (e.data as { kind?: string })?.kind === 'reply')
+      .map((e) => (e.data as { message?: string }).message);
+    expect(replySnapshots.length).toBeGreaterThanOrEqual(2);
+    expect(replySnapshots[0]).toBe('Hello ');
+    expect(replySnapshots.at(-1)).toBe('Hello world!');
+    const stdout = events.filter((e) => e.kind === 'stdout').map((e) => String(e.data));
+    expect(stdout).toEqual(['Hello world!']);
+  });
 });
 
 // Recorded shape of `claude -p` with a background Bash task: it ends one turn,

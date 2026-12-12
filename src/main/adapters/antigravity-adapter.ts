@@ -316,7 +316,24 @@ export class AntigravityAdapter extends GatedAgentAdapter {
 
   protected attach(live: GatedLive, child: ChildProcessWithoutNullStreams): void {
     let reply = '';
+    let replyPushed = 0;
+    let lastReplyPush = 0;
+    let replyTimer: ReturnType<typeof setTimeout> | undefined;
     let result: Json | null = null;
+    const STREAM_INTERVAL_MS = 50;
+    const pushReply = (force = false): void => {
+      if (replyTimer !== undefined) { clearTimeout(replyTimer); replyTimer = undefined; }
+      if (reply.trim() === '' || (!force && reply.length === replyPushed)) return;
+      const now = Date.now();
+      const wait = STREAM_INTERVAL_MS - (now - lastReplyPush);
+      if (!force && wait > 0) {
+        replyTimer = setTimeout(() => { pushReply(true); }, wait);
+        return;
+      }
+      replyPushed = reply.length;
+      lastReplyPush = now;
+      live.events.push('log', { message: reply, kind: 'reply', key: 'agy:reply', status: force ? 'neutral' : 'running', source: 'Antigravity' });
+    };
     // Label/arguments per step key, so the completion update (which may
     // carry only the output or error) still shows what ran above its result.
     const stepArgs = new Map<string, { label: string; detail?: string }>();
@@ -328,8 +345,12 @@ export class AntigravityAdapter extends GatedAgentAdapter {
         const step = obj(event['step_update']) ?? {};
         const conversation = str(step['conversation_id']);
         if (conversation !== undefined) this.conversations.set(live.handle.sessionId, conversation);
-        if (step['step_type'] === 'agent_response' && typeof step['text_delta'] === 'string') reply += step['text_delta'];
+        if (step['step_type'] === 'agent_response' && typeof step['text_delta'] === 'string') {
+          reply += step['text_delta'];
+          pushReply();
+        }
         if (step['step_type'] === 'tool') {
+          pushReply(true);
           const name = str(step['tool_name']) ?? 'tool';
           const info = obj(step['tool_info']) ?? {};
           const error = str(obj(info['error'])?.['message']);
@@ -369,6 +390,7 @@ export class AntigravityAdapter extends GatedAgentAdapter {
       }
     });
     child.once('close', () => {
+      if (replyTimer !== undefined) { clearTimeout(replyTimer); replyTimer = undefined; }
       const final = result;
       if (final === null) return; // exitResult reports the failure
       const status = str(final['status']);
