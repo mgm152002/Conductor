@@ -16,7 +16,8 @@
 </div>
 
 <p align="center">
-  <img src="site/screenshots/work-cloud-thread.png" alt="Conductor multi-agent Work thread delegated to Cloud GCP-prod with Wave 1 and Wave 2 subagents and live worktree changes" width="100%" />
+  <img src="site/screenshots/work-cloud-thread.png" alt="Atlas demo. Codex and Claude Code fix duplicate payments in parallel. OpenCode verifies the changes in a second wave." width="100%" />
+  <br><em>Atlas checkout demo in Conductor. The project and test results are simulated.</em>
 </p>
 
 **Conductor** is an open-source, local-first macOS desktop application with one-click Cloud delegation that orchestrates **Codex CLI**, **Claude Code**, **OpenCode**, **Antigravity CLI**, and **Kiro CLI** from a single interface. Run parallel engineering waves on your Mac, delegate individual threads, browser sandboxes, or scheduled flows to your own Linux/macOS Cloud VMs with shared Mem0 + Qdrant memory, and review every diff before it lands.
@@ -48,7 +49,7 @@ Describe a task once. Conductor breaks it into dependency-aware waves, assigns e
 ### Sandboxed Browser Agents & Cloud Fleet Control
 
 <p align="center">
-  <img src="site/screenshots/agents-cloud-sandboxes.png" alt="Conductor Agents screen with delivered PDF artifact, live Watch button, and Local plus Cloud sandboxes sidebar bar" width="100%" />
+  <img src="site/screenshots/agents-cloud-sandboxes.png" alt="Atlas demo. QA Runner reports 24 simulated browser tests and delivers a PDF with receipts and screenshots." width="100%" />
 </p>
 
 Give specialized agents their own [AIO Sandbox](https://github.com/agent-infra/sandbox) container with Chromium, shell, and persistent volumes. Monitor running containers and Docker memory across both your Mac and every Cloud host in the sidebar, with one-click **Watch** (live noVNC browser), **Clear logins**, and **Stop** controls. PDFs, resumes, and other generated files mirror directly into local storage so you can preview and download them immediately.
@@ -56,7 +57,7 @@ Give specialized agents their own [AIO Sandbox](https://github.com/agent-infra/s
 ### Scheduled Flows with Human-in-the-Loop Replies
 
 <p align="center">
-  <img src="site/screenshots/flows-editor.png" alt="Conductor visual Flow editor with Research Analyst, QA Runner, and Wait for reply nodes on a weekday schedule" width="100%" />
+  <img src="site/screenshots/flows-editor.png" alt="Atlas demo. The weekday checkout release flow gathers QA results, release notes, and rollback steps before asking for approval." width="100%" />
 </p>
 
 Chain sandboxed agents into visual DAG pipelines that run on demand or on a schedule. Insert a **Wait for reply** step to email or Slack you a summary and resume automatically when you answer — or delegate the entire flow to a headless Cloud VM so it runs 24/7 while your laptop sleeps.
@@ -64,7 +65,7 @@ Chain sandboxed agents into visual DAG pipelines that run on demand or on a sche
 ### One-Click SSH Cloud Hosts & Remote CLI Auth
 
 <p align="center">
-  <img src="site/screenshots/remote-hosts-settings.png" alt="Conductor Settings Remote hosts managing GCP-prod and Mac-Studio-Lab Cloud workers" width="100%" />
+  <img src="site/screenshots/remote-hosts-settings.png" alt="Atlas demo. Conductor is connected to a Linux QA host, with a Mac Studio and separate release and analytics hosts available." width="100%" />
 </p>
 
 Open **Settings → Connections → Remote hosts**, enter any Linux or macOS SSH target, and click **Deploy**. Conductor provisions Docker, `bubblewrap` + unprivileged user namespaces, Node 22, Mem0 + Qdrant, ngrok, and your selected agent CLIs automatically. Sign into remote CLIs directly from your local browser via automatic SSH localhost callback forwarding, then click **Link Shared Memory** or **Sync local MCPs** in one click.
