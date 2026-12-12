@@ -9,7 +9,7 @@
 [![Quality](https://github.com/mgm152002/Conductor/actions/workflows/quality.yml/badge.svg)](https://github.com/mgm152002/Conductor/actions/workflows/quality.yml)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22-3c873a?style=flat-square)](https://nodejs.org)
 [![Platform](https://img.shields.io/badge/platform-macOS%20%2B%20Linux%20Cloud-lightgrey?style=flat-square)](#requirements)
-[![Version](https://img.shields.io/badge/version-0.13.0-blue?style=flat-square)](package.json)
+[![Version](https://img.shields.io/badge/version-0.15.0-blue?style=flat-square)](package.json)
 
 [Website](https://mgm152002.github.io/Conductor/) • [Platform](#platform-highlights) • [Hybrid Cloud](#per-thread-cloud-delegation--remote-hosts) • [Sandboxes & Flows](#sandbox-agents--flows) • [Getting Started](#getting-started) • [Architecture](#architecture) • [Security](#security-model)
 
