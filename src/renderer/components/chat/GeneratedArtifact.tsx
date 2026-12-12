@@ -1,43 +1,47 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useArtifactPanel } from '../../hooks/useArtifactPanel';
 import { createPortal } from 'react-dom';
 import {
   artifactFileName, artifactLabel, normalizeSpec, type ArtifactImageData, type GeneratedArtifactSpec,
 } from '@shared/generated-artifacts';
-import { ChevronRightIcon, DatabaseIcon, DownloadIcon, FileTextIcon, LayersIcon, PlayIcon, Spinner, XIcon } from '../ui/icons';
+import { ChevronRightIcon, DatabaseIcon, DownloadIcon, FileTextIcon, ImageIcon, LayersIcon, PlayIcon, Spinner, XIcon } from '../ui/icons';
 import { DownloadButton, FileViewer, base64ToBlob, downloadUrl as download, formatBytes } from './FileViewer';
 import { cn } from '../../lib/cn';
-import { chartSourceToSvg } from '@shared/chart/draw';
+import { prepareSpec } from '../../lib/artifact-visuals';
+import { renderMermaid } from './MermaidDiagram';
+import { useVisualTemplatesStore } from '../../stores';
 import { buildVisualSrcDoc, normalizeSvgForImage } from '../../lib/visuals';
 import { contentBounds } from '@shared/content-bounds';
-import { useThemeStore } from '../../stores';
+import { stripInline } from '@shared/artifact-text';
 
-/** In-app preview of a deck: step through its slides. */
-function SlidesPreview({ spec }: { spec: GeneratedArtifactSpec }): React.JSX.Element {
+/** Match the 10 × 7.5 inch deck, including its exported raster and text order.
+ * Dense slides remain readable by scrolling instead of clipping the bottom. */
+function SlidesPreview({ spec, images }: { spec: GeneratedArtifactSpec; images: Record<string, ArtifactImageData> }): React.JSX.Element {
   const slides = spec.slides ?? [];
   const [index, setIndex] = useState(0);
-  const dark = useThemeStore((s) => s.appearance) === 'dark';
-  const slide = slides[Math.min(index, Math.max(0, slides.length - 1))];
+  const slide = slides[index];
+  if (!slide) return <p className="text-sm text-muted-foreground">This deck has no slides.</p>;
+  const image = slide.imageId ? images[slide.imageId] : undefined;
+  const control = 'cursor-pointer rounded-md px-2 py-1.5 hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-default disabled:opacity-40';
   return (
-    <div className="flex flex-col gap-2">
-      <div className="flex aspect-video w-full flex-col gap-3 overflow-y-auto rounded-xl border border-border bg-card px-6 py-5">
-        <p className="text-lg font-semibold text-foreground">{slide?.title}</p>
-        {slide?.body ? <p className="text-sm whitespace-pre-wrap text-muted-foreground">{slide.body}</p> : null}
-        <ul className="flex list-disc flex-col gap-1.5 pl-5 text-sm text-foreground">
-          {slide?.bullets.map((bullet, i) => <li key={i}>{bullet}</li>)}
-        </ul>
-        {slide?.svg ? (
-          <iframe
-            title={`Diagram on slide: ${slide.title}`}
-            sandbox=""
-            srcDoc={buildVisualSrcDoc(slide.svg, dark)}
-            className="block min-h-44 w-full flex-1 border-0 bg-transparent"
-          />
+    <div className="flex min-w-0 flex-col gap-3 [container-type:inline-size]">
+      <div key={index} className="flex aspect-[4/3] w-full flex-col gap-[1.5cqw] overflow-auto rounded-lg border border-border bg-white px-[5%] py-[3%] text-[max(13px,2.1cqw)] leading-snug wrap-anywhere text-zinc-900 shadow-sm">
+        <h3 className="min-h-[13cqw] shrink-0 text-[max(18px,4.45cqw)] leading-tight font-bold">{stripInline(slide.title)}</h3>
+        {slide.body ? <p className="shrink-0 whitespace-pre-wrap">{stripInline(slide.body)}</p> : null}
+        {slide.bullets.length > 0 ? (
+          <ul className="flex shrink-0 list-disc flex-col gap-[0.6cqw] pl-[1.3em]">
+            {slide.bullets.map((bullet, i) => <li key={i}>{stripInline(bullet)}</li>)}
+          </ul>
+        ) : null}
+        {image ? (
+          <img src={`data:image/png;base64,${image.dataBase64}`} alt={`Diagram on slide ${index + 1}`}
+            className={cn('mt-auto w-full shrink-0 object-contain', slide.body || slide.bullets.length ? 'h-[31cqw]' : 'h-[52cqw]')} />
         ) : null}
       </div>
-      <div className="flex items-center justify-between text-2xs text-muted-foreground">
-        <button type="button" disabled={index <= 0} onClick={() => { setIndex((v) => Math.max(0, v - 1)); }} className="cursor-pointer rounded-sm px-1.5 py-0.5 hover:bg-accent hover:text-foreground disabled:opacity-40">Previous</button>
-        <span className="tabular-nums">Slide {Math.min(index + 1, slides.length)} of {slides.length}</span>
-        <button type="button" disabled={index >= slides.length - 1} onClick={() => { setIndex((v) => Math.min(slides.length - 1, v + 1)); }} className="cursor-pointer rounded-sm px-1.5 py-0.5 hover:bg-accent hover:text-foreground disabled:opacity-40">Next</button>
+      <div className="flex items-center justify-between gap-1 text-xs text-muted-foreground">
+        <button type="button" disabled={index === 0} onClick={() => { setIndex(index - 1); }} className={control}>Previous</button>
+        <output className="tabular-nums">Slide {index + 1} of {slides.length}</output>
+        <button type="button" disabled={index === slides.length - 1} onClick={() => { setIndex(index + 1); }} className={control}>Next</button>
       </div>
     </div>
   );
@@ -50,6 +54,14 @@ function SlidesPreview({ spec }: { spec: GeneratedArtifactSpec }): React.JSX.Ele
 // records, then plays in the panel.
 
 export { formatBytes };
+
+export function artifactIcon(fileName: string): typeof FileTextIcon {
+  if (/\.(mp4|webm|mov|mp3|wav)$/i.test(fileName)) return PlayIcon;
+  if (/\.(zip|pptx?)$/i.test(fileName)) return LayersIcon;
+  if (/\.(csv|tsv|json|xml|ya?ml|sql|xlsx?)$/i.test(fileName)) return DatabaseIcon;
+  if (/\.(svg|png|jpe?g|gif|webp|bmp|avif|heic|tiff?)$/i.test(fileName)) return ImageIcon;
+  return FileTextIcon;
+}
 
 /**
  * The artifact card shown in a conversation. The card itself opens the
@@ -72,13 +84,14 @@ export function ArtifactCard({ icon, title, meta, onOpen, open = false, busy = f
 }): React.JSX.Element {
   return (
     <div className={cn(
-      'group/artifact relative flex max-w-md items-stretch overflow-hidden rounded-xl border bg-card transition-[border-color,box-shadow]',
-      open ? 'border-primary/50 shadow-lift' : error ? 'border-destructive/30' : 'border-border hover:border-border-strong hover:shadow-lift',
+      'relative flex w-full min-w-0 max-w-md items-stretch overflow-hidden rounded-xl border bg-card transition-[border-color,box-shadow]',
+      open ? 'border-primary/50 ring-1 ring-primary/10' : error ? 'border-destructive/30' : 'border-border hover:border-border-strong hover:shadow-lift',
     )}>
       <button
         type="button"
         onClick={onOpen}
-        disabled={onOpen === undefined}
+        disabled={onOpen === undefined || busy}
+        aria-busy={busy}
         aria-expanded={onOpen !== undefined ? open : undefined}
         aria-label={label}
         className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 py-2.5 pr-2 pl-2.5 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:cursor-default"
@@ -88,9 +101,9 @@ export function ArtifactCard({ icon, title, meta, onOpen, open = false, busy = f
         </span>
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="truncate text-[13px] font-medium text-foreground" title={title}>{title}</span>
-          <span className={cn('truncate text-2xs', error ? 'text-destructive-foreground' : 'text-muted-foreground')}>{meta}</span>
+          <span className={cn('text-xs leading-4', error ? 'wrap-anywhere text-destructive-foreground' : 'truncate text-muted-foreground')}>{meta}</span>
         </span>
-        {onOpen !== undefined ? <ChevronRightIcon size={14} className={cn('shrink-0 text-muted-foreground transition-transform', open && 'translate-x-0.5 text-primary')} /> : null}
+        {onOpen !== undefined ? <ChevronRightIcon size={14} className={cn('shrink-0 text-muted-foreground transition-transform', open && 'rotate-90 text-primary')} /> : null}
       </button>
       {action !== undefined ? <div className="flex shrink-0 items-center border-l border-border px-1.5">{action}</div> : null}
       {progress !== undefined ? (
@@ -103,9 +116,9 @@ export function ArtifactCard({ icon, title, meta, onOpen, open = false, busy = f
 }
 
 /** The trailing icon button on an artifact card or in the panel header. */
-export function ArtifactAction({ label, onClick, children }: { label: string; onClick: () => void; children: ReactNode }): React.JSX.Element {
+export function ArtifactAction({ label, onClick, children, disabled }: { disabled?: boolean; label: string; onClick: () => void; children: ReactNode }): React.JSX.Element {
   return (
-    <button type="button" onClick={onClick} aria-label={label} title={label} className="flex size-8 cursor-pointer items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
+    <button type="button" onClick={onClick} disabled={disabled} aria-label={label} title={label} className="flex size-8 cursor-pointer disabled:cursor-default disabled:opacity-40 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
       {children}
     </button>
   );
@@ -138,24 +151,34 @@ export function ArtifactPanel({ title, meta, icon, actions, onClose, children }:
     <aside
       role="complementary"
       aria-label={`Artifact: ${title}`}
-      className="animate-slide-in fixed top-(--bar-height) right-0 bottom-0 z-40 flex w-[min(44rem,58vw)] min-w-[22rem] flex-col border-l border-border bg-background shadow-pop"
+      className="animate-slide-in fixed top-(--bar-height) right-0 bottom-0 z-40 flex w-full sm:w-[clamp(24rem,58vw,44rem)] flex-col border-l border-border bg-background shadow-pop"
     >
-      <header className="flex h-(--topbar-height) shrink-0 items-center gap-2.5 border-b border-border pr-2 pl-4">
+      <header className="flex min-h-(--topbar-height) shrink-0 items-center gap-2 border-b border-border bg-toolbar py-2 pr-2 pl-3 sm:pl-4">
         <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-primary/12 text-primary">{icon}</span>
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-[13px] leading-tight font-semibold text-foreground" title={title}>{title}</h2>
-          <p className="truncate text-3xs text-muted-foreground">{meta}</p>
+          <p className="truncate text-2xs text-muted-foreground">{meta}</p>
         </div>
         {actions}
         <ArtifactAction label="Close artifact" onClick={onClose}><XIcon size={15} /></ArtifactAction>
       </header>
-      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5">{children}</div>
+      <div className="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-3 sm:p-5">{children}</div>
     </aside>,
     document.body,
   );
 }
 
-interface Ready { url: string; fileName: string; mimeType: string; sizeBytes: number; /** The file's bytes, for the viewer (absent for a recorded video). */ dataBase64?: string; missingDiagrams?: number; missingReason?: string }
+interface Ready {
+  url: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  /** Absent for videos, which play directly from the recording. */
+  dataBase64?: string;
+  deck?: { spec: GeneratedArtifactSpec; images: Record<string, ArtifactImageData> };
+  missingDiagrams?: number;
+  missingReason?: string;
+}
 type State = { status: 'generating'; progress: number } | { status: 'ready'; ready: Ready } | { status: 'failed'; error: string };
 
 // Session cache so scrolling/remounting never regenerates a file (a video
@@ -179,8 +202,35 @@ function wrapText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number)
 async function generateVideo(spec: GeneratedArtifactSpec, canvas: HTMLCanvasElement, onProgress: (value: number) => void): Promise<Ready> {
   const ctx = canvas.getContext('2d');
   if (ctx === null) throw new Error('Video canvas is unavailable');
-  const slides = (spec.slides ?? []).slice(0, 12);
+  const slides = (normalizeSpec(spec).slides ?? []).slice(0, 12);
   if (slides.length === 0) throw new Error('The video has no scenes');
+  // Lay out each scene once before starting the clock. Loading a diagram
+  // midway through recording would otherwise cost frames and shift the text.
+  let missingDiagrams = 0;
+  const scenes: { title: string[]; image: HTMLImageElement | undefined; stacked: boolean; width: number; lines: string[]; size: number; capacity: number }[] = [];
+  for (const slide of slides) {
+    let image: HTMLImageElement | undefined;
+    if (slide.svg) {
+      try {
+        const raster = await rasterizeSvg(slide.svg, 'video');
+        image = await loadDiagramImage(`data:image/png;base64,${raster.dataBase64}`, 'Could not load scene image');
+      } catch { missingDiagrams++; }
+    }
+    const stacked = image !== undefined && image.naturalWidth >= 2 * image.naturalHeight;
+    const width = image && !stacked ? 560 : VIDEO_W - 160;
+    ctx.font = '600 48px system-ui, sans-serif';
+    const title = wrapText(ctx, stripInline(slide.title), width);
+    const paragraphs = [slide.body ?? '', ...slide.bullets.map((bullet) => `• ${bullet}`)].filter(Boolean);
+    const available = (stacked ? 280 : 520) - Math.min(title.length, 3) * 56;
+    let size = 30;
+    let lines: string[] = [];
+    for (; size >= 22; size -= 2) {
+      ctx.font = `400 ${size}px system-ui, sans-serif`;
+      lines = paragraphs.flatMap((line) => wrapText(ctx, stripInline(line), width));
+      if (lines.length * (size + 10) <= available || size <= 22) break;
+    }
+    scenes.push({ title, image, stacked, width, lines, size, capacity: Math.floor(available / (size + 10)) });
+  }
   const stream = canvas.captureStream(30);
   // MP4 first: MediaRecorder WebM has no duration metadata (duration is
   // Infinity), which leaves the player at 0:00 with a dead progress bar.
@@ -216,19 +266,31 @@ async function generateVideo(spec: GeneratedArtifactSpec, canvas: HTMLCanvasElem
       ctx.fillStyle = gradient;
       ctx.fillRect(0, 0, VIDEO_W, VIDEO_H);
       ctx.globalAlpha = Math.max(0.25, fade);
+      const { title, image, stacked, width, lines, size, capacity } = scenes[index]!;
+      if (image) {
+        const scale = Math.min((stacked ? 1088 : 480) / image.naturalWidth, (stacked ? 212 : 490) / image.naturalHeight);
+        const w = image.naturalWidth * scale;
+        const h = image.naturalHeight * scale;
+        const x = (stacked ? VIDEO_W / 2 : 940) - w / 2;
+        const y = (stacked ? 514 : VIDEO_H / 2) - h / 2;
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(x - 16, y - 16, w + 32, h + 32);
+        ctx.drawImage(image, x, y, w, h);
+      }
+      let y = 130;
+      const paintLines = (rows: string[], limit: number, advance: number): void => {
+        for (let row = 0; row < Math.min(limit, rows.length); row++) {
+          const suffix = row === limit - 1 && rows.length > limit ? '…' : '';
+          ctx.fillText(rows[row]! + suffix, 80, y, width);
+          y += advance;
+        }
+      };
       ctx.fillStyle = '#e9f0e8';
-      ctx.font = '600 54px -apple-system, "Segoe UI", sans-serif';
-      let y = 150;
-      for (const line of wrapText(ctx, slide.title, VIDEO_W - 160).slice(0, 3)) { ctx.fillText(line, 80, y); y += 64; }
-      ctx.font = '400 30px -apple-system, "Segoe UI", sans-serif';
+      ctx.font = '600 48px system-ui, sans-serif';
+      paintLines(title, 3, 56);
+      ctx.font = `400 ${size}px system-ui, sans-serif`;
       ctx.fillStyle = '#c4d2c6';
-      y += 24;
-      for (const bullet of slide.bullets.slice(0, 6)) {
-        for (const line of wrapText(ctx, `• ${bullet}`, VIDEO_W - 200).slice(0, 2)) { ctx.fillText(line, 100, y); y += 42; }
-      }
-      if (slide.body !== undefined && slide.bullets.length === 0) {
-        for (const line of wrapText(ctx, slide.body, VIDEO_W - 160).slice(0, 8)) { ctx.fillText(line, 80, y); y += 42; }
-      }
+      paintLines(lines, capacity, size + 10);
       ctx.globalAlpha = 1;
       ctx.fillStyle = '#3f5a49';
       ctx.fillRect(80, VIDEO_H - 56, VIDEO_W - 160, 6);
@@ -244,15 +306,11 @@ async function generateVideo(spec: GeneratedArtifactSpec, canvas: HTMLCanvasElem
   });
   recorder.stop();
   await stopped;
+  for (const track of stream.getTracks()) track.stop();
   const recordedType = (recorder.mimeType || mimeType || 'video/webm').split(';')[0]!;
   const blob = new Blob(chunks, { type: recordedType });
   const fileName = artifactFileName(spec).replace(/\.(webm|mp4)$/, recordedType === 'video/mp4' ? '.mp4' : '.webm');
-  return { url: URL.createObjectURL(blob), fileName, mimeType: recordedType, sizeBytes: blob.size };
-}
-
-function extractSvg(fragment: string): string | null {
-  const match = /<svg[\s\S]*?<\/svg>/i.exec(fragment);
-  return match !== null ? match[0] : fragment.trim().startsWith('<svg') ? fragment.trim() : null;
+  return { url: URL.createObjectURL(blob), fileName, mimeType: recordedType, sizeBytes: blob.size, ...(missingDiagrams ? { missingDiagrams } : {}) };
 }
 
 /** Diagram images use data URLs, which the renderer's img-src policy allows. */
@@ -272,7 +330,8 @@ async function paintSvg(svgText: string, kind: GeneratedArtifactSpec['kind']): P
   const image = await loadDiagramImage(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgText)}`, 'Could not render a diagram');
   const naturalWidth = image.naturalWidth > 0 ? image.naturalWidth : 1200;
   const naturalHeight = image.naturalHeight > 0 ? image.naturalHeight : 800;
-  const scale = Math.min(1, 1400 / naturalWidth);
+  // Supersample small drawings for print. Bound both axes for tall diagrams.
+  const scale = Math.min(2, 1800 / naturalWidth, 2400 / naturalHeight);
   const canvas = document.createElement('canvas');
   canvas.width = Math.max(1, Math.round(naturalWidth * scale));
   canvas.height = Math.max(1, Math.round(naturalHeight * scale));
@@ -312,11 +371,13 @@ async function paintSvg(svgText: string, kind: GeneratedArtifactSpec['kind']): P
  * would taint the canvas and cannot be exported).
  */
 async function rasterizeSvg(fragment: string, kind: GeneratedArtifactSpec['kind']): Promise<ArtifactImageData> {
-  const standalone = normalizeSvgForImage(fragment);
+  // Keep captions, sibling drawings and styles together when painting HTML.
+  const standalone = /^\s*<svg\b/i.test(fragment) && !/<\/svg>\s*<[^/]/i.test(fragment) && !/<foreignObject\b/i.test(fragment)
+    ? normalizeSvgForImage(fragment) : null;
   if (standalone !== null) {
     try { return await paintSvg(standalone, kind); } catch { /* fall through to the main-process paint */ }
   }
-  const html = buildVisualSrcDoc(fragment, false).replace('background: transparent', 'background: #ffffff');
+  const html = buildVisualSrcDoc(fragment, false, 'capture');
   const painted = await window.conductor.artifacts.rasterize(html);
   if (kind !== 'pdf') return painted;
   // The capture is PNG; PDFs embed JPEG — repaint it through a canvas.
@@ -333,75 +394,6 @@ async function rasterizeSvg(fragment: string, kind: GeneratedArtifactSpec['kind'
   return { dataBase64: dataUrl.slice(dataUrl.indexOf(',') + 1), width: painted.width, height: painted.height };
 }
 
-/**
- * Replace every SVG in the spec (slide diagrams, ```svg fences and ```chart
- * blocks in the content) with a raster image the generators can embed, referenced by id.
- */
-async function prepareSpec(input: GeneratedArtifactSpec): Promise<{ spec: GeneratedArtifactSpec; images: Record<string, ArtifactImageData>; missing: number; missingReason?: string }> {
-  const spec = normalizeSpec(input);
-  const images: Record<string, ArtifactImageData> = {};
-  let missing = 0;
-  let missingReason: string | undefined;
-  // A diagram that cannot be rasterized must never kill the whole file:
-  // skip that image and keep generating the text deliverable.
-  const tryRasterize = async (svg: string): Promise<ArtifactImageData | null> => {
-    try { return await rasterizeSvg(svg, spec.kind); } catch (error) {
-      missingReason ??= error instanceof Error ? error.message : 'render failed';
-      console.warn('[conductor] a diagram could not be embedded in the generated file:', error);
-      return null;
-    }
-  };
-  const slides = (spec.slides ?? []).map((slide) => ({ ...slide }));
-  for (let i = 0; i < slides.length; i += 1) {
-    const slide = slides[i]!;
-    if (slide.svg !== undefined) {
-      const id = `slide-${i}`;
-      const raster = await tryRasterize(slide.svg);
-      if (raster !== null) {
-        images[id] = raster;
-        slide.imageId = id;
-      } else missing += 1;
-    }
-  }
-  let content = spec.content ?? '';
-  const fence = /```(svg|html|visual|chart)[^\S\r\n]*\r?\n([\s\S]*?)```/g;
-  let rebuilt = '';
-  let last = 0;
-  let count = 0;
-  for (const match of content.matchAll(fence)) {
-    // A data chart is drawn by Conductor's chart renderer; the rest are agent SVG.
-    const svg = match[1] === 'chart' ? chartSourceToSvg(match[2] ?? '') : extractSvg(match[2] ?? '');
-    if (svg === null) continue;
-    const raster = await tryRasterize(svg);
-    if (raster === null) { missing += 1; continue; } // keep the fence; the file renders a placeholder
-    const id = `img-${count}`;
-    count += 1;
-    images[id] = raster;
-    rebuilt += content.slice(last, match.index ?? 0);
-    rebuilt += `\n[[conductor-image:${id}]]\n`;
-    last = (match.index ?? 0) + match[0].length;
-  }
-  content = rebuilt + content.slice(last);
-  if (spec.kind !== 'presentation') {
-    // Slide diagrams also belong in documents/PDFs: place each under its
-    // slide's heading in the content, or at the end when there is no match.
-    for (const slide of slides) {
-      if (slide.imageId === undefined) continue;
-      const marker = `[[conductor-image:${slide.imageId}]]`;
-      if (content.includes(marker)) continue;
-      const heading = `# ${slide.title}`;
-      const at = content.indexOf(heading);
-      if (at >= 0) {
-        const lineEnd = content.indexOf('\n', at);
-        content = `${content.slice(0, lineEnd + 1)}\n${marker}\n${content.slice(lineEnd + 1)}`;
-      } else {
-        content += `\n\n${marker}\n`;
-      }
-    }
-  }
-  return { spec: { ...spec, slides, content }, images, missing, ...(missingReason !== undefined ? { missingReason } : {}) };
-}
-
 function generate(spec: GeneratedArtifactSpec, canvas: HTMLCanvasElement | null, onProgress: (value: number) => void): Promise<Ready> {
   const key = JSON.stringify(spec);
   const cached = cache.get(key);
@@ -416,11 +408,20 @@ function generate(spec: GeneratedArtifactSpec, canvas: HTMLCanvasElement | null,
     // built this spec.
     // Text files and archives are delivered exactly as written: nothing to rasterize.
     const verbatim = spec.kind === 'markdown' || spec.kind === 'zip' || spec.kind === 'file';
-    const prepared = verbatim ? { spec: normalizeSpec(spec), images: {}, missing: 0, missingReason: undefined } : await prepareSpec(spec);
+    if (!verbatim && /```(?:visual|diagram)/i.test(spec.content ?? '')) await useVisualTemplatesStore.getState().load();
+    const prepared = verbatim
+      ? { spec: normalizeSpec(spec), images: {}, missing: 0, missingReason: undefined }
+      : await prepareSpec(spec, rasterizeSvg, (code) => renderMermaid(code, false, `artifact-${crypto.randomUUID()}`), useVisualTemplatesStore.getState().templates);
     const file = await window.conductor.artifacts.generate(prepared.spec, prepared.images);
     onProgress(0.9);
     const blob = base64ToBlob(file.dataBase64, file.mimeType);
-    return { url: URL.createObjectURL(blob), fileName: file.fileName, mimeType: file.mimeType, sizeBytes: file.sizeBytes, dataBase64: file.dataBase64, ...(prepared.missing > 0 ? { missingDiagrams: prepared.missing, ...(prepared.missingReason !== undefined ? { missingReason: prepared.missingReason } : {}) } : {}) };
+    return {
+      ...file,
+      url: URL.createObjectURL(blob),
+      ...(spec.kind === 'presentation' ? { deck: { spec: prepared.spec, images: prepared.images } } : {}),
+      ...(prepared.missing > 0 ? { missingDiagrams: prepared.missing } : {}),
+      ...(prepared.missingReason ? { missingReason: prepared.missingReason } : {}),
+    };
   })();
   cache.set(key, pending);
   void pending.catch(() => { cache.delete(key); });
@@ -435,7 +436,7 @@ function VideoCanvas({ canvasRef }: { canvasRef: React.RefObject<HTMLCanvasEleme
 export function GeneratedArtifact({ spec, complete = true }: { spec: GeneratedArtifactSpec | null; complete?: boolean }): React.JSX.Element {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [state, setState] = useState<State>({ status: 'generating', progress: 0 });
-  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewOpen, setPreviewOpen] = useArtifactPanel();
   // Keyed by value, not object identity: reply re-renders re-parse the spec
   // into a fresh object, which must not restart (or flicker) generation.
   const specKey = spec === null ? null : JSON.stringify(spec);
@@ -455,9 +456,8 @@ export function GeneratedArtifact({ spec, complete = true }: { spec: GeneratedAr
     return () => { active = false; cancelAnimationFrame(frame); };
   }, [specKey, complete]);
 
-  const kind = spec?.kind ?? 'pdf';
   const meta = { label: artifactLabel(spec ?? { kind: 'pdf', title: '' }) };
-  const KindIcon = kind === 'video' ? PlayIcon : kind === 'zip' ? LayersIcon : kind === 'presentation' ? LayersIcon : kind === 'file' && /\.(csv|tsv|json|xml|ya?ml|sql)$/i.test(spec?.fileName ?? '') ? DatabaseIcon : FileTextIcon;
+  const KindIcon = spec ? artifactIcon(artifactFileName(spec)) : FileTextIcon;
   const icon = <KindIcon size={17} />;
   if (!complete) {
     return (
@@ -475,9 +475,9 @@ export function GeneratedArtifact({ spec, complete = true }: { spec: GeneratedAr
     ? <span className="text-shimmer">Generating {meta.label.toLowerCase()}…{spec.kind === 'video' ? ` ${Math.round(state.progress * 100)}%` : ''}</span>
     : state.status === 'failed'
       ? `Could not generate this ${meta.label.toLowerCase()}: ${state.error}`
-      : `${meta.label}, ${formatBytes(state.ready.sizeBytes)}. Click to open`;
+      : `${meta.label}, ${formatBytes(state.ready.sizeBytes)}`;
   return (
-    <figure className="my-1" aria-label={`${meta.label}: ${spec.title}`}>
+    <figure className="my-1 min-w-0" aria-label={`${meta.label}: ${spec.title}`}>
       <div role={state.status === 'failed' ? 'alert' : state.status === 'generating' ? 'status' : undefined}>
         <ArtifactCard
           icon={icon}
@@ -487,7 +487,7 @@ export function GeneratedArtifact({ spec, complete = true }: { spec: GeneratedAr
           progress={state.status === 'generating' ? state.progress : undefined}
           error={state.status === 'failed'}
           open={previewOpen}
-          onOpen={ready !== null ? () => { setPreviewOpen((v) => !v); } : undefined}
+          onOpen={ready !== null ? () => { setPreviewOpen(!previewOpen); } : undefined}
           label={ready !== null ? `${previewOpen ? 'Close' : 'Open'} ${ready.fileName}` : `${meta.label}: ${spec.title}`}
           action={ready !== null ? (
             <ArtifactAction label={`Download ${ready.fileName}`} onClick={() => { download(ready.url, ready.fileName); }}><DownloadIcon size={15} /></ArtifactAction>
@@ -496,7 +496,7 @@ export function GeneratedArtifact({ spec, complete = true }: { spec: GeneratedAr
       </div>
       {state.status === 'generating' && spec.kind === 'video' ? <VideoCanvas canvasRef={canvasRef} /> : null}
       {ready !== null && ready.missingDiagrams !== undefined ? (
-        <p className="mt-1.5 px-1 text-2xs text-muted-foreground">{ready.missingDiagrams} diagram{ready.missingDiagrams === 1 ? '' : 's'} could not be embedded in the file{ready.missingReason !== undefined ? ` (${ready.missingReason})` : ''}; the preview still shows {ready.missingDiagrams === 1 ? 'it' : 'them'}.</p>
+        <p className="mt-1.5 px-1 text-2xs text-muted-foreground">{ready.missingDiagrams} diagram{ready.missingDiagrams === 1 ? '' : 's'} could not be embedded in the file{ready.missingReason !== undefined ? ` (${ready.missingReason})` : ''}.</p>
       ) : null}
       {ready !== null && previewOpen ? (
         <ArtifactPanel
@@ -508,8 +508,8 @@ export function GeneratedArtifact({ spec, complete = true }: { spec: GeneratedAr
         >
           {spec.kind === 'video' || ready.dataBase64 === undefined
             ? <video controls preload="metadata" src={ready.url} className="aspect-video w-full rounded-xl border border-border bg-black" aria-label={spec.title} />
-            : spec.kind === 'presentation'
-              ? <SlidesPreview spec={spec} />
+            : ready.deck
+              ? <SlidesPreview {...ready.deck} />
               // The real file, rendered: PDF pages, the Word document's
               // formatted text, Markdown, or the archive's contents.
               : <FileViewer fileName={ready.fileName} mimeType={ready.mimeType} dataBase64={ready.dataBase64} url={ready.url} cacheKey={specKey ?? ready.fileName} archiveFiles={spec.files} onDownload={() => { download(ready.url, ready.fileName); }} />}

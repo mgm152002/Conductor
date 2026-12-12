@@ -54,5 +54,7 @@ export async function previewFile(fileName: string, bytes: Uint8Array): Promise<
     }
     return unsupported(`${extension !== '' ? `${extension.slice(1).toUpperCase()} files` : 'Files of this type'} cannot be shown here. Download it to open it in another app.`);
   }
-  return formatDocument(bytes, attachment);
+  const previewImages: string[] = [];
+  const preview = await formatDocument(bytes, attachment, { previewImages });
+  return preview.format === 'markdown' && previewImages.length ? { ...preview, embeddedImages: previewImages } : preview;
 }

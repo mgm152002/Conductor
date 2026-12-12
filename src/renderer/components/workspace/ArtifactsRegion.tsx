@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import type { Task } from '@shared/domain';
 import type { FileBytes } from '@shared/file-preview';
 import type { ArtifactSummary, TaskDetails } from '@shared/task-view';
-import { DownloadIcon, FileTextIcon } from '../ui/icons';
+import { useArtifactPanel } from '../../hooks/useArtifactPanel';
+import { DownloadIcon } from '../ui/icons';
 import { RegionCard } from './RegionCard';
-import { ArtifactAction, ArtifactCard, ArtifactPanel } from '../chat/GeneratedArtifact';
+import { ArtifactAction, ArtifactCard, ArtifactPanel, artifactIcon } from '../chat/GeneratedArtifact';
 import { DownloadButton, FileViewer, base64ToBlob, downloadUrl, formatBytes } from '../chat/FileViewer';
 
 interface OpenFile extends FileBytes { url: string }
@@ -13,17 +14,25 @@ interface OpenFile extends FileBytes { url: string }
  *  what it is, and on Open the file itself, rendered in the artifact panel. */
 export function ArtifactRow({ taskId, artifact }: { taskId: string; artifact: ArtifactSummary }): React.JSX.Element {
   const [file, setFile] = useState<OpenFile | null>(null);
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useArtifactPanel();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const urlRef = useRef<string | null>(null);
-  useEffect(() => () => { if (urlRef.current !== null) URL.revokeObjectURL(urlRef.current); }, []);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      if (urlRef.current !== null) URL.revokeObjectURL(urlRef.current);
+    };
+  }, []);
   async function load(): Promise<OpenFile | null> {
     if (file !== null) return file;
     setLoading(true);
     setError(null);
     try {
       const bytes = await window.conductor.task.artifactFile({ taskId, artifactId: artifact.id });
+      if (!mounted.current) return null;
       const opened = { ...bytes, url: URL.createObjectURL(base64ToBlob(bytes.dataBase64, bytes.mimeType)) };
       urlRef.current = opened.url;
       setFile(opened);
@@ -35,33 +44,35 @@ export function ArtifactRow({ taskId, artifact }: { taskId: string; artifact: Ar
   }
   async function toggle(): Promise<void> {
     if (expanded) { setExpanded(false); return; }
-    if (await load() !== null) setExpanded(true);
+    setExpanded(true);
+    if (await load() === null) setExpanded(false);
   }
   async function save(): Promise<void> {
     const opened = await load();
     if (opened !== null) downloadUrl(opened.url, opened.fileName);
   }
   const name = artifact.name ?? 'Document';
+  const KindIcon = artifactIcon(name);
   const extension = /\.([A-Za-z0-9]{1,8})$/.exec(name)?.[1]?.toUpperCase();
   const meta = `${extension !== undefined ? `${extension} file` : artifact.mimeType ?? 'Document'}${artifact.sizeBytes === undefined ? '' : `, ${formatBytes(artifact.sizeBytes)}`}`;
   return (
     <li>
       <ArtifactCard
-        icon={<FileTextIcon size={17} />}
+        icon={<KindIcon size={17} />}
         title={name}
-        meta={error !== null ? error : loading ? 'Opening…' : `${meta}. Click to open`}
+        meta={error !== null ? error : loading ? 'Opening…' : meta}
         error={error !== null}
         busy={loading}
         open={expanded && file !== null}
         onOpen={() => { void toggle(); }}
         label={`${expanded ? 'Close' : 'Open'} ${name}`}
-        action={<ArtifactAction label={`Download ${name}`} onClick={() => { void save(); }}><DownloadIcon size={15} /></ArtifactAction>}
+        action={<ArtifactAction disabled={loading} label={`Download ${name}`} onClick={() => { void save(); }}><DownloadIcon size={15} /></ArtifactAction>}
       />
       {expanded && file !== null ? (
         <ArtifactPanel
           title={name}
           meta={<>{meta}, <time dateTime={artifact.createdAt}>{new Date(artifact.createdAt).toLocaleString()}</time></>}
-          icon={<FileTextIcon size={14} />}
+          icon={<KindIcon size={14} />}
           onClose={() => { setExpanded(false); }}
           actions={<DownloadButton onClick={() => { downloadUrl(file.url, file.fileName); }} />}
         >

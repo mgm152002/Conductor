@@ -21,7 +21,7 @@ export interface ArchiveFilePreview extends AttachmentPreviewBase {
   readonly totalBytes: number;
 }
 
-export type FilePreview = AttachmentPreview | ArchiveFilePreview;
+export type FilePreview = (AttachmentPreview & { readonly embeddedImages?: readonly string[] }) | ArchiveFilePreview;
 
 /** The bytes of a stored file, for viewing and downloading. */
 export interface FileBytes {

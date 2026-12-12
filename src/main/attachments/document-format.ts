@@ -90,10 +90,23 @@ export function boundExtractedText(text: string): { text: string; truncated: boo
 }
 
 /** No raw HTML, remote images or active link destinations are carried into converted documents. */
-export function htmlToSafeMarkdown(html: string): string {
+export function htmlToSafeMarkdown(html: string, images?: string[]): string {
   const td = new TurndownService({ headingStyle: 'atx', codeBlockStyle: 'fenced', bulletListMarker: '-' });
   td.remove(['script', 'style', 'iframe', 'object', 'embed']);
-  td.addRule('noImages', { filter: 'img', replacement: () => '' });
+  // Only the file viewer requests embedded pictures. Keep them separate from
+  // the redacted text and its character limit, never in agent attachments.
+  let remaining = MAX_ATTACHMENT_BYTES;
+  td.addRule('embeddedImages', {
+    filter: 'img',
+    replacement: (_content, node) => {
+      if (!images) return '';
+      const src = (node as unknown as { getAttribute(name: string): string | null }).getAttribute('src') ?? '';
+      if (!/^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+=*$/.test(src)) return '';
+      if (src.length > remaining || images.length >= 64) return '[Image omitted]';
+      remaining -= src.length;
+      return `![Embedded image](embedded-image-${images.push(src) - 1})`;
+    },
+  });
   const escape = td.escape.bind(td);
   td.escape = (text) => escape(redact(text) as string);
   td.addRule('inertLinks', { filter: 'a', replacement: (content) => content });
@@ -169,7 +182,7 @@ function describeArchive(bytes: Buffer): string | undefined {
 }
 
 /** Accept bytes from the trusted attachment service, never a renderer-supplied path. */
-export async function formatDocument(bytes: Uint8Array, attachment: AttachmentSummary, options: { recognizeImages?: boolean } = {}): Promise<AttachmentPreview> {
+export async function formatDocument(bytes: Uint8Array, attachment: AttachmentSummary, options: { recognizeImages?: boolean; previewImages?: string[] } = {}): Promise<AttachmentPreview> {
   const fail = (reason: AttachmentPreviewFailure, message: string): AttachmentPreview =>
     ({ attachment, format: 'unsupported', truncated: false, reason, message });
   if (!bytes.byteLength) return fail('empty', 'The file is empty.');
@@ -194,8 +207,11 @@ export async function formatDocument(bytes: Uint8Array, attachment: AttachmentSu
         if (buffer.subarray(0, 8).equals(Buffer.from('d0cf11e0a1b11ae1', 'hex'))) {
           return fail('encrypted', 'Encrypted Word documents cannot be previewed.');
         }
-        const result = await mammoth.convertToHtml({ buffer }, { externalFileAccess: false });
-        return textPreview(htmlToSafeMarkdown(result.value), 'markdown');
+        const result = await mammoth.convertToHtml({ buffer }, {
+          externalFileAccess: false,
+          ...(options.previewImages ? { styleMap: ["p[style-name='Title'] => h1:fresh", "p[style-name='Quote'] => blockquote:fresh"] } : {}),
+        });
+        return textPreview(htmlToSafeMarkdown(result.value, options.previewImages), 'markdown');
       }
       case 'doc': {
         if (process.platform !== 'darwin') return fail('unsupported', 'Legacy Word preview requires macOS textutil.');

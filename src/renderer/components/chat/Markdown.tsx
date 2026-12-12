@@ -29,6 +29,88 @@ const InPreContext = createContext(false);
 /** Context to track list nesting depth for indentation. */
 const ListDepthContext = createContext(0);
 
+/** Hoisted plugin array so react-markdown keeps one unified processor across renders. */
+const REMARK_PLUGINS = [remarkGfm];
+
+// Matches a reference-style link/footnote definition like `[id]: https://...`.
+// Documents using reference definitions are parsed as a single block so
+// definitions at the bottom always resolve links above them.
+const REFERENCE_DEF_RE = /^ {0,3}\[[^\]]+\]:[ \t]/m;
+const FENCE_RE = /^ {0,3}(`{3,}|~{3,})/;
+const INDENTED_LINE_RE = /^[ \t]+/;
+const LIST_OR_QUOTE_RE = /^(?:[-*+][ \t]|\d+[.)][ \t]|>)/;
+
+/**
+ * Split markdown text into independent top-level blocks on blank lines outside
+ * fenced code blocks. While streaming a long reply, memoizing each block lets
+ * React skip re-parsing every completed paragraph, table, and code block above
+ * the growing tail — cutting streaming markdown work from O(N^2) to O(N).
+ */
+export function splitMarkdownBlocks(source: string): string[] {
+  if (source.length < 256 || !source.includes('\n\n') || REFERENCE_DEF_RE.test(source)) {
+    return [source];
+  }
+  const lines = source.split('\n');
+  const blocks: string[] = [];
+  let current: string[] = [];
+  let fenceChar: '`' | '~' | null = null;
+  let fenceLen = 0;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    const fenceMatch = FENCE_RE.exec(line);
+    if (fenceMatch !== null) {
+      const marker = fenceMatch[1]!;
+      const ch = marker[0] as '`' | '~';
+      if (fenceChar === null) {
+        fenceChar = ch;
+        fenceLen = marker.length;
+      } else if (fenceChar === ch && marker.length >= fenceLen && line.trim() === marker) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
+    }
+
+    if (fenceChar === null && line.trim() === '') {
+      // Peek ahead to the next non-blank line; keep loose lists, indented
+      // list continuations, and blockquotes together in one block so ordered
+      // numbering and list wrappers stay intact.
+      let nextIdx = i + 1;
+      while (nextIdx < lines.length && lines[nextIdx]!.trim() === '') nextIdx += 1;
+      const nextLine = nextIdx < lines.length ? lines[nextIdx]! : '';
+      const continuesCurrent = INDENTED_LINE_RE.test(nextLine)
+        || (LIST_OR_QUOTE_RE.test(nextLine) && current.length > 0 && LIST_OR_QUOTE_RE.test(current[0]!));
+      if (current.length > 0 && nextLine !== '' && !continuesCurrent) {
+        blocks.push(current.join('\n'));
+        current = [];
+        i = nextIdx - 1;
+        continue;
+      }
+    }
+    current.push(line);
+  }
+  if (current.length > 0) blocks.push(current.join('\n'));
+  return blocks.length > 0 ? blocks : [source];
+}
+
+const MarkdownBlock = memo(function MarkdownBlock({ text, embeddedImages }: { text: string; embeddedImages?: readonly string[] | undefined }): React.JSX.Element {
+  return (
+    <ReactMarkdown
+      remarkPlugins={REMARK_PLUGINS}
+      skipHtml={true}
+      urlTransform={embeddedImages !== undefined
+        ? (url, key) => {
+          const image = key === 'src' ? /^embedded-image-(\d+)$/.exec(url) : null;
+          return image ? embeddedImages[Number(image[1])] ?? '' : keepFileUrls(url);
+        }
+        : keepFileUrls}
+      components={components}
+    >
+      {text}
+    </ReactMarkdown>
+  );
+});
+
 const components: Components = {
   h1: ({ node: _node, children, className, ...props }) => (
     <h1 className={cn('text-base font-semibold text-foreground', className)} {...props}>
@@ -277,7 +359,7 @@ const components: Components = {
     <img
       src={src}
       alt={alt}
-      className={cn('max-w-full rounded-lg border border-border', className)}
+      className={cn('mx-auto h-auto max-w-full rounded-lg border border-border', className)}
       {...props}
     />
   ),
@@ -286,6 +368,7 @@ const components: Components = {
 export interface MarkdownProps {
   /** The Markdown source text. Supports assistant replies or attachment previews. */
   text?: string;
+  embeddedImages?: readonly string[] | undefined;
   /** Children prop alternative to `text`. */
   children?: ReactNode;
   /** Optional class names applied to the outer container. */
@@ -301,7 +384,7 @@ export interface MarkdownProps {
  * renderer navigation remains locked to the app. Tables support horizontal
  * scrolling when wide. Usable for streaming assistant replies and attachment previews.
  */
-function MarkdownView({ text, children, className, live = false }: MarkdownProps): React.JSX.Element {
+function MarkdownView({ text, children, className, live = false, embeddedImages }: MarkdownProps): React.JSX.Element {
   const content = typeof text === 'string' ? text : typeof children === 'string' ? children : '';
   // ```chart blocks become in-app data charts, ```html blocks (diagrams the
   // user asked for) become live visuals,
@@ -309,19 +392,23 @@ function MarkdownView({ text, children, className, live = false }: MarkdownProps
   // become real downloadable files (video plays inline); the prose around
   // them stays markdown.
   const artifactSegments = splitArtifactBlocks(content);
+  const hasArtifacts = artifactSegments.some((segment) => segment.type === 'artifact');
   // Visuals the agent drew as separate chat blocks belong in the file too
   // when the user asked for them there: if the artifact spec carries no
-  // diagram of its own, attach the reply's visuals to it.
-  const replyVisuals = splitVisualBlocks(content)
-    .map((s) => s.type === 'html'
-      ? /<svg[\s\S]*?<\/svg>/i.exec(s.code)?.[0]
-      : s.type === 'visual' && s.complete
-        ? visualSourceToSvg(s.code) ?? undefined
-        : s.type === 'chart' && s.complete ? chartSourceToSvg(s.code) ?? undefined : undefined)
-    .filter((svg): svg is string => svg !== undefined);
+  // diagram of its own, attach the reply's visuals to it. Skip this scan
+  // altogether when the reply has no artifact blocks (the common case).
+  const replyVisuals = hasArtifacts
+    ? artifactSegments.flatMap((segment) => segment.type === 'markdown' ? splitVisualBlocks(segment.text) : [])
+      .map((s) => s.type === 'html' && s.complete && s.code.includes('<svg')
+        ? s.code.trim()
+        : s.type === 'visual' && s.complete
+          ? visualSourceToSvg(s.code) ?? undefined
+          : s.type === 'chart' && s.complete ? chartSourceToSvg(s.code) ?? undefined : undefined)
+      .filter((svg): svg is string => svg !== undefined)
+    : [];
   const specHasVisual = (spec: (typeof artifactSegments)[number]): boolean =>
     spec.type === 'artifact' && spec.spec !== null
-    && ((spec.spec.slides ?? []).some((s) => s.svg !== undefined) || /```(?:svg|html|visual|chart)/.test(spec.spec.content ?? ''));
+    && ((spec.spec.slides ?? []).some((s) => s.svg !== undefined) || /```(?:svg|html|visual|diagram|mermaid|chart)/i.test(spec.spec.content ?? ''));
   const attachVisuals = (segment: (typeof artifactSegments)[number]): typeof segment => {
     if (segment.type !== 'artifact' || segment.spec === null || replyVisuals.length === 0 || specHasVisual(segment)) return segment;
     const spec = segment.spec;
@@ -352,11 +439,11 @@ function MarkdownView({ text, children, className, live = false }: MarkdownProps
           );
         }
         return splitVisualBlocks(segment.text).map((visual, visualIndex) => visual.type === 'visual'
-          ? <VisualErrorBoundary key={`${index}:${visualIndex}`} label="visual" source={visual.code}><TemplateVisual code={visual.code} complete={visual.complete} /></VisualErrorBoundary>
+          ? <VisualErrorBoundary key={`${index}:${visualIndex}`} label="visual" source={visual.code}><TemplateVisual code={visual.code} complete={visual.complete || !live} /></VisualErrorBoundary>
           : visual.type === 'html'
-            ? <VisualErrorBoundary key={`${index}:${visualIndex}`} label="visual" source={visual.code}><HtmlVisual code={visual.code} complete={visual.complete} /></VisualErrorBoundary>
+            ? <VisualErrorBoundary key={`${index}:${visualIndex}`} label="visual" source={visual.code}><HtmlVisual code={visual.code} complete={visual.complete || !live} /></VisualErrorBoundary>
           : visual.type === 'chart'
-            ? <VisualErrorBoundary key={`${index}:${visualIndex}`} label="chart" source={visual.code}><ChartVisual code={visual.code} complete={visual.complete} /></VisualErrorBoundary>
+            ? <VisualErrorBoundary key={`${index}:${visualIndex}`} label="chart" source={visual.code}><ChartVisual code={visual.code} complete={visual.complete || !live} /></VisualErrorBoundary>
           : visual.type === 'a2ui'
             ? (
               <VisualErrorBoundary key={`${index}:${visualIndex}`} label="interactive form" source={visual.code}>
@@ -366,24 +453,16 @@ function MarkdownView({ text, children, className, live = false }: MarkdownProps
               </VisualErrorBoundary>
             )
           : visual.type === 'mermaid'
-            ? <VisualErrorBoundary key={`${index}:${visualIndex}`} label="diagram" source={visual.code}><MermaidDiagram code={visual.code} complete={visual.complete} /></VisualErrorBoundary>
+            ? <VisualErrorBoundary key={`${index}:${visualIndex}`} label="diagram" source={visual.code}><MermaidDiagram code={visual.code} complete={visual.complete || !live} /></VisualErrorBoundary>
             : splitVideoUrls(visual.text).map((part, partIndex) => part.type === 'video'
               ? (
                 <figure key={`${index}:${visualIndex}:${partIndex}`} className="my-1 bg-transparent" aria-label="Video result">
                   <video controls preload="metadata" src={part.url} className="aspect-video w-full rounded-lg border border-border bg-black" />
                 </figure>
               )
-              : (
-                <ReactMarkdown
-                  key={`${index}:${visualIndex}:${partIndex}`}
-                  remarkPlugins={[remarkGfm]}
-                  skipHtml={true}
-                  urlTransform={keepFileUrls}
-                  components={components}
-                >
-                  {part.text}
-                </ReactMarkdown>
-              )));
+              : splitMarkdownBlocks(part.text).map((block, blockIndex) => (
+                <MarkdownBlock key={`${index}:${visualIndex}:${partIndex}:${blockIndex}`} text={block} embeddedImages={embeddedImages} />
+              ))));
       })}
     </div>
   );
