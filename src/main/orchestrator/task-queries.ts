@@ -67,7 +67,13 @@ export class TaskQueries {
       payload:redact(JSON.parse(r['payload'] as string)),createdAt:r['created_at'] as string}));
     const artifacts = new Map<string,ArtifactSummary>();
     // Query artifact references separately so old outputs stay visible even after long streams.
-    const artifactRows = this.store.db.prepare("SELECT step_id,payload,created_at FROM task_events WHERE task_id=? AND (kind='artifact' OR json_extract(payload,'$.artifactId') IS NOT NULL)").all(id) as {step_id:string|null;payload:string;created_at:string}[];
+    // Check explicit kind='artifact' rows (indexed on (task_id, kind)) plus any stream events
+    // carrying an artifactId via fast substring pre-filter before json_extract.
+    const artifactRows = this.store.db.prepare(
+      `SELECT step_id,payload,created_at FROM task_events WHERE task_id=? AND kind='artifact'
+       UNION ALL
+       SELECT step_id,payload,created_at FROM task_events WHERE task_id=? AND kind='stream' AND instr(payload,'"artifactId"')>0 AND json_extract(payload,'$.artifactId') IS NOT NULL`,
+    ).all(id, id) as {step_id:string|null;payload:string;created_at:string}[];
     for (const row of artifactRows) {
       const payload = JSON.parse(row.payload) as Record<string,unknown>;
       if (typeof payload['artifactId'] !== 'string') continue;
@@ -79,7 +85,9 @@ export class TaskQueries {
         ...(payload['delivered']===true ? {delivered:true}:{}),
       });
     }
-    const checkpoint = this.store.db.prepare(`SELECT * FROM checkpoints WHERE task_id=?
+    // Verification checkpoints are written on non-RUNNING transitions; excluding
+    // RUNNING skips hundreds/thousands of per-stream execution checkpoints.
+    const checkpoint = this.store.db.prepare(`SELECT * FROM checkpoints WHERE task_id=? AND state != 'RUNNING'
       AND (json_type(snapshot,'$.criteria')='array' OR json_extract(snapshot,'$.verificationFinished')=0)
       ORDER BY rowid DESC LIMIT 1`).get(id) as {id:string;verified:number;snapshot:string}|undefined;
     let verification:TaskVerification|null = null;
@@ -90,12 +98,15 @@ export class TaskQueries {
         ...(typeof snap['verifiedAt']==='string' ? {verifiedAt:snap['verifiedAt']}:{}),
       };
     }
-    this.permissions.expireTimedOut();
-    const approvals = (this.store.db.prepare('SELECT id FROM approval_requests WHERE task_id=? ORDER BY rowid').all(id) as {id:string}[])
-      .map((r)=>this.permissions.getApproval(r.id)!);
+    const approvalIds = this.store.db.prepare('SELECT id, status FROM approval_requests WHERE task_id=? ORDER BY rowid').all(id) as {id:string;status:string}[];
+    if (approvalIds.some((r) => r.status === 'pending')) this.permissions.expireTimedOut();
+    const approvals = approvalIds.map((r)=>this.permissions.getApproval(r.id)!);
     const plan = this.planView?.(id) ?? null;
     const usage = taskUsage(this.store, id, this.pricing);
-    return redact({task,steps,events,artifacts:[...artifacts.values()],attachments:this.attachments?.listTask(id) ?? [],approvals,verification,plan,usage}) as TaskDetails;
+    // `events` are already redacted above; avoid walking & regex-scanning all
+    // 500–3,000 events a second time on every details read.
+    const redactedMeta = redact({task,steps,artifacts:[...artifacts.values()],attachments:this.attachments?.listTask(id) ?? [],approvals,verification,plan,usage}) as Omit<TaskDetails, 'events'>;
+    return { ...redactedMeta, events };
   }
 
   /** A task output's bytes, for the in-app viewer and Download. */

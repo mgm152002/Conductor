@@ -29,13 +29,27 @@ export class SqliteStore implements Store {
 
   constructor(dbPath: string, options: SqliteStoreOptions = {}) {
     this.db = new Database(dbPath);
-    this.db.pragma('journal_mode = WAL');
-    this.db.pragma('foreign_keys = ON');
+    this.configurePragmas();
     this.migrations = [...(options.migrations ?? MIGRATIONS)].sort(
       (a, b) => a.version - b.version,
     );
     this.assertContiguousMigrations();
     this.ensureVersionTable();
+  }
+
+  /**
+   * Configure WAL-safe durability and performance pragmas. Under WAL mode,
+   * `synchronous = NORMAL` is officially recommended by SQLite: crash-safe
+   * against application crashes while avoiding a blocking F_FULLFSYNC on
+   * every single streamed event transaction.
+   */
+  private configurePragmas(): void {
+    this.db.pragma('journal_mode = WAL');
+    this.db.pragma('synchronous = NORMAL');
+    this.db.pragma('foreign_keys = ON');
+    this.db.pragma('temp_store = MEMORY');
+    this.db.pragma('cache_size = -16000');
+    this.db.pragma('busy_timeout = 5000');
   }
 
   /** Guard against gapped or duplicate migration versions at construction. */
@@ -208,8 +222,7 @@ export class SqliteStore implements Store {
         src.close();
       }
       (this as { db: Db }).db = new Database(activePath);
-      this.db.pragma('journal_mode = WAL');
-      this.db.pragma('foreign_keys = ON');
+      this.configurePragmas();
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
       throw new RestoreError(`Restore failed while replacing active DB: ${detail}`);

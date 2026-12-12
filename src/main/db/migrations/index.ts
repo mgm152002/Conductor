@@ -1756,6 +1756,25 @@ const migration047: Migration = {
   },
 };
 
+// Indexes for hot streaming and thread-loading queries so task_events,
+// checkpoints, and thread lookups avoid full table scans and temp sorts.
+const migration048: Migration = {
+  version: 48,
+  name: 'performance_indexes',
+  up({ db }: Tx): void {
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_task_events_task_kind
+        ON task_events (task_id, kind);
+      CREATE INDEX IF NOT EXISTS idx_checkpoints_task_state
+        ON checkpoints (task_id, state);
+      CREATE INDEX IF NOT EXISTS idx_tasks_thread
+        ON tasks (thread_id);
+      CREATE INDEX IF NOT EXISTS idx_tasks_workspace_created
+        ON tasks (workspace_id, created_at DESC);
+    `);
+  },
+};
+
 /** All migrations in version order. Must be a gapless 1..N sequence. */
 export const MIGRATIONS: readonly Migration[] = [
   migration001,
@@ -1805,4 +1824,5 @@ export const MIGRATIONS: readonly Migration[] = [
   migration045,
   migration046,
   migration047,
+  migration048,
 ];
