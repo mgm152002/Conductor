@@ -684,6 +684,16 @@ export class StepExecutor {
         artifactId,
       );
 
+      const eventPayload = {
+        sessionId,
+        attempt,
+        kind: ev.kind,
+        sequence: ev.sequence,
+        data: redact(ev.data),
+        at: ev.at,
+        ...(artifactId !== undefined ? { artifactId } : {}),
+      };
+
       // WRITE-AHEAD per stream event: the stream task_event and the checkpoint
       // are committed together so a crash resumes mid-step from the last
       // consumed event without re-running the step.
@@ -697,15 +707,7 @@ export class StepExecutor {
             eventId,
             taskId,
             step.id,
-            JSON.stringify({
-              sessionId,
-              attempt,
-              kind: ev.kind,
-              sequence: ev.sequence,
-              data: redact(ev.data),
-              at: ev.at,
-              ...(artifactId !== undefined ? { artifactId } : {}),
-            }),
+            JSON.stringify(eventPayload),
             now,
           );
 
@@ -718,7 +720,9 @@ export class StepExecutor {
       });
 
       // Emit the stream event to the renderer (Requirement 5.5 — within 1s of
-      // the step state change). The emitter swallows transport errors.
+      // the step state change). Include the persisted TaskEvent so the renderer
+      // can append live output incrementally without re-fetching task.details
+      // over IPC on every streamed chunk. The emitter swallows transport errors.
       this.emitter.emit('task.stream', {
         taskId,
         stepId: step.id,
@@ -726,6 +730,14 @@ export class StepExecutor {
         kind: ev.kind,
         at: ev.at,
         ...(artifactId !== undefined ? { artifactId } : {}),
+        event: {
+          id: eventId,
+          taskId,
+          stepId: step.id,
+          kind: 'stream' as const,
+          payload: eventPayload,
+          createdAt: now,
+        },
       });
     }
   }

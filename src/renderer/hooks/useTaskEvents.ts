@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { GENERAL_WORKSPACE_ID, type ApprovalRequest, type Task } from '@shared/domain';
+import { GENERAL_WORKSPACE_ID, type ApprovalRequest, type Task, type TaskEvent } from '@shared/domain';
 import { useApprovalStore, useQuestionStore, useTaskStore, useWorkspaceStore } from '../stores';
 import { isTerminalTask } from '../stores/task-store';
+import { lastTaskStreamAt, useTaskDetailsStore } from '../stores/task-details-store';
 import { pickFocusedTask } from '../components/workspace/useFocusedTask';
 
 function message(error: unknown): string {
@@ -56,17 +57,68 @@ export function useTaskEvents(): { errors: string[]; retry: () => void } {
 
   useEffect(() => {
     mounted.current = true;
+    // Batch rapid live stream events per task and flush every ~50ms so
+    // streaming renders smoothly without flooding React or IPC.
+    const streamBatches = new Map<string, TaskEvent[]>();
+    let streamFlushTimer: number | undefined;
+    const fallbackBumpTimers = new Map<string, number>();
+
+    const scheduleFallbackBump = (taskId: string): void => {
+      if (fallbackBumpTimers.has(taskId)) return;
+      const timer = window.setTimeout(() => {
+        fallbackBumpTimers.delete(taskId);
+        if (mounted.current) useTaskStore.getState().bumpDetails(taskId);
+      }, 150);
+      fallbackBumpTimers.set(taskId, timer);
+    };
+
+    const flushStreams = (): void => {
+      streamFlushTimer = undefined;
+      if (!mounted.current || streamBatches.size === 0) {
+        streamBatches.clear();
+        return;
+      }
+      const detailsStore = useTaskDetailsStore.getState();
+      for (const [taskId, batch] of streamBatches) {
+        if (!detailsStore.appendStreamEvents(taskId, batch)) {
+          // Details aren't cached yet for this task — trigger one coalesced fetch.
+          scheduleFallbackBump(taskId);
+        }
+      }
+      streamBatches.clear();
+    };
+
     const stopTasks = window.conductor.on('task.updated', (payload) => {
       const task = payload as Task;
       if (task && typeof task.id === 'string' && typeof task.updatedAt === 'string') {
+        const previous = useTaskStore.getState().tasks[task.id];
         useTaskStore.getState().upsert(task);
-        useTaskStore.getState().bumpDetails(task.id);
-        void refreshApprovals();
+        if (previous === undefined || previous.state !== task.state || previous.updatedAt !== task.updatedAt) {
+          useTaskStore.getState().bumpDetails(task.id);
+        }
+        if (task.state === 'WAITING_FOR_APPROVAL' || useApprovalStore.getState().pending.length > 0) {
+          void refreshApprovals();
+        }
       }
     });
     const stopStream = window.conductor.on('task.stream', (payload) => {
-      const event = payload as { taskId?: string };
-      if (event && typeof event.taskId === 'string') useTaskStore.getState().bumpDetails(event.taskId);
+      const msg = payload as { taskId?: string; kind?: string; artifactId?: string; event?: TaskEvent };
+      if (!msg || typeof msg.taskId !== 'string') return;
+      if (msg.kind === 'heartbeat') return;
+      if (msg.event !== undefined && typeof msg.event.id === 'string' && msg.artifactId === undefined) {
+        let batch = streamBatches.get(msg.taskId);
+        if (batch === undefined) {
+          batch = [];
+          streamBatches.set(msg.taskId, batch);
+        }
+        batch.push(msg.event);
+        if (streamFlushTimer === undefined) {
+          streamFlushTimer = window.setTimeout(flushStreams, 40);
+        }
+        return;
+      }
+      // Artifact events or remote events without inline payload: coalesce details refresh.
+      scheduleFallbackBump(msg.taskId);
     });
     const stopQuestions = window.conductor.on('question.requested', (payload) => {
       const request = payload as import('@shared/domain').AgentQuestionRequest;
@@ -85,7 +137,18 @@ export function useTaskEvents(): { errors: string[]; retry: () => void } {
       }
       void refreshApprovals();
     });
-    return () => { mounted.current = false; approvalRequest.current += 1; stopTasks(); stopStream(); stopApprovals(); stopQuestions(); };
+    return () => {
+      mounted.current = false;
+      approvalRequest.current += 1;
+      if (streamFlushTimer !== undefined) window.clearTimeout(streamFlushTimer);
+      for (const timer of fallbackBumpTimers.values()) window.clearTimeout(timer);
+      fallbackBumpTimers.clear();
+      streamBatches.clear();
+      stopTasks();
+      stopStream();
+      stopApprovals();
+      stopQuestions();
+    };
   }, [refreshApprovals]);
 
   useEffect(() => {
@@ -117,7 +180,12 @@ export function useTaskEvents(): { errors: string[]; retry: () => void } {
         if (!mounted.current) return;
         const store = useTaskStore.getState();
         const focused = pickFocusedTask(store.tasks, store.focusedTaskId, useWorkspaceStore.getState().activeWorkspaceId);
-        if (focused !== null) store.bumpDetails(focused.id);
+        // Only force a full details poll if live stream events haven't arrived
+        // recently (e.g., remote host or stalled phase); otherwise incremental
+        // stream appends keep details current without IPC overhead.
+        if (focused !== null && Date.now() - lastTaskStreamAt(focused.id) > 5_000) {
+          store.bumpDetails(focused.id);
+        }
       });
     }, 3000);
     return () => { window.clearInterval(timer); };
