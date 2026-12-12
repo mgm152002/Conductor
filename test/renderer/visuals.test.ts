@@ -127,3 +127,33 @@ describe('splitVisualBlocks working-style fences', () => {
     expect(splitVisualBlocks(text)).toEqual([{ type: 'markdown', text }]);
   });
 });
+
+describe('diagram sizing in files and chat', () => {
+  it('derives the root dimensions independently of nested shapes and namespaces', () => {
+    const input = "<svg viewBox='-10, -20, 840, 300' width='100%'><rect width='42' height='8'/><svg xmlns='http://www.w3.org/2000/svg'></svg></svg>";
+    expect(visualAspectRatio(input)).toBe(2.8);
+    const svg = normalizeSvgForImage(input)!;
+    const tag = svg.split('>')[0];
+    expect(tag).toContain('width="840"');
+    expect(tag).toContain('height="300"');
+    expect(tag).toContain('xmlns="http://www.w3.org/2000/svg"');
+    expect(svg).toContain("width='42'");
+    expect(svg.endsWith('</svg></svg>')).toBe(true);
+  });
+
+  it('makes a fixed-size drawing responsive without resizing its child icons', () => {
+    const input = '<svg width="1200px" height="300"><svg width="16" height="16"></svg></svg>';
+    expect(buildVisualSrcDoc(input, false)).toContain('viewBox="0 0 1200 300"');
+    expect(visualAspectRatio(input)).toBe(4);
+    expect(normalizeSvgForImage('<svg viewBox="0 0 300 100" width="900"></svg>')).toContain('height="300"');
+    expect(visualAspectRatio('<svg viewBox="0 0 -100 50"></svg>')).toBeNull();
+  });
+
+  it('limits static file previews to inline resources with no scripts', () => {
+    const doc = buildVisualSrcDoc('<script>run()</script><p>Delivery</p>', false, 'file');
+    expect(doc).toContain("default-src 'none'");
+    expect(doc).not.toContain('run()');
+    expect(doc).toContain('overflow: auto');
+    expect(doc).toContain('<p>Delivery</p>');
+  });
+});

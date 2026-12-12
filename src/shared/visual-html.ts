@@ -1,3 +1,5 @@
+import { responsiveSvg } from './svg-size';
+
 // The pure half of Conductor's visual blocks, shared by the Mac renderer
 // (src/renderer/lib/visuals.ts) and the phone server, which serves the same
 // framed document to phones: sanitizing a model-supplied fragment and
@@ -25,8 +27,8 @@ const ASSEMBLY_CSS = `
   * { box-sizing: border-box; }
   html, body { margin: 0; padding: 0; background: transparent; }
   body { font-family: -apple-system, 'Segoe UI', system-ui, sans-serif; }
-  .cv-root { padding: 10px; overflow: hidden; }
-  .cv-root svg { max-width: 100%; height: auto; display: block; margin: 0 auto; }
+  .cv-root { padding: 10px; overflow: auto; overflow-wrap: anywhere; }
+  .cv-root > svg { max-width: 100%; height: auto; display: block; margin: 0 auto; }
   @keyframes cv-in {
     from { opacity: 0; transform: translateY(10px) scale(0.96); }
   }
@@ -59,14 +61,17 @@ const ASSEMBLY_CSS = `
 `;
 
 /** The full srcDoc for the sandboxed frame: our assembly styles + the fragment. */
-export function buildVisualSrcDoc(code: string, dark: boolean): string {
-  const fragment = sanitizeVisualHtml(code);
+export function buildVisualSrcDoc(code: string, dark: boolean, mode: 'chat' | 'file' | 'capture' = 'chat'): string {
+  const fragment = responsiveSvg(sanitizeVisualHtml(code));
   const foreground = dark ? '#e6ede3' : '#1d2822';
-  return `<!doctype html><html><head><meta charset="utf-8"><style>
+  return `<!doctype html><html><head><meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'">
+  <style>
     :root { color-scheme: ${dark ? 'dark' : 'light'}; }
-    html, body { overflow: hidden; }
+    html, body { overflow: ${mode === 'file' ? 'auto' : 'hidden'}; }
     body { margin: 0; }
     body { color: ${foreground}; }
     ${ASSEMBLY_CSS}
+    ${mode === 'chat' ? '' : 'html, body { background: white; } .cv-root, .cv-root * { animation: none !important; }'}
   </style></head><body><div class="cv-root">${fragment}</div></body></html>`;
 }

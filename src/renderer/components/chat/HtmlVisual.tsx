@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { buildVisualSrcDoc, sanitizeVisualHtml, visualAspectRatio } from '../../lib/visuals';
+import { responsiveSvg, svgViewport } from '@shared/svg-size';
+import { downloadBlob, downloadSvgAsPng } from '../../lib/visual-download';
 import { useThemeStore } from '../../stores';
 import { ChartIcon, DownloadIcon } from '../ui/icons';
 
@@ -7,32 +9,22 @@ import { ChartIcon, DownloadIcon } from '../ui/icons';
 // (a pure-HTML fragment is wrapped in a foreignObject SVG); PNG rasterizes
 // the first SVG at 2x. PNG needs an SVG in the fragment — HTML-only visuals
 // offer SVG only.
-function downloadBlob(name: string, blob: Blob): void {
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = name;
-  anchor.click();
-  window.setTimeout(() => { URL.revokeObjectURL(url); }, 1_000);
-}
-
 function standaloneSvg(code: string, dark: boolean): { svg: string; width: number; height: number } | null {
-  const doc = new DOMParser().parseFromString(sanitizeVisualHtml(code), 'text/html');
+  const doc = new DOMParser().parseFromString(responsiveSvg(sanitizeVisualHtml(code)), 'text/html');
   const styles = [...doc.querySelectorAll('style')].map((s) => s.textContent ?? '').join('\n');
   const svgEl = doc.querySelector('svg');
   const foreground = dark ? '#e6ede3' : '#1d2822';
   if (svgEl !== null) {
     const clone = svgEl.cloneNode(true) as SVGSVGElement;
     clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
-    const viewBox = clone.viewBox.baseVal;
-    const width = viewBox.width > 0 ? viewBox.width : 640;
-    const height = viewBox.height > 0 ? viewBox.height : 400;
+    const { width, height } = svgViewport(clone.outerHTML) ?? { width: 640, height: 400 };
     clone.setAttribute('width', String(width));
     clone.setAttribute('height', String(height));
     const style = document.createElementNS('http://www.w3.org/2000/svg', 'style');
-    style.textContent = `text { font-family: -apple-system, 'Segoe UI', system-ui, sans-serif; } ${styles}`;
+    style.textContent = styles;
+    if (!clone.hasAttribute('font-family')) clone.setAttribute('font-family', 'system-ui, sans-serif');
     clone.insertBefore(style, clone.firstChild);
-    clone.style.color = foreground;
+    if (!clone.hasAttribute('color') && !clone.style.color) clone.style.color = foreground;
     return { svg: new XMLSerializer().serializeToString(clone), width, height };
   }
   const body = doc.body.innerHTML;
@@ -103,30 +95,8 @@ export function HtmlVisual({ code, complete }: { code: string; complete: boolean
   const downloadPng = (): void => {
     const standalone = standaloneSvg(code, dark);
     if (standalone === null) return;
-    const url = URL.createObjectURL(new Blob([standalone.svg], { type: 'image/svg+xml' }));
-    const image = new Image();
-    image.onload = () => {
-      try {
-        const scale = 2;
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.round(standalone.width * scale);
-        canvas.height = Math.round(standalone.height * scale);
-        const ctx = canvas.getContext('2d');
-        if (ctx === null) throw new Error('no 2d context');
-        ctx.scale(scale, scale);
-        ctx.drawImage(image, 0, 0, standalone.width, standalone.height);
-        canvas.toBlob((blob) => {
-          URL.revokeObjectURL(url);
-          if (blob !== null) downloadBlob('visual.png', blob);
-          else setPngFailed(true);
-        }, 'image/png');
-      } catch {
-        URL.revokeObjectURL(url);
-        setPngFailed(true);
-      }
-    };
-    image.onerror = () => { URL.revokeObjectURL(url); setPngFailed(true); };
-    image.src = url;
+    void downloadSvgAsPng('visual.png', standalone.svg, standalone.width, standalone.height)
+      .then((ok) => { setPngFailed(!ok); });
   };
 
   const downloadButton = 'flex shrink-0 cursor-pointer items-center gap-1 rounded-sm px-1.5 py-0.5 text-3xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring';

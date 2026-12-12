@@ -6,6 +6,7 @@
 // markdown. This module is the pure, testable half: splitting and making a
 // fragment safe to place in a sandboxed frame.
 
+import { responsiveSvg, svgViewport } from '@shared/svg-size';
 import { sanitizeVisualHtml } from '@shared/visual-html';
 import { parseVisualSpec, renderVisualTemplate, type VisualTemplateConfig } from '@shared/visual';
 
@@ -70,7 +71,7 @@ export function visualSourceToSvg(code: string, templates?: readonly VisualTempl
  * Returns null when the fragment contains no SVG at all.
  */
 export function normalizeSvgForImage(fragment: string): string | null {
-  const match = /<svg[\s\S]*?<\/svg>/i.exec(fragment);
+  const match = /<svg\b[\s\S]*<\/svg>/i.exec(fragment);
   const raw = match !== null ? match[0] : fragment.trim().startsWith('<svg') ? fragment.trim() : null;
   if (raw === null) return null;
   // HTML named entities (&nbsp;, &copy;, …) are undefined in XML and make
@@ -94,15 +95,15 @@ export function normalizeSvgForImage(fragment: string): string | null {
     .replace(/&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[\da-fA-F]+);)/g, '&amp;')
     .replace(/<(?![a-zA-Z/!?])/g, '&lt;')
     .replace(/<(br|hr|img|input|link|meta)([^>]*[^/])>/g, '<$1$2/>');
-  if (!/xmlns\s*=/.test(svg)) svg = svg.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"');
-  const viewBox = /viewBox\s*=\s*"([\d.\s-]+)"/i.exec(svg)?.[1]?.trim().split(/\s+/).map(Number);
-  const hasWidth = /\swidth\s*=/.test(svg);
-  const hasHeight = /\sheight\s*=/.test(svg);
-  if (!hasWidth || !hasHeight) {
-    const width = viewBox !== undefined && viewBox.length === 4 && viewBox[2]! > 0 ? Math.round(viewBox[2]!) : 1200;
-    const height = viewBox !== undefined && viewBox.length === 4 && viewBox[3]! > 0 ? Math.round(viewBox[3]!) : 800;
-    svg = svg.replace('<svg', `<svg${hasWidth ? '' : ` width="${width}"`}${hasHeight ? '' : ` height="${height}"`}`);
-  }
+  svg = responsiveSvg(svg).replace(/<svg\b[^>]*>/i, (tag) => {
+    const size = svgViewport(tag);
+    const namespace = /\sxmlns\s*=/.test(tag) ? '' : ' xmlns="http://www.w3.org/2000/svg"';
+    const sized = size ? tag.replace(/\s(?:width|height)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '') : tag;
+    const width = /\swidth\s*=/.test(sized) ? '' : ` width="${size?.width ?? 1200}"`;
+    const height = /\sheight\s*=/.test(sized) ? '' : ` height="${size?.height ?? 800}"`;
+    const font = /\sfont-family\s*=/.test(tag) ? '' : ' font-family="system-ui, sans-serif"';
+    return sized.replace(/^<svg/i, `<svg${namespace}${width}${height}${font}`);
+  });
   if (typeof DOMParser !== 'undefined') {
     try {
       const doc = new DOMParser().parseFromString(svg, 'image/svg+xml');
@@ -131,11 +132,8 @@ export function splitVideoUrls(text: string): VideoUrlSegment[] {
   return segments.filter((s) => s.type !== 'text' || s.text !== '');
 }
 
-/** Aspect ratio from the fragment's first SVG viewBox, if it has one. */
+/** Reserve the drawing's aspect ratio while its frame loads. */
 export function visualAspectRatio(code: string): number | null {
-  const match = /viewBox\s*=\s*"([\d.\s-]+)"/i.exec(code);
-  if (match === null) return null;
-  const parts = (match[1] ?? '').trim().split(/\s+/).map(Number);
-  if (parts.length !== 4 || !parts.every((n) => Number.isFinite(n)) || parts[2] === 0 || parts[3] === 0) return null;
-  return parts[2]! / parts[3]!;
+  const size = svgViewport(code);
+  return size ? size.width / size.height : null;
 }

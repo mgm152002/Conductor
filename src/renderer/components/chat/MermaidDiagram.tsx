@@ -1,4 +1,6 @@
 import { useEffect, useId, useState } from 'react';
+import { downloadBlob, downloadSvgAsPng } from '../../lib/visual-download';
+import { svgViewport } from '@shared/svg-size';
 import { useThemeStore } from '../../stores';
 import { ChartIcon, DownloadIcon } from '../ui/icons';
 
@@ -18,7 +20,7 @@ function loadMermaid(): Promise<MermaidApi> {
   return mermaidPromise;
 }
 
-function renderMermaid(code: string, dark: boolean, id: string): Promise<string> {
+export function renderMermaid(code: string, dark: boolean, id: string): Promise<string> {
   const task = renderChain.then(async () => {
     const mermaid = await loadMermaid();
     mermaid.initialize({
@@ -65,25 +67,6 @@ function renderMermaid(code: string, dark: boolean, id: string): Promise<string>
   return task;
 }
 
-function downloadBlob(name: string, blob: Blob): void {
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = name;
-  anchor.click();
-  window.setTimeout(() => { URL.revokeObjectURL(url); }, 1_000);
-}
-
-function svgSize(svg: string): { width: number; height: number } {
-  const doc = new DOMParser().parseFromString(svg, 'image/svg+xml');
-  const el = doc.querySelector('svg');
-  const viewBox = el?.getAttribute('viewBox')?.trim().split(/[\s,]+/).map(Number) ?? [];
-  if (viewBox.length === 4 && viewBox.every((n) => Number.isFinite(n)) && viewBox[2]! > 0 && viewBox[3]! > 0) {
-    return { width: viewBox[2]!, height: viewBox[3]! };
-  }
-  return { width: 800, height: 600 };
-}
-
 export function MermaidDiagram({ code, complete }: { code: string; complete: boolean }): React.JSX.Element {
   const dark = useThemeStore((s) => s.appearance) === 'dark';
   const rawId = useId();
@@ -110,31 +93,8 @@ export function MermaidDiagram({ code, complete }: { code: string; complete: boo
   };
   const downloadPng = (): void => {
     if (svg === null) return;
-    const { width, height } = svgSize(svg);
-    const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
-    const image = new Image();
-    image.onload = () => {
-      try {
-        const scale = 2;
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.round(width * scale);
-        canvas.height = Math.round(height * scale);
-        const ctx = canvas.getContext('2d');
-        if (ctx === null) throw new Error('no 2d context');
-        ctx.scale(scale, scale);
-        ctx.drawImage(image, 0, 0, width, height);
-        canvas.toBlob((blob) => {
-          URL.revokeObjectURL(url);
-          if (blob !== null) downloadBlob('diagram.png', blob);
-          else setPngFailed(true);
-        }, 'image/png');
-      } catch {
-        URL.revokeObjectURL(url);
-        setPngFailed(true);
-      }
-    };
-    image.onerror = () => { URL.revokeObjectURL(url); setPngFailed(true); };
-    image.src = url;
+    const { width, height } = svgViewport(svg) ?? { width: 800, height: 600 };
+    void downloadSvgAsPng('diagram.png', svg, width, height).then((ok) => { setPngFailed(!ok); });
   };
 
   return (

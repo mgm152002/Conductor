@@ -17,10 +17,10 @@ export function downloadSvgAsPng(name: string, svg: string, width: number, heigh
     const fail = (): void => { URL.revokeObjectURL(url); resolve(false); };
     image.onload = () => {
       try {
-        const scale = 2;
+        const scale = Math.min(2, 8192 / width, 8192 / height, Math.sqrt(16_000_000 / (width * height)));
         const canvas = document.createElement('canvas');
-        canvas.width = Math.round(width * scale);
-        canvas.height = Math.round(height * scale);
+        canvas.width = Math.max(1, Math.round(width * scale));
+        canvas.height = Math.max(1, Math.round(height * scale));
         const ctx = canvas.getContext('2d');
         if (ctx === null) { fail(); return; }
         ctx.scale(scale, scale);
