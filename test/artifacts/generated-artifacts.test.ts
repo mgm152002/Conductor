@@ -274,3 +274,31 @@ describe('file preview for the in-app viewer', () => {
       .toBe('application/vnd.openxmlformats-officedocument.presentationml.presentation');
   });
 });
+
+describe('Office file fidelity', () => {
+  const png = { dataBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', width: 1, height: 1 };
+
+  it('keeps repeated embedded pictures in their original positions in Word previews', async () => {
+    const doc = generateArtifactFile({
+      kind: 'document', title: 'Review', content: 'Before\n[[conductor-image:fig]]\nBetween\n[[conductor-image:fig]]\nAfter',
+    }, { fig: png });
+    const result = await previewFile(doc.fileName, Buffer.from(doc.dataBase64, 'base64'));
+    expect(result.format).toBe('markdown');
+    if (result.format !== 'markdown') return;
+    expect(result.markdown).toMatch(/Before[\s\S]*embedded-image-0[\s\S]*Between[\s\S]*embedded-image-1[\s\S]*After/);
+    expect(result.embeddedImages).toEqual(Array(2).fill(`data:image/png;base64,${png.dataBase64}`));
+  });
+
+  it('uses real bullets and the preview order in exported slides', async () => {
+    const { listZipEntries, readZipEntry } = await import('@main/attachments/zip-reader');
+    const file = generateArtifactFile({ kind: 'presentation', title: 'Review', slides: [
+      { title: '**Progress**', body: 'Milestones', bullets: ['Testing', 'Launch'] },
+    ] });
+    const bytes = Buffer.from(file.dataBase64, 'base64');
+    const entry = listZipEntries(bytes)!.entries.find((item) => item.path === 'ppt/slides/slide1.xml')!;
+    const xml = readZipEntry(bytes, entry, 100_000)!.toString();
+    expect(xml).toMatch(/>Progress<.*>Milestones<.*>Testing<.*>Launch</);
+    expect(xml.match(/<a:buChar/g)).toHaveLength(2);
+    expect(xml).toContain('<a:normAutofit/>');
+  });
+});

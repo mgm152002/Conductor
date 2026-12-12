@@ -1,3 +1,5 @@
+import { parseInline, stripInline, type Run } from '@shared/artifact-text';
+export { stripInline } from '@shared/artifact-text';
 import { deflateRawSync } from 'node:zlib';
 import { artifactFileName, artifactMimeType, normalizeSpec, type ArtifactImageData, type GeneratedArtifactSpec, type GeneratedArtifactSpecInput, type GeneratedFile } from '@shared/generated-artifacts';
 import { chartSourceToSvg } from '@shared/chart/draw';
@@ -70,8 +72,6 @@ const utf8 = (value: string): Buffer => Buffer.from(value, 'utf8');
 
 // ---- Markdown-ish block model shared by the PDF and DOCX renderers ----
 
-interface Run { text: string; bold?: boolean; italic?: boolean; code?: boolean }
-
 type Block =
   | { kind: 'heading'; level: number; runs: Run[] }
   | { kind: 'paragraph'; runs: Run[] }
@@ -82,28 +82,6 @@ type Block =
   | { kind: 'table'; header: string[]; rows: string[][] }
   | { kind: 'quote'; runs: Run[] }
   | { kind: 'rule' };
-
-/** Parse **bold**, *italic*, `code`, and [label](url) into styled runs. */
-function parseInline(text: string): Run[] {
-  const runs: Run[] = [];
-  const pattern = /(\*\*[^*]+\*\*|__[^_]+__|`[^`]+`|\*[^*\n]+\*|(?<![\w])_[^_\n]+_(?![\w])|\[[^\]]+\]\([^)]*\))/g;
-  let last = 0;
-  for (const match of text.matchAll(pattern)) {
-    const at = match.index ?? 0;
-    if (at > last) runs.push({ text: text.slice(last, at) });
-    const token = match[0];
-    if (token.startsWith('**') || token.startsWith('__')) runs.push({ text: token.slice(2, -2), bold: true });
-    else if (token.startsWith('`')) runs.push({ text: token.slice(1, -1), code: true });
-    else if (token.startsWith('[')) runs.push({ text: /\[([^\]]+)\]/.exec(token)?.[1] ?? token });
-    else runs.push({ text: token.slice(1, -1), italic: true });
-    last = at + token.length;
-  }
-  if (last < text.length) runs.push({ text: text.slice(last) });
-  return runs.filter((r) => r.text !== '');
-}
-
-const plainText = (runs: Run[]): string => runs.map((r) => r.text).join('');
-export const stripInline = (text: string): string => plainText(parseInline(text));
 
 function splitTableRow(line: string): string[] {
   return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((cell) => stripInline(cell.trim()));
@@ -351,21 +329,23 @@ function docxParagraph(runs: Run[], style?: string, extraPr = ''): string {
 function generateDocx(spec: GeneratedArtifactSpec, images: ArtifactImages): Buffer {
   const parts: string[] = [];
   const media: { name: string; data: Buffer }[] = [];
+  let drawingId = 0;
   const imageRel = new Map<string, string>();
   const docxImage = (imageId: string): string | null => {
     const data = images[imageId];
     if (data === undefined) return null;
-    const existing = imageRel.get(imageId);
-    if (existing !== undefined) return existing;
-    const { buffer } = imageBytes(data);
-    const n = media.length + 1;
-    media.push({ name: `word/media/image${n}.png`, data: buffer });
-    const rel = `rIdImg${n}`;
-    imageRel.set(imageId, rel);
-    const widthIn = Math.min(6, data.width / 150);
+    let rel = imageRel.get(imageId);
+    if (rel === undefined) {
+      const { buffer } = imageBytes(data);
+      media.push({ name: `word/media/image${media.length + 1}.png`, data: buffer });
+      rel = `rIdImg${media.length}`;
+      imageRel.set(imageId, rel);
+    }
+    const n = ++drawingId;
+    const widthIn = Math.min(6.5, data.width / 150, 8.5 * data.width / data.height);
     const cx = Math.round(widthIn * 914_400);
     const cy = Math.round(cx * (data.height / Math.max(1, data.width)));
-    return `<w:p><w:pPr><w:spacing w:after="160"/></w:pPr><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/><wp:docPr id="${n}" name="Image ${n}"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/picture/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="${n}" name="image${n}.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${rel}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`;
+    return `<w:p><w:pPr><w:spacing w:after="160"/><w:jc w:val="center"/></w:pPr><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/><wp:docPr id="${n}" name="Image ${n}"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/picture/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="${n}" name="image${n}.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${rel}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`;
   };
   for (const block of parseBlocks(spec)) {
     if (block.kind === 'image') {
@@ -423,21 +403,22 @@ function generateDocx(spec: GeneratedArtifactSpec, images: ArtifactImages): Buff
 // ---- PPTX ----
 
 function slideXml(title: string, bullets: string[], body?: string, image?: { rel: string; data: ArtifactImageData }): string {
-  const bulletRuns = bullets.map((b) => `<a:p><a:pPr lvl="0"/><a:r><a:rPr lang="en-US" sz="1500"/><a:t>${xml(stripInline(b))}</a:t></a:r></a:p>`).join('');
+  const bulletRuns = bullets.map((b) => `<a:p><a:pPr marL="228600" indent="-190500"><a:spcBef><a:spcPts val="450"/></a:spcBef><a:buChar char="•"/></a:pPr><a:r><a:rPr lang="en-US" sz="1500"/><a:t>${xml(stripInline(b))}</a:t></a:r></a:p>`).join('');
   const bodyRun = body !== undefined && body.trim() !== '' ? `<a:p><a:r><a:rPr lang="en-US" sz="1400"/><a:t>${xml(stripInline(body.trim()))}</a:t></a:r></a:p>` : '';
   const shape = (id: number, x: number, y: number, cx: number, cy: number, inner: string): string =>
-    `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="Shape ${id}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="${x}" y="${y}"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/>${inner}</p:txBody></p:sp>`;
+    `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="Shape ${id}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="${x}" y="${y}"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr lIns="0" tIns="0" rIns="0" bIns="0" wrap="square"><a:normAutofit/></a:bodyPr><a:lstStyle/>${inner}</p:txBody></p:sp>`;
   const titleShape = shape(2, 457200, 274638, 8229600, 1143000, `<a:p><a:r><a:rPr lang="en-US" sz="3200" b="1"/><a:t>${xml(stripInline(title))}</a:t></a:r></a:p>`);
-  const bodyShape = shape(3, 457200, 1600200, 8229600, image !== undefined ? 1752600 : 4521200, bulletRuns + bodyRun || '<a:p/>');
+  const bodyShape = shape(3, 457200, 1600200, 8229600, image !== undefined ? 1752600 : 4521200, bodyRun + bulletRuns || '<a:p/>');
   let pic = '';
   if (image !== undefined) {
     const maxCx = 8229600;
-    const maxCy = 2900000;
+    const top = bodyRun || bulletRuns ? 3505200 : 1600200;
+    const maxCy = 6405200 - top;
     const scale = Math.min(maxCx / Math.max(1, image.data.width), maxCy / Math.max(1, image.data.height));
     const cx = Math.round(image.data.width * scale);
     const cy = Math.round(image.data.height * scale);
     const x = 457200 + Math.round((maxCx - cx) / 2);
-    pic = `<p:pic><p:nvPicPr><p:cNvPr id="4" name="Diagram"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="${image.rel}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="${x}" y="3505200"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>`;
+    pic = `<p:pic><p:nvPicPr><p:cNvPr id="4" name="Diagram"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="${image.rel}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="${x}" y="${top + Math.round((maxCy - cy) / 2)}"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>`;
   }
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>${titleShape}${bodyShape}${pic}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`;
 }
