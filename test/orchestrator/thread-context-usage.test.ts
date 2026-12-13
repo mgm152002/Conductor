@@ -99,7 +99,7 @@ describe('thread-wide context usage', () => {
     expect(queries.details(t4).context).toBeUndefined();
   });
 
-  it('falls back to agent_usage when no explicit context event was emitted', async () => {
+  it('does not fabricate context occupancy from cumulative agent_usage when no context event was emitted', async () => {
     const { store, queries, ws } = await setup();
     const t1 = randomUUID();
     insertTask(store, ws.id, { id: t1, threadId: t1, createdAt: '2026-01-01T00:00:01.000Z' });
@@ -110,15 +110,10 @@ describe('thread-wide context usage', () => {
       sample: { model: 'gemini-3-pro', inputTokens: 18_000, outputTokens: 2_000, totalTokens: 20_000 },
     });
 
-    const ctx = queries.details(t1).context;
-    expect(ctx).toMatchObject({
-      usedTokens: 20_000,
-      windowTokens: 1_000_000,
-      adapterId: 'antigravity',
-    });
+    expect(queries.details(t1).context).toBeUndefined();
   });
 
-  it('tracks live and persisted context usage in Casual Chat threads', async () => {
+  it('tracks live context usage in Casual Chat threads without fabricating it from billed spend', async () => {
     const { root, store, registry } = await setup();
     const adapter: AgentAdapter = {
       record: {
@@ -159,12 +154,8 @@ describe('thread-wide context usage', () => {
     });
     expect(updates).toContain(12_500);
 
-    // A fresh ChatService instance (simulating app restart) still recovers context from chat_usage.
+    // A fresh ChatService instance does not fabricate context occupancy from billed chat_usage.
     const reloaded = new ChatService(store, registry, join(root, 'chat-sandbox'));
-    expect(reloaded.get(initial.thread.id).context).toMatchObject({
-      usedTokens: 12_500,
-      windowTokens: 1_000_000,
-      adapterId: 'antigravity',
-    });
+    expect(reloaded.get(initial.thread.id).context).toBeUndefined();
   });
 });

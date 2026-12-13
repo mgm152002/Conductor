@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import type { AgentAdapter, AdapterResult, AdapterSessionHandle, AdapterStreamEvent } from '@shared/adapter';
 import { ChatSendRequest, type ChatActivity, type ChatActivityStatus, type ChatConversation, type ChatMessage, type ChatSendInput, type ChatSpace, type ChatThread, type Mem0Health } from '@shared/chat-contract';
 import type { ContextUsage } from '@shared/task-view';
-import { contextFromData, contextSample, knownContextWindow } from '@shared/context-usage';
+import { contextFromData, knownContextWindow } from '@shared/context-usage';
 import type { RunChoice } from '@shared/agent-models';
 import { compareAgentPreference } from '@shared/agent-preference';
 import { defaultModelKey, fallbackModelKey, isValidModelId } from '@shared/model-defaults';
@@ -404,25 +404,8 @@ export class ChatService {
           ...(m.error !== null ? { error: m.error } : {}),
         };
       });
-    const context = activeRun?.context ?? this.threadContext.get(threadId) ?? this.storedContext(threadId);
+    const context = activeRun?.context ?? this.threadContext.get(threadId);
     return { thread: threadFrom(row), messages, ...(context !== undefined ? { context } : {}) };
-  }
-
-  /** Latest context usage derived from persisted `chat_usage` when no live report is cached. */
-  private storedContext(threadId: string): ContextUsage | undefined {
-    const row = this.store.db.prepare(
-      `SELECT adapter_id, model, input_tokens, output_tokens, total_tokens, updated_at
-       FROM chat_usage WHERE thread_id = ? ORDER BY updated_at DESC, rowid DESC LIMIT 1`,
-    ).get(threadId) as {
-      adapter_id: string; model: string | null; input_tokens: number; output_tokens: number; total_tokens: number; updated_at: string;
-    } | undefined;
-    if (row === undefined) return undefined;
-    const used = row.total_tokens > 0 ? row.total_tokens : row.input_tokens + row.output_tokens;
-    if (used <= 0) return undefined;
-    const model = row.model ?? undefined;
-    const windowTokens = this.contextWindow?.(model, row.adapter_id) ?? knownContextWindow(model, row.adapter_id);
-    const sample = contextSample(used, windowTokens);
-    return sample === undefined ? undefined : { ...sample, adapterId: row.adapter_id, at: row.updated_at };
   }
 
   async send(request: ChatSendInput): Promise<ChatConversation> {
@@ -966,17 +949,6 @@ export class ChatService {
                 sample: { ...(model !== undefined ? { model } : {}), ...sample },
               });
             } catch { /* usage is informational; never fail a reply over it */ }
-            if (run.context === undefined) {
-              const used = sample.totalTokens ?? ((sample.inputTokens ?? 0) + (sample.outputTokens ?? 0));
-              if (used > 0) {
-                const resolvedModel = sample.model ?? model;
-                const windowTokens = this.contextWindow?.(resolvedModel, run.adapter.record.id) ?? knownContextWindow(resolvedModel, run.adapter.record.id);
-                const fallback = contextSample(used, windowTokens);
-                if (fallback !== undefined) {
-                  this.recordContext(threadId, run, { ...fallback, adapterId: run.adapter.record.id, at: event.at ?? new Date().toISOString() });
-                }
-              }
-            }
           }
           if (event.kind === 'log') {
             const ctx = contextFromData(event.data);

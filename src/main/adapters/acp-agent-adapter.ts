@@ -694,7 +694,8 @@ export class AcpAgentAdapter extends GatedAgentAdapter {
             reasoningTokens: n('thoughtTokens'), totalTokens: n('totalTokens'), ...(model ? { model } : {}),
           } });
           if (!sawContextUpdate) {
-            const used = n('totalTokens') ?? (n('inputTokens') !== undefined || n('outputTokens') !== undefined ? (n('inputTokens') ?? 0) + (n('outputTokens') ?? 0) : undefined);
+            // Only use explicit context-occupancy fields; totalTokens is cumulative turn spend.
+            const used = n('contextTokens') ?? n('contextUsed') ?? n('used');
             if (used !== undefined && used > 0) {
               const context = contextSample(used, n('contextWindow') ?? n('size') ?? knownContextWindow(model, this.record.id));
               if (context !== undefined) live.events.push('log', { context, source: name });

@@ -70,13 +70,14 @@ describe('context usage from agent CLIs', () => {
     expect(JSON.stringify(events)).not.toContain('"cost"');
   }, 20_000);
 
-  it('emits Claude context usage per request and pairs the last one with the window from the result', async () => {
+  it('emits Claude context usage per main-thread request, ignores subagent events, and pairs the last one with the window from the result', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'conductor-claude-ctx-'));
     dirs.push(dir);
     const script = join(dir, 'claude.mjs');
     writeFileSync(script, String.raw`
 const out = (event) => process.stdout.write(JSON.stringify(event) + '\n');
 out({ type: 'assistant', message: { usage: { input_tokens: 5, cache_read_input_tokens: 1000, output_tokens: 20 }, content: [{ type: 'text', text: 'Step one.' }] } });
+out({ type: 'assistant', parent_tool_use_id: 'toolu_subagent_1', message: { usage: { input_tokens: 10, cache_read_input_tokens: 200, output_tokens: 15 }, content: [{ type: 'text', text: 'Subagent work.' }] } });
 out({ type: 'assistant', message: { usage: { input_tokens: 5, cache_read_input_tokens: 1000, output_tokens: 20 }, content: [{ type: 'text', text: ' Same request.' }] } });
 out({ type: 'assistant', message: { usage: { input_tokens: 5, cache_read_input_tokens: 3000, output_tokens: 40 }, content: [{ type: 'text', text: ' Done.' }] } });
 out({ type: 'result', subtype: 'success', is_error: false, result: 'Done.', usage: { input_tokens: 15, cache_read_input_tokens: 5000, output_tokens: 80 },
@@ -123,16 +124,19 @@ out({ type: 'result', subtype: 'success', is_error: false, result: 'Done.', usag
     expect(codexContextUsage({ msg: { type: 'token_count', info: null } })).toBeUndefined();
   });
 
-  it('extracts Antigravity context usage from final usage with reported or fallback window', () => {
-    expect(agyContextUsage({ input_tokens: 15_000, output_tokens: 1_200, total_tokens: 16_200 }, 'gemini-3-pro'))
+  it('extracts Antigravity context usage only from explicit context-occupancy fields', () => {
+    expect(agyContextUsage({ context_tokens: 16_200 }, 'gemini-3-pro'))
       .toEqual({ usedTokens: 16_200, windowTokens: 1_000_000 });
-    expect(agyContextUsage({ input_tokens: 5_000, output_tokens: 500, context_window: 500_000 }, 'gemini-3-pro'))
+    expect(agyContextUsage({ context_used: 5_500, context_window: 500_000 }, 'gemini-3-pro'))
       .toEqual({ usedTokens: 5_500, windowTokens: 500_000 });
-    expect(agyContextUsage({ total_tokens: 0 }, 'gemini-3-pro')).toBeUndefined();
+    // Cumulative/per-step turn spend must not be reported as context-window occupancy.
+    expect(agyContextUsage({ input_tokens: 15_000, output_tokens: 1_200, total_tokens: 16_200 }, 'gemini-3-pro'))
+      .toBeUndefined();
+    expect(agyContextUsage({ context_tokens: 0 }, 'gemini-3-pro')).toBeUndefined();
     expect(agyContextUsage(null, 'gemini-3-pro')).toBeUndefined();
   });
 
-  it('falls back to reply.usage for ACP agents that omit usage_update', async () => {
+  it('does not treat cumulative reply.usage.totalTokens as context usage for ACP agents', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'conductor-acp-fallback-ctx-'));
     dirs.push(dir);
     const script = join(dir, 'agent.mjs');
@@ -167,7 +171,7 @@ process.stdin.on('data', (chunk) => {
     for await (const event of adapter.stream(handle)) events.push(event);
     expect((await adapter.await(handle)).status).toBe('succeeded');
     const contexts = events.filter((e) => e.kind === 'log').map((e) => contextFromData(e.data)).filter((c) => c !== undefined);
-    expect(contexts).toEqual([{ usedTokens: 8500, windowTokens: 200_000 }]);
+    expect(contexts).toEqual([]);
   }, 20_000);
 });
 

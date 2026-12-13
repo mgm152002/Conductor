@@ -455,13 +455,16 @@ export class AntigravityAdapter extends GatedAgentAdapter {
   }
 }
 
-/** Context-window usage from an Antigravity usage payload. */
+/**
+ * Context-window occupancy from an Antigravity usage payload.
+ * Only uses explicit context-occupancy fields; cumulative/per-step billed
+ * `input_tokens` / `output_tokens` / `total_tokens` reflect turn spend rather
+ * than current context fullness and would make the meter jump up and down.
+ */
 export function agyContextUsage(usage: Json | null, model?: string): ContextSample | undefined {
   if (usage === null) return undefined;
   const n = (key: string): number | undefined => (typeof usage[key] === 'number' && Number.isFinite(usage[key]) ? usage[key] as number : undefined);
-  const input = n('input_tokens');
-  const output = n('output_tokens');
-  const used = n('total_tokens') ?? (input !== undefined || output !== undefined ? (input ?? 0) + (output ?? 0) : undefined);
+  const used = n('context_tokens') ?? n('context_used') ?? n('used_tokens');
   if (used === undefined || used <= 0) return undefined;
   const window = n('context_window') ?? n('window_tokens') ?? n('max_context_tokens') ?? knownContextWindow(model, 'antigravity');
   return contextSample(used, window);

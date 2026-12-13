@@ -6,7 +6,7 @@ import type { ManagedStorage } from '../storage/managed-storage';
 import { MAX_VIEWABLE_BYTES, type FileBytes } from '@shared/file-preview';
 import { fileMimeType } from '../artifacts/file-preview';
 import type { ArtifactPreview, ArtifactSummary, ContextUsage, LimitWait, TaskDetails, TaskVerification } from '@shared/task-view';
-import { contextFromEvent, contextSample, knownContextWindow } from '@shared/context-usage';
+import { contextFromEvent, knownContextWindow } from '@shared/context-usage';
 import type { Task, TaskEvent, TaskStep } from '@shared/domain';
 import { redact } from '../ipc/redaction';
 import { taskUsage } from '../usage/usage';
@@ -170,27 +170,6 @@ export class TaskQueries {
         if (usage.windowTokens !== undefined) { latest = { ...latest, windowTokens: usage.windowTokens }; break; }
       }
       if (latest?.windowTokens !== undefined) break;
-    }
-
-    if (latest === undefined) {
-      const placeholders = activeIds.map(() => '?').join(',');
-      const row = this.store.db.prepare(
-        `SELECT task_id, adapter_id, model, input_tokens, output_tokens, total_tokens, updated_at
-         FROM agent_usage WHERE task_id IN (${placeholders})
-         ORDER BY updated_at DESC, rowid DESC LIMIT 1`,
-      ).get(...activeIds) as {
-        task_id: string; adapter_id: string; model: string | null;
-        input_tokens: number; output_tokens: number; total_tokens: number; updated_at: string;
-      } | undefined;
-      if (row !== undefined) {
-        const used = row.total_tokens > 0 ? row.total_tokens : row.input_tokens + row.output_tokens;
-        const sample = used > 0 ? contextSample(used) : undefined;
-        if (sample !== undefined) {
-          latest = { ...sample, adapterId: row.adapter_id, at: row.updated_at };
-          latestTaskId = row.task_id;
-          latestModel = row.model ?? undefined;
-        }
-      }
     }
 
     if (latest !== undefined && latest.windowTokens === undefined) {

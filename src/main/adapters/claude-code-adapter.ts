@@ -416,11 +416,16 @@ export class ClaudeCodeAdapter extends GatedAgentAdapter {
       }
       if (event['type'] === 'assistant') {
         // Per-request usage: how full the context window is right now.
-        const used = claudeContextUsed(obj(event['message']));
-        if (used !== undefined && used !== contextUsed) {
-          contextUsed = used;
-          const context = contextSample(used);
-          if (context !== undefined) live.events.push('log', { context, source: 'Claude Code' });
+        // Ignore subagent messages (parent_tool_use_id != null) so a subagent's
+        // smaller fresh context does not overwrite the main thread's occupancy.
+        const isSubagent = event['parent_tool_use_id'] !== undefined && event['parent_tool_use_id'] !== null;
+        if (!isSubagent) {
+          const used = claudeContextUsed(obj(event['message']));
+          if (used !== undefined && used !== contextUsed) {
+            contextUsed = used;
+            const context = contextSample(used);
+            if (context !== undefined) live.events.push('log', { context, source: 'Claude Code' });
+          }
         }
         const content = Array.isArray(obj(event['message'])?.['content']) ? obj(event['message'])!['content'] as unknown[] : [];
         for (const raw of content) {
