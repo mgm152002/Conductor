@@ -207,13 +207,13 @@ describe('GitHubService.refreshPrs', () => {
     execFileSync('git', ['-C', root!, 'remote', 'add', 'origin', 'git@github.com:acme/widgets.git']);
     await service.connect(project.id, 'ghp_test_token');
     apiPrs.push(
-      { number: 11, html_url: 'https://github.com/acme/widgets/pull/11', title: 'Thread PR', state: 'open', merged_at: null, head: { ref: worktreeBranch(taskId) } },
-      { number: 10, html_url: 'https://github.com/acme/widgets/pull/10', title: 'External PR', state: 'closed', merged_at: '2026-01-02T00:00:00Z', head: { ref: 'feature/manual' } },
+      { number: 11, html_url: 'https://github.com/acme/widgets/pull/11', title: 'Thread PR', state: 'open', merged_at: null, created_at: '2026-01-03T00:00:00Z', updated_at: '2026-01-04T00:00:00Z', head: { ref: worktreeBranch(taskId) } },
+      { number: 10, html_url: 'https://github.com/acme/widgets/pull/10', title: 'External PR', state: 'closed', merged_at: '2026-01-02T00:00:00Z', created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-02T00:00:00Z', head: { ref: 'feature/manual' } },
     );
     const prs = await service.refreshPrs(project.id);
     expect(prs.map((pr) => pr.number)).toEqual([11, 10]);
-    expect(prs[0]).toMatchObject({ threadKey: taskId, threadTitle: 'Fix the thing', state: 'open' });
-    expect(prs[1]).toMatchObject({ threadKey: '', state: 'merged' });
+    expect(prs[0]).toMatchObject({ threadKey: taskId, threadTitle: 'Fix the thing', state: 'open', createdAt: '2026-01-03T00:00:00Z', updatedAt: '2026-01-04T00:00:00Z' });
+    expect(prs[1]).toMatchObject({ threadKey: '', state: 'merged', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-02T00:00:00Z' });
     const rootRow = s.db.prepare('SELECT pr_number, pr_state FROM tasks WHERE id = ?').get(taskId) as { pr_number: number; pr_state: string };
     expect(rootRow).toEqual({ pr_number: 11, pr_state: 'open' });
   });

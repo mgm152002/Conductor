@@ -1000,5 +1000,21 @@ textarea.desk-input {
 }
 .desk-editor .cm-editor { height: 100%; font-size: 12px; }
 .desk-editor .cm-scroller { overflow: auto; }
+::highlight(thread-find) {
+  background-color: rgba(250, 204, 21, 0.42);
+  color: inherit;
+}
+::highlight(thread-find-current) {
+  background-color: rgba(249, 115, 22, 0.82);
+  color: #ffffff;
+}
+.dark ::highlight(thread-find) {
+  background-color: rgba(250, 204, 21, 0.34);
+  color: inherit;
+}
+.dark ::highlight(thread-find-current) {
+  background-color: rgba(249, 115, 22, 0.88);
+  color: #ffffff;
+}
 html[data-reduce-motion] *, html[data-reduce-motion] *::before, html[data-reduce-motion] *::after { animation-duration:0s!important;transition:none!important;scroll-behavior:auto!important; }
 html[data-contrast] { --muted-foreground:var(--foreground); --border:color-mix(in srgb, var(--foreground) 35%, transparent); }

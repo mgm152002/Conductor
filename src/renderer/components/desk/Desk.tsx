@@ -15,6 +15,13 @@ import { MenuSelect } from '../ui/MenuSelect';
 import { SideThread } from './SideThread';
 import { isDelegationActive } from '@shared/delegation';
 import { useDelegations } from '../../hooks/useDelegations';
+import {
+  applyThreadHighlights,
+  clearThreadHighlights,
+  findThreadMatches,
+  scrollMatchIntoView,
+  type FindMatch,
+} from '../../lib/thread-find';
 import type { ContextItem } from '../chat/drafting';
 import type { ReviewTarget } from './Reviews';
 const Editor=lazy(()=>import('./Editor'));
@@ -61,8 +68,10 @@ export function Desk({task,turns,children,header,details}:{task:Task;turns:Task[
   }
   const [find,showFind]=useState(false);
   const [query,search]=useState('');
-  const [matches,setMatches]=useState<HTMLElement[]>([]);
+  const [matches,setMatches]=useState<FindMatch[]>([]);
   const [position,jump]=useState(0);
+  const conversationRef=useRef<HTMLDivElement|null>(null);
+  const findInputRef=useRef<HTMLInputElement|null>(null);
   const [quote,setQuote]=useState('');
   const showDetails=usePreferences(s=>s.showDetails);
   const title=usePreferences(s=>s.title);
@@ -162,7 +171,10 @@ export function Desk({task,turns,children,header,details}:{task:Task;turns:Task[
   },[title,turns,task.objective,task.state]);
   useEffect(()=>{
     function command(action:string){
-      if(action==='find')showFind(v=>!v);
+      if(action==='find'){
+        showFind(true);
+        requestAnimationFrame(()=>{findInputRef.current?.focus();findInputRef.current?.select();});
+      }
       else if(action==='terminal'&&local){showTerminal(v=>!v);maximize(null);}
       else if(Object.hasOwn(tabs,action))toggle(action as Tab);
     }
@@ -193,17 +205,53 @@ export function Desk({task,turns,children,header,details}:{task:Task;turns:Task[
     return ()=>{document.removeEventListener('conductor:open-context',reopen);document.removeEventListener('conductor:side',side);window.removeEventListener('keydown',key);document.removeEventListener('conductor:tool',run);};
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[local]);
+  const trimmedQuery=query.trim();
   useEffect(()=>{
-    if(!find||!query){setMatches([]);return;}
-    const found=Array.from(document.querySelectorAll<HTMLElement>('[data-turn]')).filter(el=>el.textContent?.toLowerCase().includes(query.toLowerCase()));
-    setMatches(found);jump(0);
-  },[query,find,turns]);
+    if(!find||!trimmedQuery){
+      setMatches([]);
+      jump(0);
+      clearThreadHighlights();
+      return;
+    }
+    const container=conversationRef.current;
+    if(!container){
+      setMatches([]);
+      clearThreadHighlights();
+      return;
+    }
+    const scan=(resetPosition:boolean)=>{
+      const found=findThreadMatches(container,trimmedQuery);
+      setMatches(found);
+      jump(prev=>resetPosition?0:found.length===0?0:Math.min(prev,found.length-1));
+    };
+    scan(true);
+    let frame:number|null=null;
+    const observer=typeof MutationObserver!=='undefined'
+      ? new MutationObserver(()=>{
+          if(frame!==null)return;
+          frame=requestAnimationFrame(()=>{
+            frame=null;
+            scan(false);
+          });
+        })
+      : null;
+    observer?.observe(container,{childList:true,subtree:true,characterData:true});
+    return ()=>{
+      observer?.disconnect();
+      if(frame!==null)cancelAnimationFrame(frame);
+      clearThreadHighlights();
+    };
+  },[trimmedQuery,find,turns,taskId]);
   useEffect(()=>{
-    const el=matches[position];
-    if(!el)return;
-    el.scrollIntoView({block:'start'});el.classList.add('ring-1','ring-ring','rounded-lg');
-    return ()=>{el.classList.remove('ring-1','ring-ring','rounded-lg');};
-  },[matches,position]);
+    if(!find||!trimmedQuery||matches.length===0){
+      clearThreadHighlights();
+      return;
+    }
+    const activeIndex=Math.min(position,matches.length-1);
+    applyThreadHighlights(matches,activeIndex);
+    scrollMatchIntoView(matches[activeIndex]);
+    return ()=>{clearThreadHighlights();};
+  },[find,trimmedQuery,matches,position]);
   const step=(delta:number)=>{if(matches.length)jump(n=>(n+delta+matches.length)%matches.length);};
   const expand=(which:'right'|'bottom')=><Tool label={max?'Restore size':'Maximize'} icon={max?Minimize2:Maximize2} click={()=>maximize(max?null:which)}/>;
   const panel=tab!==null;
@@ -223,12 +271,12 @@ export function Desk({task,turns,children,header,details}:{task:Task;turns:Task[
       <span className="mx-0.5 h-4 w-px shrink-0 bg-border/80" aria-hidden="true"/>
       {(Object.keys(tabs) as Tab[]).filter(t=>local||t==='side').map(t=><Tool key={t} label={tabs[t][1]} icon={tabs[t][0]} active={tab===t} click={()=>toggle(t)}>{tabs[t][1]}{t==='subagents'&&subagentCount>0?<span className={cn('ml-0.5 inline-flex items-center gap-1 rounded-full px-1.5 py-px text-[10px] font-semibold leading-tight tabular-nums',subagentAttention>0?'bg-amber-500/15 text-amber-600 dark:text-amber-300':subagentRunning?'bg-sky-500/12 text-sky-600 dark:text-sky-300':'bg-muted text-muted-foreground')}>{subagentRunning&&subagentAttention===0?<span className="size-1.5 animate-pulse rounded-full bg-sky-500 dark:bg-sky-400" aria-hidden="true" />:null}{subagentCount}</span>:null}</Tool>)}
     </div>
-    {find&&<div className="desk-bar"><input autoFocus className="flex-1" placeholder="Find a message…" value={query} onChange={e=>search(e.target.value)} onKeyDown={e=>{if(e.key==='Escape')showFind(false);if(e.key==='Enter')step(e.shiftKey?-1:1);}}/>
+    {find&&<div className="desk-bar"><input ref={findInputRef} autoFocus className="flex-1" placeholder="Find in thread…" value={query} onChange={e=>search(e.target.value)} onKeyDown={e=>{if(e.key==='Escape')showFind(false);if(e.key==='Enter')step(e.shiftKey?-1:1);}}/>
       <span className="px-1 text-[11px] tabular-nums text-muted-foreground">{matches.length?position+1:0} / {matches.length}</span>
       <Tool label="Previous result" icon={ChevronUp} click={()=>step(-1)}/><Tool label="Next result" icon={ChevronDown} click={()=>step(1)}/><Tool label="Close search" icon={X} click={()=>showFind(false)}/></div>}
     <div className="relative flex min-h-0 flex-1">
       <div className={cn('relative min-w-0 flex-1 flex-col',max==='right'?'hidden':'flex')}>
-        <div data-area="conversation" className={cn('thread-layout relative min-h-0 flex-1 flex-col',max==='bottom'?'hidden':'flex')} onMouseUp={()=>{
+        <div ref={conversationRef} data-area="conversation" data-find-active={find&&trimmedQuery?'true':undefined} className={cn('thread-layout relative min-h-0 flex-1 flex-col',max==='bottom'?'hidden':'flex')} onMouseUp={()=>{
           const selection=window.getSelection();const text=selection?.toString().trim();
           const turn=selection?.anchorNode?.parentElement?.closest<HTMLElement>('[data-turn]');
           setQuote(text&&turn?'[Turn '+turn.dataset.turn+']\n> '+text.replaceAll('\n','\n> ')+'\n':'');
@@ -252,7 +300,7 @@ export function Desk({task,turns,children,header,details}:{task:Task;turns:Task[
         </div>
         <Suspense fallback={<div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">Opening…</div>}>
           {[...mounted].map(t=><div key={t} className={cn('min-h-0 flex-1',t!==tab&&'hidden')}>
-            {t==='subagents'?<SubagentsPanel selectedId={selectedSubagent} onSelect={setSelectedSubagent} onRefresh={refreshDelegations}>{lineage.children}</SubagentsPanel>:t==='reviews'?<Reviews workspaceId={task.workspaceId} review={review}/>:t==='files'?<Editor taskId={taskId} review={review} reveal={reveal}/>:t==='git'?<GitPanel taskId={taskId} review={review}/>:t==='side'?<SideThread parent={task} draft={sideDraft}/>:<Browser taskId={taskId} active={tab==='browser'&&max!=='bottom'} request={request}/>}
+            {t==='subagents'?<SubagentsPanel selectedId={selectedSubagent} onSelect={setSelectedSubagent} onRefresh={refreshDelegations}>{lineage.children}</SubagentsPanel>:t==='reviews'?<Reviews workspaceId={task.workspaceId} active={tab==='reviews'} review={review}/>:t==='files'?<Editor taskId={taskId} review={review} reveal={reveal}/>:t==='git'?<GitPanel taskId={taskId} review={review}/>:t==='side'?<SideThread parent={task} draft={sideDraft}/>:<Browser taskId={taskId} active={tab==='browser'&&max!=='bottom'} request={request}/>}
           </div>)}
         </Suspense>
         {line&&<div className="flex flex-col gap-2 border-t border-border bg-surface/60 p-2.5 text-xs">

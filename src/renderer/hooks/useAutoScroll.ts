@@ -45,6 +45,7 @@ export function useAutoScroll({ resetKey, threshold = 80 }: AutoScrollOptions): 
   const pinNow = useCallback(() => {
     const el = ref.current;
     if (el === null || !stick.current) return;
+    if (el.closest('[data-find-active="true"]') !== null) return;
     const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
     if (Math.abs(el.scrollTop - maxScrollTop) > 0.5) {
       programmaticScroll.current = true;

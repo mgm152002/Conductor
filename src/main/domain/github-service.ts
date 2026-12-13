@@ -473,7 +473,16 @@ export class GitHubService {
    */
   async refreshPrs(workspaceId: string): Promise<PullRequestRecord[]> {
     const { repo, token } = await this.requireConnection(workspaceId);
-    interface ApiPr { number: number; html_url: string; title: string; state: string; merged_at?: string | null; head?: { ref?: string } }
+    interface ApiPr {
+      number: number;
+      html_url: string;
+      title: string;
+      state: string;
+      merged_at?: string | null;
+      created_at?: string;
+      updated_at?: string;
+      head?: { ref?: string };
+    }
     const all: ApiPr[] = [];
     for (let page = 1; page <= 5; page += 1) {
       const batch = await this.api<ApiPr[]>(token, `/repos/${repo.fullName}/pulls?state=all&per_page=100&page=${page}&sort=updated&direction=desc`);
@@ -486,20 +495,22 @@ export class GitHubService {
       .all(workspaceId) as { id: string }[];
     const threadByBranch = new Map(roots.map((row) => [worktreeBranch(row.id), row.id]));
     const knownThreads = new Map(this.listPrs(workspaceId).map((pr) => [pr.number, pr.threadKey]));
+    const now = new Date().toISOString();
     for (const pr of all) {
       const branch = pr.head?.ref ?? '';
       const threadKey = knownThreads.get(pr.number) ?? threadByBranch.get(branch) ?? '';
-      const now = new Date().toISOString();
+      const createdAt = pr.created_at ?? now;
+      const updatedAt = pr.updated_at ?? pr.created_at ?? now;
       const state = pullRequestState(pr);
       const existing = this.deps.store.db.prepare('SELECT * FROM github_pull_requests WHERE workspace_id = ? AND number = ?')
         .get(workspaceId, pr.number) as PrRow | undefined;
       if (existing !== undefined) {
         this.deps.store.db.prepare('UPDATE github_pull_requests SET url = ?, title = ?, branch = ?, state = ?, thread_key = CASE WHEN thread_key = \'\' THEN ? ELSE thread_key END, root_task_id = CASE WHEN root_task_id = \'\' THEN ? ELSE root_task_id END, updated_at = ? WHERE id = ?')
-          .run(pr.html_url, pr.title, branch, state, threadKey, threadKey, now, existing.id);
+          .run(pr.html_url, pr.title, branch, state, threadKey, threadKey, updatedAt, existing.id);
       } else {
         this.deps.store.db.prepare(
           'INSERT INTO github_pull_requests (id, workspace_id, thread_key, root_task_id, number, url, title, branch, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        ).run(randomUUID(), workspaceId, threadKey, threadKey, pr.number, pr.html_url, pr.title, branch, state, now, now);
+        ).run(randomUUID(), workspaceId, threadKey, threadKey, pr.number, pr.html_url, pr.title, branch, state, createdAt, updatedAt);
       }
       if (threadKey !== '') {
         this.deps.store.db.prepare('UPDATE tasks SET pr_number = ?, pr_url = ?, pr_state = ? WHERE id = ?')
