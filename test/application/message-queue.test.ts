@@ -1,3 +1,6 @@
+import {AttachmentService} from '@main/attachments/attachment-service';
+import {DiskManagedStorage} from '@main/storage/managed-storage';
+import {readFileSync} from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -51,6 +54,7 @@ let machine: TaskStateMachine;
 let runner: TaskRunner;
 let adapter: GatedAdapter;
 let root: string;
+let attachments:AttachmentService;
 
 beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), 'conductor-queue-'));
@@ -66,7 +70,8 @@ beforeEach(async () => {
   const orchestrator = new Orchestrator(store, machine, workspaces, canceller, audit, { registry, permissions, emitter: events, maxStepRetries: 0 });
   adapter = new GatedAdapter();
   registry.register(adapter);
-  runner = new TaskRunner({ store, orchestrator, stateMachine: machine, permissions, registry, audit, emitter: events });
+  attachments=new AttachmentService(store,new DiskManagedStorage(join(root,"blobs")));
+  runner = new TaskRunner({ attachments,store, orchestrator, stateMachine: machine, permissions, registry, audit, emitter: events });
 });
 afterEach(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
 
@@ -129,4 +134,41 @@ describe('steer & queue while a task is working', () => {
     adapter.release();
     await runner.waitForIdle(task.id);
   });
+});
+
+it('edits pending messages in place and can send an edited message immediately',async()=>{
+  const task=await runner.create({workspaceId,objective:'Original'});
+  await until(()=>adapter.started===1);
+  const entry=await runner.enqueueMessage({taskId:task.id,objective:'Draft',mode:'queue'});
+  await runner.editQueuedMessage(entry.id,'Revised',false);
+  expect(runner.listQueuedMessages(task.id)[0]).toMatchObject({id:entry.id,objective:'Revised',mode:'queue'});
+  expect(adapter.cancelled).toBe(0);
+  await runner.editQueuedMessage(entry.id,'Send now',true);
+  await until(()=>adapter.started===2);
+  // Both the canceller and executor cleanup may notify the same session.
+  expect(machine.getTask(task.id)?.state).toBe('CANCELLED');
+  expect(runner.listQueuedMessages(task.id)).toEqual([]);
+  const created=store.db.prepare("SELECT id FROM tasks WHERE objective='Send now'").get() as {id:string};
+  expect(machine.getTask(created.id)?.parentTaskId).toBe(task.id);
+  await expect(runner.editQueuedMessage(entry.id,'Stale',false)).rejects.toThrow(/no longer waiting/);
+  adapter.release();await runner.waitForIdle(created.id);
+});
+
+it('delivers only the edited queue attachments and keeps question copies separate',async()=>{
+  const ingest=async(name:string)=>(await attachments.ingestBytes({name,bytes:new TextEncoder().encode(name),mimeType:'text/plain'})).attachments[0]!;
+  const task=await runner.create({workspaceId,objective:'First'});
+  await until(()=>adapter.started===1);
+  const original=await ingest('before.txt'),replacement=await ingest('after.txt'),answer=await ingest('answer.txt');
+  const queued=await runner.enqueueMessage({taskId:task.id,objective:'Draft',mode:'queue',attachmentIds:[original.id]});
+  await runner.editQueuedMessage(queued.id,'Revised',false,[replacement.id]);
+  expect(runner.listQueuedMessages(task.id)[0]?.attachments).toEqual([replacement]);
+  const copies=attachments.answerFiles({taskId:task.id},join(root,'answers'),[answer.id]);
+  expect(readFileSync(copies.get(answer.id)!,'utf8')).toBe('answer.txt');
+  expect(()=>attachments.answerFiles({taskId:task.id},join(root,'answers'),[answer.id])).toThrow();
+  adapter.release();
+  await until(()=>adapter.started===2);
+  const created=store.db.prepare("SELECT id FROM tasks WHERE objective='Revised'").get() as {id:string};
+  expect(attachments.listTask(created.id).map(a=>a.id)).toEqual([replacement.id]);
+  expect(attachments.listTask(task.id).map(a=>a.id)).toEqual([answer.id]);
+  adapter.release();await runner.waitForIdle(created.id);
 });

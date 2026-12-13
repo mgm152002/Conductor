@@ -95,6 +95,8 @@ export default defineConfig(({ mode }) => {
       },
       build: {
         outDir: 'out/renderer',
+        // Local font files must stay under the self-only font policy.
+        assetsInlineLimit: (file) => /\.(woff2?|ttf)$/.test(file) ? false : undefined,
         rollupOptions: {
           input: { index: resolve(__dirname, 'src/renderer/index.html') },
           output: {

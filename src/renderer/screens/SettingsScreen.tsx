@@ -1,11 +1,12 @@
 import { useMemo, useState, type ComponentType } from 'react';
 import { Navigate, useNavigate, useParams } from 'react-router-dom';
 import {
-  BotIcon, CodeXmlIcon, GitBranchIcon, GlobeIcon, KeyRoundIcon, LayoutTemplateIcon, PaletteIcon, PlugIcon, RefreshCwIcon, SearchIcon, ServerIcon, ShieldIcon, SparklesIcon, XIcon,
+  BotIcon, CodeXmlIcon, MicIcon, GitBranchIcon, GlobeIcon, KeyRoundIcon, LayoutTemplateIcon, PaletteIcon, PlugIcon, RefreshCwIcon, SearchIcon, ServerIcon, ShieldIcon, SparklesIcon, XIcon,
   type LucideIcon,
 } from 'lucide-react';
 import { AgentModels } from '../components/settings/AgentModels';
 import { AppearanceSettings } from '../components/settings/AppearanceSettings';
+import { DictationSettings } from '../components/settings/DictationSettings';
 import { BrowserSettings } from '../components/settings/BrowserSettings';
 import { ExecutionSettings } from '../components/settings/ExecutionSettings';
 import { GitHubSettings } from '../components/settings/GitHubSettings';
@@ -20,6 +21,7 @@ import { AppRouteModal, AppRouteModalClose } from '../components/ui/AppRouteModa
 import { Kbd } from '../components/ui/primitives';
 import { cn } from '../lib/cn';
 import { SecretsPanel } from './SecretsScreen';
+import { isMessageKey, useT, type Translate } from '../lib/i18n';
 
 // Settings, laid out as a settings modal: a
 // grouped navigation with search at the left, a "Settings / Section" header,
@@ -34,14 +36,27 @@ interface SettingsPageDef {
   Component: ComponentType;
 }
 
+/** A page's nav label / title in the active language (English label as fallback). */
+function pageLabel(t: Translate, page: Pick<SettingsPageDef, 'id' | 'label'>): string {
+  const key = `settings.page.${page.id}`;
+  return isMessageKey(key) ? t(key) : page.label;
+}
+
+function groupHeading(t: Translate, heading: string): string {
+  const key = `settings.group.${heading.toLowerCase()}`;
+  return isMessageKey(key) ? t(key) : heading;
+}
+
 const wrapped = (title: string, Body: ComponentType, card = true): ComponentType => function Section() {
-  return <SettingsSection title={title}>{card ? <SettingsGroup><Body /></SettingsGroup> : <Body />}</SettingsSection>;
+  const t = useT();
+  const { section } = useParams();
+  return <SettingsSection title={section !== undefined ? pageLabel(t, { id: section, label: title }) : title}>{card ? <SettingsGroup><Body /></SettingsGroup> : <Body />}</SettingsSection>;
 };
 
 const GROUPS: Array<{ heading?: string; pages: SettingsPageDef[] }> = [
   {
     pages: [
-      { id: 'appearance', label: 'Appearance', Icon: PaletteIcon, keywords: 'theme dark light color scheme', Component: AppearanceSettings },
+      { id: 'appearance', label: 'Appearance', Icon: PaletteIcon, keywords: 'theme dark light color scheme language locale diagnostics database maintenance policy', Component: AppearanceSettings },
       { id: 'visual-templates', label: 'Visual templates', Icon: LayoutTemplateIcon, keywords: 'visual diagram template svg json uml flowchart architecture sequence timeline', Component: VisualTemplatesSettings },
       { id: 'execution', label: 'Execution & data', Icon: ShieldIcon, keywords: 'permissions consent data delete privacy', Component: ExecutionSettings },
       { id: 'updates', label: 'Updates', Icon: RefreshCwIcon, keywords: 'update upgrade version release download install', Component: UpdateSettings },
@@ -50,8 +65,9 @@ const GROUPS: Array<{ heading?: string; pages: SettingsPageDef[] }> = [
   {
     heading: 'Agents',
     pages: [
-      { id: 'models', label: 'Agent models', Icon: BotIcon, keywords: 'model fallback default codex claude', Component: wrapped('Agent models', AgentModels, false) },
+      { id: 'models', label: 'Agent models', Icon: BotIcon, keywords: 'model fallback default codex claude account profile', Component: wrapped('Agent models', AgentModels, false) },
       { id: 'proactive', label: 'Proactive mode', Icon: SparklesIcon, keywords: 'learn style preferences skills interview', Component: ProactiveSettings },
+      { id: 'dictation', label: 'Dictation', Icon: MicIcon, keywords: 'voice microphone speech transcription whisper words language', Component: wrapped('Dictation', DictationSettings) },
       { id: 'browser', label: 'Browser', Icon: GlobeIcon, keywords: 'chrome cloud sandbox selenium profile', Component: wrapped('Browser', BrowserSettings) },
       { id: 'secrets', label: 'Secrets', Icon: KeyRoundIcon, keywords: 'password keychain api key token credential', Component: SecretsPanel },
     ],
@@ -80,17 +96,18 @@ const ROW = 'flex h-8 w-full cursor-pointer items-center gap-2 overflow-hidden r
 const ACTIVE = 'bg-sidebar-row-active font-medium text-sidebar-foreground [&>svg]:text-sidebar-foreground';
 
 function SettingsNav({ current, onPick }: { current: string; onPick: (id: string) => void }): React.JSX.Element {
+  const t = useT();
   const [query, setQuery] = useState('');
   const results = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return q === '' ? [] : PAGES.filter((page) => `${page.label} ${page.keywords}`.toLowerCase().includes(q));
-  }, [query]);
+    return q === '' ? [] : PAGES.filter((page) => `${page.label} ${pageLabel(t, page)} ${page.keywords}`.toLowerCase().includes(q));
+  }, [query, t]);
   return (
     <nav aria-label="Settings sections" className="flex w-60 shrink-0 flex-col border-e border-border bg-sidebar text-sidebar-foreground max-md:w-14">
       <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overflow-x-hidden p-2">
         <label className="flex h-8 items-center gap-2 rounded-md px-2 py-1.5 text-sm font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground max-md:hidden">
           <SearchIcon className="size-4 shrink-0 text-sidebar-muted-foreground/80" />
-          <input value={query} onChange={(event) => { setQuery(event.target.value); }} placeholder="Search" aria-label="Search settings"
+          <input value={query} onChange={(event) => { setQuery(event.target.value); }} placeholder={t('settings.search')} aria-label="Search settings"
             onKeyDown={(event) => {
               if (event.key === 'Enter' && results[0] !== undefined) { onPick(results[0].id); setQuery(''); }
               if (event.key === 'Escape' && query !== '') { event.preventDefault(); event.stopPropagation(); setQuery(''); }
@@ -101,13 +118,13 @@ function SettingsNav({ current, onPick }: { current: string; onPick: (id: string
           ) : <Kbd>/</Kbd>}
         </label>
         {query.trim() !== '' ? (
-          results.length === 0 ? <p className="px-2 py-6 text-center text-xs text-sidebar-muted-foreground">No settings match.</p> : (
+          results.length === 0 ? <p className="px-2 py-6 text-center text-xs text-sidebar-muted-foreground">{t('settings.noMatch')}</p> : (
             <ul className="flex flex-col gap-0.5">
               {results.map((page) => (
                 <li key={page.id}>
                   <button type="button" className={cn(ROW, 'h-auto min-h-10 items-start')} onClick={() => { onPick(page.id); setQuery(''); }}>
                     <page.Icon />
-                    <span className="min-w-0 flex-1"><span className="block truncate text-sm font-medium text-sidebar-foreground">{page.label}</span></span>
+                    <span className="min-w-0 flex-1"><span className="block truncate text-sm font-medium text-sidebar-foreground">{pageLabel(t, page)}</span></span>
                   </button>
                 </li>
               ))}
@@ -117,13 +134,13 @@ function SettingsNav({ current, onPick }: { current: string; onPick: (id: string
           <div className="flex flex-col gap-4">
             {GROUPS.map((group, index) => (
               <div key={group.heading ?? index} className="flex flex-col gap-1">
-                {group.heading !== undefined ? <h3 className="px-2 text-xs font-medium text-sidebar-muted-foreground/80 max-md:sr-only">{group.heading}</h3> : null}
+                {group.heading !== undefined ? <h3 className="px-2 text-xs font-medium text-sidebar-muted-foreground/80 max-md:sr-only">{groupHeading(t, group.heading)}</h3> : null}
                 <ul className="flex flex-col gap-0.5">
                   {group.pages.map((page) => (
                     <li key={page.id}>
                       <button type="button" aria-current={current === page.id ? 'page' : undefined} onClick={() => { onPick(page.id); }} className={cn(ROW, current === page.id && ACTIVE)}>
                         <page.Icon />
-                        <span className="truncate max-md:sr-only">{page.label}</span>
+                        <span className="truncate max-md:sr-only">{pageLabel(t, page)}</span>
                       </button>
                     </li>
                   ))}
@@ -138,6 +155,7 @@ function SettingsNav({ current, onPick }: { current: string; onPick: (id: string
 }
 
 export function SettingsScreen({ onClose }: { onClose?: () => void }): React.JSX.Element {
+  const t = useT();
   const { section } = useParams();
   const navigate = useNavigate();
   const page = PAGES.find((item) => item.id === section);
@@ -150,9 +168,9 @@ export function SettingsScreen({ onClose }: { onClose?: () => void }): React.JSX
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <header className="flex h-12 shrink-0 items-center gap-3 border-b border-border ps-5 pe-2">
             <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-2 text-sm">
-              <span className="text-muted-foreground">Settings</span>
+              <span className="text-muted-foreground">{t('settings.title')}</span>
               <span aria-hidden className="text-muted-foreground/60">/</span>
-              <span className="truncate font-medium text-foreground">{page.label}</span>
+              <span className="truncate font-medium text-foreground">{pageLabel(t, page)}</span>
             </nav>
             <div className="ms-auto flex shrink-0 items-center gap-1"><AppRouteModalClose onClose={close} /></div>
           </header>

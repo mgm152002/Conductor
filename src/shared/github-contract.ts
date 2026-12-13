@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { Task } from './domain';
 
 // GitHub integration: each project (workspace) can be connected to the
 // GitHub repository its `origin` remote points at, using a personal access
@@ -140,6 +141,38 @@ export interface PullRequestCheck {
   status: string;
   conclusion: string | null;
   url?: string;
+  /** Check run id (for GitHub Actions this is also the job id). */
+  id?: number;
+  /** Slug of the app that reported the check, e.g. `github-actions`. */
+  app?: string;
+}
+
+/** A line comment for a GitHub review (`side` LEFT = old file, RIGHT = new file). */
+export interface PrLineComment {
+  path: string;
+  line: number;
+  side: 'LEFT' | 'RIGHT';
+  body: string;
+}
+
+/** Whether Conductor polls a PR in the background and posts changes to its thread. */
+export interface PrWatchStatus {
+  workspaceId: string;
+  number: number;
+  watching: boolean;
+  lastCheckedAt?: string;
+  lastError?: string;
+}
+
+/** The tail of a CI job log. */
+export interface CheckLog {
+  checkRunId: number;
+  name: string;
+  url?: string;
+  /** Last lines of the log (timestamps stripped). */
+  log: string;
+  lines: number;
+  truncated: boolean;
 }
 
 export interface PullRequestBundle {
@@ -151,9 +184,61 @@ export interface PullRequestBundle {
 }
 
 export type PrMergeMethod = 'merge' | 'squash' | 'rebase';
+
+/** A new GitHub repository created for a local project and pushed to. */
+export interface PublishResult {
+  repo: GitHubRepoRef;
+  url: string;
+  remote: string;
+  branch: string;
+  output: string;
+}
+
+/** A PR opened from one repository of a multi-repository thread. */
+export interface ThreadPrLink {
+  workspaceId: string;
+  threadKey: string;
+  repoName: string;
+  repoFullName: string;
+  number: number;
+  url: string;
+  title: string;
+  branch: string;
+  state: PullRequestState;
+}
+
+/** One layer of a PR stack: an open PR and the branch it targets. */
+export interface PrStackLayer {
+  number: number;
+  title: string;
+  url: string;
+  head: string;
+  base: string;
+  headSha: string;
+}
+
+export interface PrStackView {
+  /** Bottom first. */
+  layers: PrStackLayer[];
+  base: string;
+}
+
+/** Outcome of merging a stack bottom-up; stops at the first failure. */
+export interface StackMergeReport {
+  merged: number[];
+  retargeted: { number: number; base: string }[];
+  failed?: { number: number; error: string };
+}
+
+/** Outcome of rebasing local stack layers onto their parents. */
+export interface StackRebaseReport {
+  rebased: { number: number; branch: string; path: string }[];
+  failed?: { number: number; error: string };
+}
 export type PrReviewEvent = 'APPROVE' | 'REQUEST_CHANGES' | 'COMMENT';
 
 const WorkspaceId = z.string().trim().min(1).max(200);
+const RepoName = z.string().regex(/^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,99}$/);
 
 export const GITHUB_SCHEMAS = {
   'github.status': z.object({ workspaceId: WorkspaceId }).strict(),
@@ -191,6 +276,52 @@ export const GITHUB_SCHEMAS = {
     workspaceId: WorkspaceId, number: z.number().int().positive().max(1_000_000),
     state: z.enum(['open', 'closed']),
   }).strict(),
+  'github.prWatch': z.object({ workspaceId: WorkspaceId, number: z.number().int().positive().max(1_000_000) }).strict(),
+  'github.watchPr': z.object({ workspaceId: WorkspaceId, number: z.number().int().positive().max(1_000_000), watch: z.boolean() }).strict(),
+  'github.submitReviewComments': z.object({
+    workspaceId: WorkspaceId, number: z.number().int().positive().max(1_000_000),
+    comments: z.array(z.object({
+      path: z.string().trim().min(1).max(1000),
+      line: z.number().int().positive().max(10_000_000),
+      side: z.enum(['LEFT', 'RIGHT']),
+      body: z.string().trim().min(1).max(20_000),
+    }).strict()).min(1).max(100),
+    body: z.string().trim().max(20_000).optional(),
+    event: z.enum(['APPROVE', 'REQUEST_CHANGES', 'COMMENT']).optional(),
+  }).strict(),
+  'github.requestReviewers': z.object({
+    workspaceId: WorkspaceId, number: z.number().int().positive().max(1_000_000),
+    // GitHub logins: alphanumerics and single hyphens, at most 39 characters.
+    reviewers: z.array(z.string().trim().regex(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/)).min(1).max(15),
+  }).strict(),
+  'github.checkLogs': z.object({ workspaceId: WorkspaceId, checkRunId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict(),
+  'github.rerunCheck': z.object({ workspaceId: WorkspaceId, checkRunId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict(),
+  'github.workOnPr': z.object({ workspaceId: WorkspaceId, number: z.number().int().positive().max(1_000_000) }).strict(),
+  'github.publish': z.object({
+    workspaceId: WorkspaceId,
+    // GitHub repository names: letters, digits, `.`, `-`, `_`.
+    name: z.string().trim().regex(/^[A-Za-z0-9._-]{1,100}$/).refine((v) => v !== '.' && v !== '..'),
+    private: z.boolean(),
+    description: z.string().trim().max(350).optional(),
+    remote: z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/).optional(),
+    /** Repository of a multi-repository project; the project folder otherwise. */
+    repo: RepoName.optional(),
+  }).strict(),
+  'github.createRepoPr': z.object({ workspaceId: WorkspaceId, threadId: z.string().trim().min(1).max(200), repo: RepoName }).strict(),
+  'github.threadPrs': z.object({ workspaceId: WorkspaceId, threadId: z.string().trim().min(1).max(200) }).strict(),
+  'github.stacks': z.object({ workspaceId: WorkspaceId }).strict(),
+  'github.mergeStack': z.object({
+    workspaceId: WorkspaceId,
+    /** Layers bottom first, as shown; re-validated against GitHub before merging. */
+    numbers: z.array(z.number().int().positive().max(1_000_000)).min(2).max(30),
+    method: z.enum(['merge', 'squash', 'rebase']),
+  }).strict(),
+  'github.rebaseStack': z.object({
+    workspaceId: WorkspaceId,
+    numbers: z.array(z.number().int().positive().max(1_000_000)).min(2).max(30),
+    // Rewrites published branches (force-push with lease): the UI must confirm.
+    confirmed: z.literal(true),
+  }).strict(),
 } as const;
 
 export interface GitHubBridge {
@@ -216,4 +347,29 @@ export interface GitHubBridge {
   commentPr(input: { workspaceId: string; number: number; body: string }): Promise<PullRequestBundle>;
   reviewPr(input: { workspaceId: string; number: number; event: PrReviewEvent; body?: string }): Promise<PullRequestBundle>;
   setPrState(input: { workspaceId: string; number: number; state: 'open' | 'closed' }): Promise<PullRequestBundle>;
+  /** Persisted background-watch state of a PR. */
+  prWatch(input: { workspaceId: string; number: number }): Promise<PrWatchStatus>;
+  /** Start or stop watching a PR; changes are posted to its thread as follow-ups. */
+  watchPr(input: { workspaceId: string; number: number; watch: boolean }): Promise<PrWatchStatus>;
+  /** Post line comments as one GitHub review (event defaults to COMMENT). */
+  submitReviewComments(input: { workspaceId: string; number: number; comments: PrLineComment[]; body?: string; event?: PrReviewEvent }): Promise<PullRequestBundle>;
+  requestReviewers(input: { workspaceId: string; number: number; reviewers: string[] }): Promise<PullRequestBundle>;
+  /** Tail of a GitHub Actions job log for a check run. */
+  checkLogs(input: { workspaceId: string; checkRunId: number }): Promise<CheckLog>;
+  /** Re-run a check (GitHub Actions job re-run, or a check-run re-request for other apps). */
+  rerunCheck(input: { workspaceId: string; checkRunId: number }): Promise<void>;
+  /** Check out the PR head in a new worktree and start a Work thread linked to the PR. */
+  workOnPr(input: { workspaceId: string; number: number }): Promise<Task>;
+  /** Create a GitHub repository for the project (or one of its repositories), add it as a remote and push the current branch. */
+  publish(input: { workspaceId: string; name: string; private: boolean; description?: string; remote?: string; repo?: string }): Promise<PublishResult>;
+  /** Open a PR from one repository of a multi-repository thread. */
+  createRepoPr(input: { workspaceId: string; threadId: string; repo: string }): Promise<CreatePrResult>;
+  /** Every per-repository PR linked to a thread. */
+  threadPrs(input: { workspaceId: string; threadId: string }): Promise<ThreadPrLink[]>;
+  /** Stacks among the project's open PRs (a PR based on another PR's branch). */
+  stacks(workspaceId: string): Promise<PrStackView[]>;
+  /** Merge a stack bottom-up, retargeting each next layer; stops on the first failure. */
+  mergeStack(input: { workspaceId: string; numbers: number[]; method: PrMergeMethod }): Promise<StackMergeReport>;
+  /** Rebase each local layer onto its updated parent and force-push with lease. */
+  rebaseStack(input: { workspaceId: string; numbers: number[]; confirmed: true }): Promise<StackRebaseReport>;
 }

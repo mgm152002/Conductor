@@ -44,11 +44,11 @@ export class AgentQuestionBroker {
   }
 
   /** Apply the user's answers. Returns false when the question is no longer open. */
-  answer(id: string, answers: AgentQuestionAnswers): boolean {
+  answer(id: string, answers: AgentQuestionAnswers, visibleAnswers=answers): boolean {
     const waiter = this.waiting.get(id);
     if (waiter === undefined) return false;
     // Observers must never block or fail the agent's answer.
-    try { this.onAnswered?.(waiter.request, answers); } catch { /* best effort */ }
+    try { this.onAnswered?.(waiter.request, visibleAnswers); } catch { /* best effort */ }
     waiter.resolve(answers);
     return true;
   }

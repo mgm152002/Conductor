@@ -20,6 +20,7 @@ export const ATTACHMENT_KINDS = [
   'pdf',
   'docx',
   'doc',
+  'media',
   'archive',
   'unsupported',
 ] as const;
@@ -34,12 +35,14 @@ export const ATTACHMENT_KIND_LABELS: Readonly<Record<AttachmentKind, string>> = 
   pdf: 'PDF',
   docx: 'Word document',
   doc: 'Word document',
+  media:'Audio or video',
   archive: 'Zip archive',
   unsupported: 'Unsupported file',
 };
 
 /** How a preview is rendered in the UI. DOCX/DOC previews as Markdown. */
 export const ATTACHMENT_PREVIEW_FORMATS = [
+  'media',
   'image',
   'markdown',
   'pdf',
@@ -218,6 +221,7 @@ export interface UnsupportedAttachmentPreview extends AttachmentPreviewBase {
 }
 
 export type AttachmentPreview =
+  | (AttachmentPreviewBase & {format:'media';mimeType:string;dataBase64:string})
   | ImageAttachmentPreview
   | MarkdownAttachmentPreview
   | PdfAttachmentPreview

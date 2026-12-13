@@ -792,3 +792,19 @@ body {
 .dark .composer-glass {
   background: color-mix(in srgb, var(--card) 82%, transparent);
 }
+
+.desk-bar {
+  display:flex; align-items:center; flex-shrink:0; gap:.25rem;
+  padding:.25rem .5rem; font-size:12px; overflow-x:auto; white-space:nowrap;
+  border-bottom:1px solid var(--border); scrollbar-width:thin;
+}
+.desk-bar :is(button, select) { flex-shrink:0; cursor:pointer; border-radius:6px; padding:5px 7px; color:var(--muted-foreground); }
+.desk-bar :is(button,select):hover,.desk-bar [aria-pressed=true] { color:var(--foreground); background:var(--accent); }
+.desk-bar :disabled { opacity:.45; cursor:default; }
+.desk-bar input,.desk-input { min-width:0; background:var(--background); border:1px solid var(--border); padding:5px 8px; border-radius:6px; }
+.desk-bar input:focus, .desk-input:focus { outline:1px solid var(--ring); }
+.desk-bar :is(button,select):focus-visible {outline:1px solid var(--ring);}
+.desk-editor .cm-editor {height:100%;font-size:12px;}
+.desk-editor .cm-scroller {overflow:auto;}
+html[data-reduce-motion] *, html[data-reduce-motion] *::before, html[data-reduce-motion] *::after { animation-duration:0s!important;transition:none!important;scroll-behavior:auto!important; }
+html[data-contrast] { --muted-foreground:var(--foreground); --border:color-mix(in srgb, var(--foreground) 35%, transparent); }

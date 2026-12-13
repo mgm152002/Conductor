@@ -11,6 +11,9 @@ export interface ComposerSeed {
   text: string;
   attachment?: { name: string; markdown: string };
   issue?: { number: number };
+  /** From a prompt link: the agent to run and, optionally, its model. */
+  agentId?: string;
+  model?: string;
 }
 
 export type DetailsTab = 'plan' | 'checks' | 'files' | 'context' | 'activity';

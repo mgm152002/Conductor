@@ -170,6 +170,8 @@ interface TaskRow {
   pr_number?: number | null;
   pr_url?: string | null;
   pr_state?: string | null;
+  superseded_by?: string | null;
+  context_boundary?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -194,6 +196,8 @@ function rowToTask(row: TaskRow): Task {
     ...(row.pr_number ? { prNumber: row.pr_number } : {}),
     ...(row.pr_url ? { prUrl: row.pr_url } : {}),
     ...(row.pr_state === 'open' || row.pr_state === 'closed' || row.pr_state === 'merged' ? { prState: row.pr_state } : {}),
+    ...(typeof row.superseded_by === 'string' && row.superseded_by !== '' ? { supersededBy: row.superseded_by } : {}),
+    ...(row.context_boundary === 'clear' || row.context_boundary === 'compact' ? { contextBoundary: row.context_boundary } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -232,7 +236,8 @@ export class TaskStateMachine {
       .prepare(
         `SELECT id, workspace_id, objective, acceptance_criteria, state,
                 context_refs, recommended_next_action,
-                last_verified_checkpoint_id, thread_id, parent_task_id, title, pr_number, pr_url, pr_state, created_at, updated_at
+                last_verified_checkpoint_id, thread_id, parent_task_id, title, pr_number, pr_url, pr_state, created_at, updated_at,
+                json_extract(run_options, '$.supersededBy') AS superseded_by, json_extract(run_options, '$.contextBoundary') AS context_boundary
          FROM tasks WHERE id = ?`,
       )
       .get(taskId) as TaskRow | undefined;

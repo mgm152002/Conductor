@@ -110,6 +110,20 @@ interface RecalledContext {
 }
 
 type Json = Record<string, unknown>;
+import {screenshotRefs} from '@shared/screenshots';
+/**
+ * Combine reply text already streamed with a later stdout chunk. A final full
+ * reply replaces the streamed snapshot, even when the two differ only in
+ * surrounding whitespace (Antigravity streams a trailing newline, then emits
+ * the response without it). Only genuinely new text is appended.
+ */
+export function mergeFinalReply(content: string, text: string): string {
+  const streamed = content.trim();
+  const final = text.trim();
+  if (streamed === '' || final.startsWith(streamed)) return text;
+  if (streamed.startsWith(final)) return content;
+  return `${content}\n${text}`;
+}
 type ActivityUpdate = Omit<ChatActivity, 'id' | 'label' | 'kind'> & { label?: string; kind?: string };
 const obj = (value: unknown): Json | null => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Json : null;
 const str = (value: unknown): string | undefined => typeof value === 'string' ? value : undefined;
@@ -155,6 +169,7 @@ function chatActivity(event: AdapterStreamEvent, source: string): ActivityUpdate
       ...(kind !== undefined ? { kind } : {}),
       ...(detail !== undefined ? { detail } : kind === 'reasoning' && label !== undefined ? { detail: label.trim() } : {}),
       ...(key !== undefined ? { key } : {}),
+      ...screenshotRefs(data),
       status: activityStatus(data['status']),
       source: str(data['source']) ?? source,
       createdAt: event.at,
@@ -170,7 +185,7 @@ function chatActivity(event: AdapterStreamEvent, source: string): ActivityUpdate
   const itemType = str(item['type']);
   const key = str(item['id']);
   const completed = type === 'item.completed';
-  const base = { ...(key !== undefined ? { key } : {}), source, createdAt: event.at };
+  const base = { ...screenshotRefs(item),...(key !== undefined ? { key } : {}), source, createdAt: event.at };
   if (itemType === 'reasoning') {
     const text = str(item['text']);
     return completed && text !== undefined && text.trim() !== ''
@@ -198,7 +213,7 @@ function chatActivity(event: AdapterStreamEvent, source: string): ActivityUpdate
   if (itemType === 'image_view') {
     const path = str(item['path']) ?? '';
     const name = path.split('/').filter(Boolean).pop() ?? 'image';
-    return { ...base, label: `Viewed ${name}`, kind: 'read', ...(path !== '' ? { detail: path } : {}), status: completed ? 'completed' : 'running' };
+    return { ...base, label: `Viewed ${name}`, kind: 'read', imagePath:path, ...(path !== '' ? { detail: path } : {}), status: completed ? 'completed' : 'running' };
   }
   if (itemType === 'web_search') return { ...base, label: `Searched “${str(item['query']) ?? ''}”`, kind: 'search', status: completed ? 'completed' : 'running' };
   if (itemType === 'todo_list') {
@@ -941,8 +956,7 @@ export class ChatService {
           const text = codex ? responseText(event.data) : event.data;
           if (text === '') continue;
           clearStreamTimer();
-          // A final full reply after streamed snapshots replaces, not appends.
-          content = content === '' || text === content || text.startsWith(content) ? text : `${content}\n${text}`;
+          content = mergeFinalReply(content, text);
           this.write(threadId, run, content, 'streaming');
         }
       } finally {

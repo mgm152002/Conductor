@@ -1,4 +1,5 @@
 import type { AttachmentBridge } from '@shared/attachments';
+import type { DelegatedSubagent, DelegationLineage } from '@shared/delegation';
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
 // Runtime values come from the Zod-free module so this sandboxed preload never
 // transitively requires `zod` (which it cannot resolve). Types are erased at
@@ -41,6 +42,7 @@ import type { UpdateBridge } from '@shared/update-contract';
 import type { ArtifactImageData, GeneratedArtifactSpec, GeneratedFile } from '@shared/generated-artifacts';
 import type { FileBytes, FilePreview } from '@shared/file-preview';
 import type { RemoteConductorBridge } from '@shared/remote-conductor';
+import type { ConversationBridge } from '@shared/conversation';
 
 // The preload bridge exposes exactly one namespaced object, `window.conductor`.
 // It is the only surface the sandboxed renderer can reach: typed `invoke`
@@ -287,6 +289,32 @@ const github: GitHubBridge = {
   commentPr: (input) => invoke('github.commentPr', input),
   reviewPr: (input) => invoke('github.reviewPr', input),
   setPrState: (input) => invoke('github.setPrState', input),
+  prWatch: (input) => invoke('github.prWatch', input),
+  watchPr: (input) => invoke('github.watchPr', input),
+  submitReviewComments: (input) => invoke('github.submitReviewComments', input),
+  requestReviewers: (input) => invoke('github.requestReviewers', input),
+  checkLogs: (input) => invoke('github.checkLogs', input),
+  rerunCheck: (input) => invoke('github.rerunCheck', input),
+  workOnPr: (input) => invoke('github.workOnPr', input),
+  publish: (input) => invoke('github.publish', input),
+  createRepoPr: (input) => invoke('github.createRepoPr', input),
+  threadPrs: (input) => invoke('github.threadPrs', input),
+  stacks: (workspaceId) => invoke('github.stacks', { workspaceId }),
+  mergeStack: (input) => invoke('github.mergeStack', input),
+  rebaseStack: (input) => invoke('github.rebaseStack', input),
+};
+
+const conversation: ConversationBridge = {
+  rewind: (input) => invoke('task.rewind', input),
+  restorable: (taskId) => invoke('task.restorable', { taskId }),
+  session: (taskId, command) => invoke('task.session', { taskId, command }),
+  pendingPromptLink: () => invoke('prompt.pending', {}),
+  dictation: {
+    status: () => invoke('dictation.status', {}),
+    configure: (input) => invoke('dictation.configure', input),
+    microphone: () => invoke('dictation.microphone', {}),
+    transcribe: (audio, mimeType) => invoke('dictation.transcribe', { audio, mimeType }),
+  },
 };
 
 const updates: UpdateBridge = {
@@ -294,8 +322,47 @@ const updates: UpdateBridge = {
   install: () => invoke('update.install'),
 };
 
+import type { Profile,Input, TerminalAction, GitAction, PreviewAction, FileEntry, DocumentFile, Repository, TerminalReply, PageInfo } from '@shared/desk';
 const conductor = {
+  desk: {
+    screenshot:(input:Input<'desk.screenshot'>):Promise<string>=>invoke('desk.screenshot',input),
+    sessions:():Promise<import('@shared/desk').SessionEntry[]>=>invoke('desk.sessions',{}),
+    transcript:(id:string):Promise<string>=>invoke('desk.transcript',{id}),
+    prices:(rules?:import('@shared/desk').PriceRule[]):Promise<import('@shared/desk').PriceRule[]>=>invoke('desk.prices',{rules}),
+    detached:process.argv.includes('--conductor-thread-window'),
+    window:(taskId:string):Promise<void>=>invoke('desk.window',{taskId}),
+    title:(taskId:string):Promise<string>=>invoke('desk.title',{taskId}),
+    checkouts:(workspaceId:string):Promise<{id:string;path:string;branch:string;primary:boolean}[]>=>invoke('desk.checkouts',{workspaceId}),
+    refs:(workspaceId:string):Promise<{name:string;commit:string}[]>=>invoke('desk.refs',{workspaceId}),
+    profiles: (input:Input<'desk.profiles'>):Promise<Profile[]>=>invoke('desk.profiles',input),
+    project: (input:Input<'desk.project'>):Promise<string>=>invoke('desk.project',input),
+    clone: (input:Input<'desk.clone'>):Promise<import('@shared/desk').CloneJob[]>=>invoke('desk.clone',input),
+    repos: (input:Input<'desk.repos'>):Promise<import('@shared/desk').ProjectRepository[]>=>invoke('desk.repos',input),
+    windows: (id?:string):Promise<{id:string;name:string;image:string}[]>=>invoke('desk.windows',{id}),
+    files: (taskId:string, path:string):Promise<FileEntry[]> => invoke('desk.files',{taskId,path}),
+    read: (taskId:string, path:string):Promise<DocumentFile> => invoke('desk.read',{taskId,path}),
+    save: (input:Input<'desk.save'>):Promise<DocumentFile> => invoke('desk.save',input),
+    open: (input:Input<'desk.open'>):Promise<void> => invoke('desk.open',input),
+    git: (taskId:string, command:GitAction, repo?:string):Promise<Repository> => invoke('desk.git',{taskId,command,...(repo?{repo}:{})}),
+    servers:(taskId:string,stop?:{pid:number;port:number;session:string}):Promise<import('@shared/desk').DevelopmentServer[]>=>invoke('desk.servers',{taskId,stop}),
+    repoConfig:(workspaceId:string):Promise<import('@shared/repo-config').RepoConfigView>=>invoke('desk.repoConfig',{workspaceId}),
+    worktree:(taskId:string,op:'status'|'recreate'):Promise<{isolated:boolean;missing:boolean;branch?:string}>=>invoke('desk.worktree',{taskId,op}),
+    move:(taskId:string,workspaceId:string,keepWorktree:boolean):Promise<{moved:true;taskIds:string[]}|{moved:false;confirm:string}>=>invoke('desk.move',{taskId,workspaceId,keepWorktree}),
+    terminal: (taskId:string, action:TerminalAction):Promise<TerminalReply> => invoke('desk.terminal',{taskId,action}),
+    preview: (taskId:string,id:string,action:PreviewAction):Promise<PageInfo> => invoke('desk.preview',{taskId,id,action}),
+    search: (phrase:string):Promise<{tasks:Task[];chats:string[]}> => invoke('desk.search',{phrase}),
+    health: ():Promise<Record<string,string>> => invoke('desk.health',{}),
+    power: (enabled:boolean):Promise<void> => invoke('desk.power',{enabled}),
+    maintenance: (input:Input<'desk.maintenance'>):Promise<import('@shared/desk').MaintenanceReport> => invoke('desk.maintenance',input),
+    /** Resolves with the saved bundle's path, or null when the save dialog was cancelled. */
+    exportDiagnostics: ():Promise<string|null> => invoke('desk.exportDiagnostics',{}),
+    policy: ():Promise<import('@shared/policy').ManagedPolicyView> => invoke('desk.policy',{}),
+    accounts: (input:Exclude<Input<'desk.accounts'>,{op:'login'}>):Promise<import('@shared/agent-accounts').AgentAccount[]> => invoke('desk.accounts',input),
+    /** Opens the account's CLI sign-in in Terminal. Resolves with the command it runs. */
+    accountLogin: (id:string):Promise<string> => invoke('desk.accounts',{op:'login',id}),
+  },
   github,
+  conversation,
   updates,
   chat,
   icon,
@@ -358,6 +425,7 @@ const conductor = {
     /** The bytes of a file a task produced, to view or download. */
     artifactFile: (input:{taskId:string;artifactId:string}):Promise<FileBytes> => invoke('task.artifactFile',input),
     retry: (id:string):Promise<void> => invoke('task.retry',{id}),
+    limitResume: (id:string):Promise<void> => invoke('task.limitResume',{id}),
     thread: (threadId:string):Promise<Task[]> => invoke('task.thread',{threadId}),
     /** A thread as Markdown, to reference it from another conversation. */
     transcript: (threadId:string):Promise<{title:string;markdown:string}> => invoke('task.transcript',{threadId}),
@@ -366,6 +434,7 @@ const conductor = {
     /** Rename a thread; resolves to its root task carrying the new title. */
     renameThread: (threadId:string,title:string):Promise<Task> => invoke('task.renameThread',{threadId,title}),
     create: (input: {
+      checkoutId?:string;
       /** Omitted = no project (the hidden General workspace). */
       workspaceId?: string;
       objective: string;
@@ -388,9 +457,20 @@ const conductor = {
       acceptanceCriteria?: string[]; agentId?: string; runOptions?: RunOptions; attachmentIds?: string[];
     }): Promise<QueuedMessage> => invoke('task.enqueue', input),
     queueList: (threadId: string): Promise<QueuedMessage[]> => invoke('task.queueList', { threadId }),
+    queueEdit: (id:string,objective:string,sendNow:boolean,attachmentIds?:string[]):Promise<void>=>invoke('task.queueEdit',{id,objective,sendNow,attachmentIds}),
     queueCancel: (id: string): Promise<void> => invoke('task.queueCancel', { id }),
+    /** Whether a steer reaches the working agent mid-turn (true) or interrupts and restarts it (false). */
+    steerSupport: (taskId: string): Promise<{ inPlace: boolean }> => invoke('task.steerSupport', { taskId }),
+    /** Suggested next prompt for an idle thread's latest completed task, or null. */
+    suggestNext: (taskId: string): Promise<{ text: string } | null> => invoke('task.suggestNext', { taskId }),
     get: (id: string): Promise<Task> => invoke('task.get', { id }),
     listActive: (): Promise<Task[]> => invoke('task.listActive'),
+  },
+  delegation: {
+    list: (threadKey: string): Promise<DelegationLineage> => invoke('delegation.list', { threadKey }),
+    childKeys: (): Promise<string[]> => invoke('delegation.childKeys', {}),
+    send: (delegationId: string, message: string): Promise<DelegatedSubagent> => invoke('delegation.send', { delegationId, message }),
+    cancel: (delegationId: string): Promise<DelegatedSubagent | null> => invoke('delegation.cancel', { delegationId }),
   },
   resume: {
     snapshot: (): Promise<ResumeSnapshot> => invoke('resume.snapshot'),
@@ -408,7 +488,7 @@ const conductor = {
   },
   question: {
     list: (): Promise<AgentQuestionRequest[]> => invoke('question.list'),
-    answer: (input: { id: string; answers: AgentQuestionAnswers }): Promise<void> => invoke('question.answer', input),
+    answer: (input: { id: string; files?:Record<string,string[]>; answers: AgentQuestionAnswers }): Promise<void> => invoke('question.answer', input),
   },
   approval: {
     list: ():Promise<ApprovalRequest[]> => invoke('approval.list'),

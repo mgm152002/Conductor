@@ -146,6 +146,32 @@ export function customSnoozeUntil(value: string, now: number = Date.now()): stri
   return new Date(until).toISOString();
 }
 
+/** Longest user-defined snooze preset: one year, in minutes. */
+export const MAX_SNOOZE_PRESET_MINUTES = 365 * 24 * 60;
+
+/**
+ * User-defined snooze presets (the `snoozes` preference) are durations in
+ * minutes. Keep whole, positive, in-range values, deduplicated and sorted
+ * shortest first.
+ */
+export function normalizeSnoozeMinutes(values: readonly unknown[]): number[] {
+  const valid = values.filter((value): value is number =>
+    typeof value === 'number' && Number.isInteger(value) && value > 0 && value <= MAX_SNOOZE_PRESET_MINUTES);
+  return [...new Set(valid)].sort((a, b) => a - b);
+}
+
+/** Wake time for a user-defined preset of `minutes`. */
+export function durationSnoozeUntil(minutes: number, now: Date = new Date()): string {
+  return new Date(now.getTime() + minutes * 60_000).toISOString();
+}
+
+/** Express a preset in its largest whole unit: 90 → 90 minutes, 120 → 2 hours, 2880 → 2 days. */
+export function snoozeDurationParts(minutes: number): { count: number; unit: 'minutes' | 'hours' | 'days' } {
+  if (minutes % 1440 === 0) return { count: minutes / 1440, unit: 'days' };
+  if (minutes % 60 === 0) return { count: minutes / 60, unit: 'hours' };
+  return { count: minutes, unit: 'minutes' };
+}
+
 export function isSnoozeExpired(pref: ThreadTierPref | undefined, now: number = Date.now()): boolean {
   if (pref?.mode !== 'snoozed' || pref.snoozedUntil === undefined) return false;
   const until = Date.parse(pref.snoozedUntil);

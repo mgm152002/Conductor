@@ -80,6 +80,8 @@ export interface UpdateServiceDeps {
   /** Overridable in tests. */
   launchInstaller?: (args: string[]) => void;
   tempRoot?: string;
+  /** Set when an organization policy turns off in-app updates. */
+  managedBlockReason?: () => string | undefined;
 }
 
 export class UpdateService {
@@ -91,6 +93,8 @@ export class UpdateService {
   private get http(): typeof fetch { return this.deps.fetch ?? fetch; }
 
   private blockedReason(): string | undefined {
+    const managed = this.deps.managedBlockReason?.();
+    if (managed !== undefined) return managed;
     if (!this.deps.isPackaged) return 'Updates install only in the packaged app.';
     if ((this.deps.platform ?? process.platform) !== 'darwin') return 'In-app updates are only available on macOS.';
     const bundle = appBundlePath(this.deps.execPath);

@@ -1,4 +1,7 @@
-import { Suspense, lazy, memo, useState } from 'react';
+import {ScreenshotGallery} from './ScreenshotGallery';
+import {imageRuns,workImages} from '../../lib/screenshots';
+import {usePreferences} from '../../stores/preferences';
+import { Suspense, lazy, memo, useState, type ReactNode } from 'react';
 import type { TimelineItem, WorkEntry } from '../../lib/timeline';
 import { cn } from '../../lib/cn';
 
@@ -12,9 +15,11 @@ const Markdown = lazy(() => loadMarkdown().then((m) => ({ default: m.Markdown })
 void loadMarkdown();
 
 function MarkdownText({ text, live = false }: { text: string; live?: boolean }): React.JSX.Element {
+  // Streamed replies type out smoothly instead of jumping per snapshot.
+  const shown = useSmoothText(text, live);
   return (
-    <Suspense fallback={<p className="text-sm leading-relaxed break-words whitespace-pre-wrap">{text}</p>}>
-      <Markdown text={text} live={live} />
+    <Suspense fallback={<p className="text-sm leading-relaxed break-words whitespace-pre-wrap">{shown}</p>}>
+      <Markdown text={shown} live={live} />
     </Suspense>
   );
 }
@@ -26,11 +31,13 @@ import { AttachmentTray } from '../attachments';
 import { HandoffDivider } from './AgentMark';
 import { MessageActions } from './MessageActions';
 import { UserText } from './UserText';
+import { useSmoothText } from '../../hooks/useSmoothText';
 
 // Renders the chat timeline built by lib/timeline: right-aligned user bubble,
 // collapsible "work log" groups, assistant prose, errors, and diagnostics.
 
-const UserMessage = memo(function UserMessage({ item }: { item: Extract<TimelineItem, { kind: 'user' }> }): React.JSX.Element {
+const UserMessage = memo(function UserMessage({ item, onEdit, editor }: { item: Extract<TimelineItem, { kind: 'user' }>; onEdit?: (() => void) | undefined; editor?: ReactNode }): React.JSX.Element {
+  if (editor !== undefined && editor !== null) return <div className="flex flex-col items-end">{editor}</div>;
   const checks = item.criteria.filter((criterion) => criterion !== 'response: nonempty');
   return (
     <div className="group/msg flex flex-col items-end gap-1">
@@ -52,7 +59,7 @@ const UserMessage = memo(function UserMessage({ item }: { item: Extract<Timeline
           </ul>
         ) : null}
       </div>
-      <MessageActions text={item.text} at={item.at} align="end" />
+      <MessageActions text={item.text} at={item.at} align="end" onEdit={onEdit} />
     </div>
   );
 });
@@ -108,7 +115,12 @@ const WorkGroup = memo(function WorkGroup({ item, live }: { item: Extract<Timeli
   ].filter(Boolean);
   const last = [...entries].reverse().find((e) => e.notice !== true) ?? entries[entries.length - 1]!;
   // Short groups and the live group stay expanded.
-  const expanded = open || live || entries.length <= 3;
+  const hasImages=entries.some(e=>e.screenshots?.length||e.imagePath);
+  const expanded = open || (!hasImages&&(live || entries.length <= 3));
+  const reads=entries.filter(e=>e.icon==='read').length;
+  const count=(n:number,label:string)=>n+' '+label+(n===1?'':'s');
+  const summary=[commands?'Ran '+count(commands,'command'):'',reads?'Read '+count(reads,'file'):'',files?'Changed '+count(files,'file'):'',tools>reads?'Used '+count(tools-reads,'tool'):''].filter(Boolean);
+  const description=summary.map((s,i)=>i?s.toLowerCase():s).join(' and ');
   // Work heading: "Worked for 4m 6s ›" over a hairline; the steps open beneath it.
   const started = Date.parse(entries[0]!.at);
   const ended = Date.parse(entries[entries.length - 1]!.at);
@@ -116,7 +128,11 @@ const WorkGroup = memo(function WorkGroup({ item, live }: { item: Extract<Timeli
   const took = seconds >= 3600 ? `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m` : seconds >= 60 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : `${seconds}s`;
   return (
     <div className="flex flex-col">
-      {entries.length > 3 && !live ? (
+      {hasImages?<button type="button" aria-expanded={expanded} onClick={()=>setOpen(!open)}
+        className="flex min-w-0 cursor-pointer items-center gap-2 py-1 text-left text-sm text-muted-foreground hover:text-foreground">
+        <WorkIcon icon="tool" size={14}/><span className="truncate">{description||'Show activity'}</span>
+        <ChevronRightIcon size={13} className={cn('transition-transform',expanded&&'rotate-90')}/>
+      </button>:entries.length > 3 && !live ? (
         <button type="button" onClick={() => { setOpen((v) => !v); }} aria-expanded={expanded}
           title={`${entries.length} steps${summaryParts.length > 0 ? ` — ${summaryParts.join(', ')}` : ''}`}
           className="flex h-8 w-full cursor-pointer items-center gap-1 border-b border-border text-left text-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
@@ -146,14 +162,37 @@ const Diagnostics = memo(function Diagnostics({ text }: { text: string }): React
   );
 });
 
-export const MessagesTimeline = memo(function MessagesTimeline({ items, live }: { items: TimelineItem[]; live: boolean }): React.JSX.Element {
+export const MessagesTimeline = memo(function MessagesTimeline({ items, live,taskId,onEdit,editor }: { items: TimelineItem[]; live: boolean;taskId?:string|undefined;
+  /** Edit the user's prompt (Work threads, while idle). */ onEdit?: (() => void) | undefined;
+  /** Shown in place of the user's prompt while it is being edited. */ editor?: ReactNode }): React.JSX.Element {
+  const {activity,stream,announcements}=usePreferences();
+  const final=items.findLast(item=>item.kind==='assistant');
+  const galleries=new Map(items.flatMap(item=>item.kind==='work'?[[item.id,workImages(item.entries)] as const]:[]));
+  items=items.flatMap((item):TimelineItem[]=>{
+    if(item.kind==='assistant'&&live&&!stream)return [];
+    if(activity==='zen'&&!['user','error'].includes(item.kind)&&(live||item!==final))return [];
+    if(item.kind==='work'){
+      const gallery=galleries.get(item.id)?.length;
+      if(activity==='hidden')return gallery?[{...item,entries:[]}]:[];
+      if(activity==='failures'&&!live){
+        const entries=item.entries.filter(e=>e.tone==='error');
+        return entries.length||gallery?[{...item,entries}]:[];
+      }
+    }
+    return [item];
+  });
   const lastWorkIndex = items.map((i) => i.kind).lastIndexOf('work');
   return (
-    <ol className="flex flex-col gap-5" aria-live="polite" aria-relevant="additions text" aria-label="Conversation">
+    <ol className="flex flex-col gap-5" aria-live={announcements?"polite":"off"} aria-relevant="additions text" aria-label="Conversation">
       {items.map((item, index) => (
         <li key={item.id}>
-          {item.kind === 'user' ? <UserMessage item={item} /> : null}
-          {item.kind === 'work' ? <WorkGroup item={item} live={live && index === lastWorkIndex} /> : null}
+          {item.kind === 'user' ? (item.id.startsWith('steer:')
+            ? <UserMessage item={item} />
+            : <UserMessage item={item} onEdit={onEdit} editor={editor} />) : null}
+          {item.kind === 'work' ? <div className="flex flex-col gap-2 px-1">
+            {item.entries.length>0&&<WorkGroup item={item} live={live && index === lastWorkIndex} />}
+            <ScreenshotGallery shots={galleries.get(item.id)??[]} taskId={taskId}/>
+          </div> : null}
           {item.kind === 'handoff' ? (
             <HandoffDivider
               toAgentId={item.toAgentId}
@@ -171,8 +210,8 @@ export const MessagesTimeline = memo(function MessagesTimeline({ items, live }: 
             </div>
           ) : null}
           {item.kind === 'assistant' ? (
-            <div className="px-1">
-              <MarkdownText text={item.text} live={live && index === items.length - 1} />
+            <div className="flex flex-col gap-3 px-1">
+              {imageRuns(item.text).map((part,n)=>typeof part==='string'?<MarkdownText key={n} text={part} live={live && index === items.length - 1} />:<ScreenshotGallery key={n} shots={part} taskId={taskId}/>)}
             </div>
           ) : null}
           {item.kind === 'error' && item.stale === true ? (
@@ -187,6 +226,28 @@ export const MessagesTimeline = memo(function MessagesTimeline({ items, live }: 
             </div>
           ) : null}
           {item.kind === 'diagnostics' ? <Diagnostics text={item.text} /> : null}
+          {item.kind === 'delegation' ? (
+            <button
+              type="button"
+              onClick={() => { document.dispatchEvent(new CustomEvent('conductor:subagent', { detail: item.delegationId })); }}
+              className="group flex w-full items-center gap-2.5 rounded-xl border border-border bg-muted/30 px-3 py-2 text-left text-xs transition-colors hover:border-ring/50 hover:bg-muted/60"
+            >
+              <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-primary/10 text-[11px] font-semibold text-primary">
+                SA
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate font-medium text-foreground">{item.title}</span>
+                <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                  <span className="rounded bg-muted px-1.5 py-0.5 capitalize">{item.role}</span>
+                  {item.agentName ? <span>{item.agentName}{item.model ? ` · ${item.model}` : ''}</span> : null}
+                  {item.isolation === 'worktree' ? <span className="rounded bg-muted px-1.5 py-0.5">worktree</span> : null}
+                </span>
+              </span>
+              <span className="shrink-0 text-[11px] font-medium text-muted-foreground group-hover:text-foreground">
+                Inspect →
+              </span>
+            </button>
+          ) : null}
         </li>
       ))}
     </ol>

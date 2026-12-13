@@ -123,7 +123,7 @@ export function codexSessionId(store: Store, taskId: string): string | undefined
 export function threadHistory(store: Store, task: Task): ThreadTurn[] {
   if (task.parentTaskId === undefined) return [];
   const threadId = task.threadId ?? task.parentTaskId;
-  const rows = conversationRows(store, threadId, task.id, task.createdAt, 0);
+  const rows = sinceContextBoundary(conversationRows(store, threadId, task.id, task.createdAt, 0));
   return rows.slice(-MAX_THREAD_TURNS).map((row) => {
     const reply = replyFor(store, row.id);
     return {
@@ -134,7 +134,20 @@ export function threadHistory(store: Store, task: Task): ThreadTurn[] {
   });
 }
 
-type TurnRow = { id: string; objective: string; state: Task['state'] };
+type TurnRow = { id: string; objective: string; state: Task['state']; boundary: string | null };
+
+/**
+ * The turns a fresh provider session should see after /clear or /compact:
+ * nothing up to a clear, or the compact turn (its reply is the summary) onward.
+ */
+export function sinceContextBoundary<T extends { boundary: string | null }>(rows: readonly T[]): T[] {
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    const boundary = rows[index]!.boundary;
+    if (boundary === 'clear') return rows.slice(index + 1);
+    if (boundary === 'compact') return rows.slice(index);
+  }
+  return [...rows];
+}
 /** How many forks deep the history follows back. */
 const MAX_FORK_DEPTH = 8;
 
@@ -145,8 +158,9 @@ const MAX_FORK_DEPTH = 8;
  */
 function conversationRows(store: Store, threadId: string, excludeId: string, before: string, depth: number): TurnRow[] {
   const own = store.db.prepare(
-    `SELECT id, objective, state FROM tasks
+    `SELECT id, objective, state, json_extract(run_options, '$.contextBoundary') AS boundary FROM tasks
       WHERE (thread_id = ? OR id = ?) AND id != ? AND created_at <= ?
+        AND json_extract(run_options, '$.supersededBy') IS NULL
       ORDER BY created_at ASC, rowid ASC`,
   ).all(threadId, threadId, excludeId, before) as TurnRow[];
   const source = forkSource(store, threadId);
@@ -175,6 +189,11 @@ export function resumeTargetFor(store: Store, task: Task, requiredCapability: st
   // Never resume across a fork: the provider would append the fork's turns to
   // the source thread's own session. The fork gets the history as text instead.
   if (task.threadId === task.id) return undefined;
+  // An edited (superseded) turn or a /clear or /compact boundary ends the
+  // provider session: the next turn starts fresh with the kept turns as text.
+  const parent = store.db.prepare(`SELECT json_extract(run_options, '$.supersededBy') AS superseded,
+    json_extract(run_options, '$.contextBoundary') AS boundary FROM tasks WHERE id = ?`).get(task.parentTaskId) as { superseded: string | null; boundary: string | null } | undefined;
+  if (parent?.superseded != null || parent?.boundary != null) return undefined;
   const adapterId = lastAdapterFor(store, task.parentTaskId);
   if (adapterId === undefined || requiredCapability !== `objective.fulfill.${adapterId}` || !isCodexProtocol(adapterId)) return undefined;
   const sessionId = codexSessionId(store, task.parentTaskId);

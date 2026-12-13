@@ -7,6 +7,8 @@ import { quotaSampleFromClaudeRateLimit } from '../usage/quota';
 import { isAccept, isSensitivePath, type GateRequest, type QuestionAsker, type ToolApprover } from './tool-gate';
 import { CLAUDE_QUESTION_TOOL, askThroughTool } from './question-tools';
 import { SANDBOX_MCP_KEY, SANDBOX_ONLY_NOTICE } from '@shared/sandbox-agents';
+import { contextSample } from '@shared/context-usage';
+import type { AdapterResult, AdapterSessionHandle } from '@shared/adapter';
 
 // Claude Code in print mode (`claude -p`), asking Conductor before each tool
 // call through --permission-prompt-tool
@@ -30,6 +32,31 @@ export const CLAUDE_APPROVAL_SERVER = 'conductor_approvals';
 const FILE_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'NotebookRead']);
 const APPROVAL_TIMEOUT_MS = 3_600_000;
+/** How long stdin stays open after a turn for a steer Claude has not replayed yet. */
+const STEER_REPLAY_WAIT_MS = 30_000;
+
+interface ClaudeInput { written: number; replayed: number; closed: boolean; timer?: ReturnType<typeof setTimeout> }
+
+/** One user message on Claude Code's `--input-format stream-json` stdin. */
+export function claudeUserMessage(text: string): string {
+  return `${JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } })}\n`;
+}
+
+/**
+ * Launch Claude with streaming input: the prompt goes in as the first
+ * stream-json user message and stdin stays open, so a steer can be written
+ * mid-run. `--replay-user-messages` echoes each message once Claude takes
+ * it, which tells the adapter when stdin can close.
+ */
+export function claudeStreamingLaunch(launch: Launch): Launch {
+  if (launch.stdin === undefined) return launch;
+  return {
+    ...launch,
+    args: [...launch.args, '--input-format', 'stream-json', '--replay-user-messages'],
+    stdin: claudeUserMessage(launch.stdin),
+    keepStdinOpen: true,
+  };
+}
 
 /** Keep Authorization values out of Claude's process arguments. */
 function claudeMcpAuth(server: NonNullable<GatedLive['data']['mcpServers']>[number]): { headers?: Record<string, string>; env: Record<string, string> } {
@@ -92,6 +119,70 @@ export class ClaudeCodeAdapter extends GatedAgentAdapter {
   }
 
   protected async prepare(live: GatedLive): Promise<Launch> {
+    const launch = claudeStreamingLaunch(await this.prepareTextLaunch(live));
+    const sessionId = live.handle?.sessionId;
+    if (launch.keepStdinOpen === true && sessionId !== undefined) {
+      this.inputs.set(sessionId, { written: 1, replayed: 0, closed: false });
+    }
+    return launch;
+  }
+
+  /** Per-run streaming input state: user messages written vs. replayed back by Claude. */
+  private readonly inputs = new Map<string, ClaudeInput>();
+
+  private openInput(live: GatedLive): ClaudeInput | undefined {
+    const input = this.inputs.get(live.handle.sessionId);
+    const stdin = live.child?.stdin;
+    if (input === undefined || input.closed || live.events.done || live.cancelled || stdin === undefined || stdin.destroyed || stdin.writableEnded) return undefined;
+    return input;
+  }
+
+  canSteerInPlace(handle: AdapterSessionHandle): boolean {
+    const live = this.sessions.get(handle.sessionId);
+    return live !== undefined && this.openInput(live) !== undefined;
+  }
+
+  /** A user message for the running session, written to Claude's stream-json stdin. */
+  async steerInPlace(handle: AdapterSessionHandle, text: string): Promise<boolean> {
+    const live = this.sessions.get(handle.sessionId);
+    const input = live !== undefined ? this.openInput(live) : undefined;
+    if (live === undefined || input === undefined || text.trim() === '') return false;
+    input.written += 1;
+    live.child!.stdin.write(claudeUserMessage(text));
+    return true;
+  }
+
+  /**
+   * Close stdin once Claude has taken every message written to it (each is
+   * replayed back), so the process exits after its last turn. A steer that
+   * has not been replayed yet keeps stdin open for the turn it starts; a
+   * bounded wait covers builds that never replay.
+   */
+  private settleInput(live: GatedLive): void {
+    const input = this.inputs.get(live.handle.sessionId);
+    if (input === undefined || input.closed) return;
+    const close = (): void => {
+      if (input.closed) return;
+      input.closed = true;
+      if (input.timer !== undefined) clearTimeout(input.timer);
+      const stdin = live.child?.stdin;
+      if (stdin !== undefined && !stdin.destroyed && !stdin.writableEnded) stdin.end();
+    };
+    if (input.written <= 1 || input.replayed >= input.written) { close(); return; }
+    if (input.timer === undefined) {
+      input.timer = setTimeout(close, STEER_REPLAY_WAIT_MS);
+      input.timer.unref?.();
+    }
+  }
+
+  protected override finish(live: GatedLive, result: AdapterResult): void {
+    const input = this.inputs.get(live.handle.sessionId);
+    if (input?.timer !== undefined) clearTimeout(input.timer);
+    this.inputs.delete(live.handle.sessionId);
+    super.finish(live, result);
+  }
+
+  private async prepareTextLaunch(live: GatedLive): Promise<Launch> {
     const { data } = live;
     const canAsk = this.questioner !== undefined && data.taskId !== undefined
       && (data.sandboxOnly !== true || data.sandboxQuestions === true);
@@ -220,6 +311,7 @@ export class ClaudeCodeAdapter extends GatedAgentAdapter {
     let envelope: Json | null = null;
     const backgroundTasks = new Map<string, string>();
     let assistantText = '';
+    let contextUsed: number | undefined;
     // Arguments per tool_use id, so the matching tool_result can show what
     // ran above what it produced.
     const toolArgs = new Map<string, string>();
@@ -323,6 +415,13 @@ export class ClaudeCodeAdapter extends GatedAgentAdapter {
         return;
       }
       if (event['type'] === 'assistant') {
+        // Per-request usage: how full the context window is right now.
+        const used = claudeContextUsed(obj(event['message']));
+        if (used !== undefined && used !== contextUsed) {
+          contextUsed = used;
+          const context = contextSample(used);
+          if (context !== undefined) live.events.push('log', { context, source: 'Claude Code' });
+        }
         const content = Array.isArray(obj(event['message'])?.['content']) ? obj(event['message'])!['content'] as unknown[] : [];
         for (const raw of content) {
           const block = obj(raw);
@@ -366,6 +465,12 @@ export class ClaudeCodeAdapter extends GatedAgentAdapter {
       }
       if (event['type'] === 'user') {
         const content = Array.isArray(obj(event['message'])?.['content']) ? obj(event['message'])!['content'] as unknown[] : [];
+        // A replayed stdin message (no tool results): Claude has taken it.
+        if (!content.some((raw) => obj(raw)?.['type'] === 'tool_result')) {
+          const input = this.inputs.get(live.handle.sessionId);
+          if (input !== undefined) input.replayed += 1;
+          return;
+        }
         for (const raw of content) {
           const block = obj(raw);
           const id = str(block?.['tool_use_id']);
@@ -376,6 +481,7 @@ export class ClaudeCodeAdapter extends GatedAgentAdapter {
           live.events.push('log', {
             key: id,
             ...(detail !== '' ? { detail } : {}),
+            ...this.config.screenshots?.capture(block['content']),
             status: block['is_error'] === true ? 'failed' : 'completed',
             source: 'Claude Code',
           });
@@ -401,7 +507,7 @@ export class ClaudeCodeAdapter extends GatedAgentAdapter {
         }
         return;
       }
-      if (event['type'] === 'result') envelope = event;
+      if (event['type'] === 'result') { envelope = event; this.settleInput(live); }
     });
     child.once('close', () => {
       clearTimers();
@@ -412,6 +518,10 @@ export class ClaudeCodeAdapter extends GatedAgentAdapter {
       }
       const usage = claudeUsage(final, pinnedModel(live.data, 'claude-code'));
       if (usage !== undefined) live.events.push('log', { usage });
+      // The result names the model's window size; pair it with the last
+      // per-request usage (the envelope's own usage is a sum over requests).
+      const context = contextUsed !== undefined ? contextSample(contextUsed, claudeContextWindow(final)) : undefined;
+      if (context?.windowTokens !== undefined) live.events.push('log', { context, source: 'Claude Code' });
       const text = str(final['result']) ?? '';
       if (final['is_error'] === true) {
         this.finish(live, live.cancelled ? { status: 'cancelled' } : { status: 'failed', error: text || 'Claude Code reported an error' });
@@ -520,6 +630,32 @@ export function claudeToolDetail(tool: string, input: Json): string | undefined 
   const description = str(input['description']);
   if (description !== undefined) return description;
   return Object.keys(input).length > 0 ? JSON.stringify(input).slice(0, 2000) : undefined;
+}
+
+/**
+ * Tokens in context after one Claude API request: its input (including cache
+ * reads and writes) plus the output it added.
+ */
+export function claudeContextUsed(message: Json | null): number | undefined {
+  const usage = obj(message?.['usage']);
+  if (usage === null) return undefined;
+  const n = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+  const total = n(usage['input_tokens']) + n(usage['cache_creation_input_tokens']) + n(usage['cache_read_input_tokens']) + n(usage['output_tokens']);
+  return total > 0 ? total : undefined;
+}
+
+/** The context window of the model that did most of the work, from `result.modelUsage`. */
+export function claudeContextWindow(envelope: Json): number | undefined {
+  let best: { weight: number; window: number } | undefined;
+  for (const value of Object.values(obj(envelope['modelUsage']) ?? {})) {
+    const m = obj(value) ?? {};
+    const window = m['contextWindow'];
+    if (typeof window !== 'number' || !(window > 0)) continue;
+    const n = (v: unknown): number => (typeof v === 'number' ? v : 0);
+    const weight = n(m['inputTokens']) + n(m['outputTokens']) + n(m['cacheReadInputTokens']) + n(m['cacheCreationInputTokens']);
+    if (best === undefined || weight > best.weight) best = { weight, window };
+  }
+  return best?.window;
 }
 
 /** Token usage from a Claude Code result envelope. Input counts include cache reads and writes. */

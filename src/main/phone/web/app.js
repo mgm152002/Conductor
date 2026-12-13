@@ -33,6 +33,9 @@ const ICON = {
   filter: svg('<path d="M3 5h18l-7 8v6l-4-2v-4z"/>'),
   folder: svg('<path d="M3 6h6l2 2h10v11H3z"/>'),
   copy: svg('<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/>'),
+  brain: svg('<path d="M9.5 4a3.5 3.5 0 0 0-3.3 4.7A3.2 3.2 0 0 0 5 11.2a3.3 3.3 0 0 0 1.4 2.7 3 3 0 0 0 2.6 4.6h1V4zM14.5 4a3.5 3.5 0 0 1 3.3 4.7 3.2 3.2 0 0 1 1.2 2.5 3.3 3.3 0 0 1-1.4 2.7 3 3 0 0 1-2.6 4.6h-1V4z"/>'),
+  users: svg('<circle cx="9" cy="8" r="3"/><path d="M3 19c0-3 2.5-5 6-5s6 2 6 5"/><circle cx="17" cy="9" r="2.2"/><path d="M16.5 14.3c2.5.4 4.5 2 4.5 4.7"/>'),
+  shield: svg('<path d="M12 3l7 3v6c0 4.5-3 7.7-7 9-4-1.3-7-4.5-7-9V6z"/>'),
   fork: svg('<circle cx="6" cy="5" r="2"/><circle cx="18" cy="5" r="2"/><circle cx="12" cy="19" r="2"/><path d="M6 7v2a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V7M12 12v5"/>'),
   edit: svg('<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>'),
   trash: svg('<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>'),
@@ -118,6 +121,7 @@ function ago(iso) {
 }
 const when = (iso) => iso ? new Date(iso).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—';
 const WORKING = ['CREATED', 'CONTEXT_LOADING', 'PLANNING', 'RUNNING', 'VERIFYING'];
+const isLiveActive = (t) => WORKING.includes(t.state) || t.state === 'WAITING_FOR_APPROVAL';
 const FAILED = ['FAILED', 'BLOCKED', 'RECOVERABLE_INTERRUPTION', 'CANCELLED'];
 const tone = (state) => WORKING.includes(state) ? 'work' : state === 'WAITING_FOR_APPROVAL' ? 'wait' : state === 'COMPLETED' ? 'done' : FAILED.includes(state) ? 'err' : '';
 const STATE_LABEL = { CREATED: 'Starting', CONTEXT_LOADING: 'Loading context', PLANNING: 'Planning', RUNNING: 'Working', VERIFYING: 'Verifying', WAITING_FOR_APPROVAL: 'Needs approval', COMPLETED: 'Done', FAILED: 'Failed', BLOCKED: 'Blocked', RECOVERABLE_INTERRUPTION: 'Interrupted', CANCELLED: 'Stopped' };
@@ -127,12 +131,33 @@ const money = (r) => r && r.costUsd !== undefined ? '$' + (r.costUsd >= 100 ? r.
 const pct = (x) => Math.round((x || 0) * 100) + '%';
 const dur = (ms) => !ms ? '—' : ms < 60000 ? Math.round(ms / 1000) + 's' : Math.round(ms / 60000) + 'm';
 const ico = (name, cls = '') => '<span class="ico ' + cls + '">' + ICON[name] + '</span>';
-const working = (label) => '<div class="working" role="status"><span class="glyph" aria-hidden="true">·</span><span class="shimmer">' + esc(label || 'Thinking') + '…</span></div>';
+function formatElapsed(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  if (s < 60) return s + 's';
+  const m = Math.floor(s / 60);
+  return m + 'm ' + (s % 60) + 's';
+}
+function working(label, sinceIso, detail) {
+  const started = sinceIso ? Date.parse(sinceIso) : 0;
+  const elapsed = started > 0 ? formatElapsed(Date.now() - started) : '';
+  const text = label && label !== 'Thinking'
+    ? (elapsed ? 'Working for ' + elapsed : label + '…')
+    : (elapsed && Date.now() - started > 2000 ? 'Working for ' + elapsed : 'Thinking…');
+  return '<div class="working" role="status"' + (started > 0 ? ' data-since="' + started + '" data-wlabel="' + esc(label || 'Thinking') + '"' : '') + '><span class="wico" aria-hidden="true">' + ICON.brain + '</span><span class="shimmer">' + esc(text) + '</span>' + (detail ? '<span class="wdetail">' + esc(detail) + '</span>' : '') + '</div>';
+}
 const emptyHtml = (icon, title, text, button) => '<div class="empty">' + (icon ? ico(icon) : '') + '<b>' + esc(title) + '</b>' + (text ? '<span>' + text + '</span>' : '') + (button || '') + '</div>';
 
-// The star glyph breathes through · ✢ ✳ ✶ ✻ ✽ and back, as on the Mac.
-const FRAMES = ['·', '✢', '✳', '✶', '✻', '✽']; const CYCLE = [...FRAMES, ...FRAMES.slice(1, -1).reverse()]; let frame = 0;
-if (!matchMedia('(prefers-reduced-motion: reduce)').matches) setInterval(() => { const g = $$('.glyph'); if (!g.length) return; frame = (frame + 1) % CYCLE.length; for (const el of g) el.textContent = CYCLE[frame]; }, 110);
+// Live 1-second timer for T3-style "Working for 12s" rows.
+setInterval(() => {
+  for (const el of $$('.working[data-since]')) {
+    const started = Number(el.dataset.since);
+    if (!started) continue;
+    const sh = $('.shimmer', el);
+    if (!sh) continue;
+    const elapsed = formatElapsed(Date.now() - started);
+    sh.textContent = Date.now() - started > 1500 ? 'Working for ' + elapsed : 'Thinking…';
+  }
+}, 1000);
 
 // ---- tiny markdown ----------------------------------------------------------------
 function inline(s) {
@@ -296,19 +321,138 @@ function msgActions(text, forkId) {
   return '<div class="acts"><button data-act="copy" data-i="' + indexOf(COPIES, String(text)) + '">' + ICON.copy + 'Copy</button>'
     + (forkId ? '<button data-act="fork" data-id="' + esc(forkId) + '">' + ICON.fork + 'Branch from here</button>' : '') + '</div>';
 }
-const agentMsg = (text, files, forkId, busy, html) => '<div class="ag">' + agentBody(text, files, html) + (busy ? '' : msgActions(text, forkId)) + '</div>';
-/** A turn's agent messages as HTML, its stored files after the last one. */
+// Smooth 60fps character-by-character token reveal for live streaming replies.
+const SMOOTH = { key: '', target: '', shown: 0, raf: 0, lastTs: 0 };
+const REDUCED_MOTION = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+function smoothStop() {
+  if (SMOOTH.raf) { cancelAnimationFrame(SMOOTH.raf); SMOOTH.raf = 0; }
+  SMOOTH.key = ''; SMOOTH.target = ''; SMOOTH.shown = 0; SMOOTH.lastTs = 0;
+}
+function smoothTick(ts) {
+  SMOOTH.raf = 0;
+  if (!SMOOTH.key || SMOOTH.shown >= SMOOTH.target.length) return;
+  const el = document.querySelector('.ag[data-live-key="' + CSS.escape(SMOOTH.key) + '"] .live-md');
+  if (!el) return;
+  const dt = SMOOTH.lastTs ? Math.min(64, Math.max(8, ts - SMOOTH.lastTs)) : 16;
+  SMOOTH.lastTs = ts;
+  const backlog = SMOOTH.target.length - SMOOTH.shown;
+  const charsPerSec = Math.max(48, backlog * 8);
+  const step = Math.max(1, Math.ceil((charsPerSec * dt) / 1000));
+  SMOOTH.shown = Math.min(SMOOTH.target.length, SMOOTH.shown + step);
+  el.innerHTML = md(SMOOTH.target.slice(0, SMOOTH.shown));
+  const c = $('#chat');
+  if (c && atBottom) c.scrollTop = c.scrollHeight;
+  if (SMOOTH.shown < SMOOTH.target.length) SMOOTH.raf = requestAnimationFrame(smoothTick);
+}
+function smoothText(key, fullText) {
+  if (REDUCED_MOTION() || !fullText) return fullText;
+  if (SMOOTH.key !== key || !fullText.startsWith(SMOOTH.target)) {
+    SMOOTH.key = key;
+    SMOOTH.target = fullText;
+    // Start slightly behind only when a fresh chunk arrives; avoid re-typing old history.
+    SMOOTH.shown = fullText.length <= 160 ? 0 : Math.max(0, fullText.length - 80);
+    SMOOTH.lastTs = 0;
+  } else if (fullText.length > SMOOTH.target.length) {
+    SMOOTH.target = fullText;
+  }
+  if (SMOOTH.shown < SMOOTH.target.length && !SMOOTH.raf) {
+    SMOOTH.raf = requestAnimationFrame(smoothTick);
+  }
+  return SMOOTH.target.slice(0, SMOOTH.shown);
+}
+function agentMsg(text, files, forkId, busy, html, liveKey) {
+  if (busy && liveKey && !REDUCED_MOTION()) {
+    const shown = smoothText(liveKey, String(text || ''));
+    return '<div class="ag" data-live-key="' + esc(liveKey) + '"><div class="live-md">' + md(shown) + '</div></div>';
+  }
+  return '<div class="ag">' + agentBody(text, files, html) + (busy ? '' : msgActions(text, forkId)) + '</div>';
+}
+// Screenshot cache & lightbox for inline 2-column agent screenshot galleries.
+const SHOT_CACHE = new Map();
+const SHOT_LISTS = [];
+function hydrateShots() {
+  for (const el of $$('.shot[data-ref]:not([data-loaded])')) {
+    el.dataset.loaded = '1';
+    const ref = el.dataset.ref;
+    const taskId = el.dataset.task || '';
+    const key = taskId + '|' + ref;
+    const show = (src) => {
+      if (!src) return;
+      const img = document.createElement('img');
+      img.src = src; img.alt = el.dataset.label || 'Screenshot';
+      el.prepend(img);
+    };
+    if (SHOT_CACHE.has(key)) { show(SHOT_CACHE.get(key)); continue; }
+    post('/api/screenshot', { ref, ...(taskId ? { taskId } : {}) })
+      .then((j) => {
+        const v = j.value || {};
+        const src = v.dataUrl || (v.dataBase64 ? 'data:' + (v.mimeType || 'image/png') + ';base64,' + v.dataBase64 : '');
+        if (src) { SHOT_CACHE.set(key, src); show(src); }
+      }).catch(() => undefined);
+  }
+}
+function openLightbox(listIdx, startIdx) {
+  const list = SHOT_LISTS[listIdx] || [];
+  if (!list.length) return;
+  let idx = Math.max(0, Math.min(startIdx, list.length - 1));
+  const box = document.createElement('div');
+  box.className = 'lightbox';
+  const render = () => {
+    const item = list[idx];
+    const key = (item.taskId || '') + '|' + item.ref;
+    const src = SHOT_CACHE.get(key) || '';
+    box.innerHTML = '<div class="lb-bar"><span class="grow">' + esc(item.label || 'Screenshot') + ' (' + (idx + 1) + '/' + list.length + ')</span>'
+      + (list.length > 1 ? '<button data-lb="prev">Prev</button><button data-lb="next">Next</button>' : '')
+      + '<button data-lb="close">Done</button></div><div class="lb-img">' + (src ? '<img src="' + src + '" alt="">' : '<span style="color:#aaa">Loading…</span>') + '</div>';
+  };
+  box.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-lb]');
+    if (!b) return;
+    if (b.dataset.lb === 'close') { box.remove(); return; }
+    if (b.dataset.lb === 'prev') { idx = (idx - 1 + list.length) % list.length; render(); }
+    if (b.dataset.lb === 'next') { idx = (idx + 1) % list.length; render(); }
+  });
+  render();
+  document.body.appendChild(box);
+}
+function shotsHtml(shots, taskId) {
+  if (!shots || !shots.length) return '';
+  const items = shots.map((s) => ({ ref: s.ref, label: s.label, taskId }));
+  const listIdx = SHOT_LISTS.push(items) - 1;
+  return '<div class="shots' + (items.length === 1 ? ' one' : '') + '">' + items.map((s, i) => '<button class="shot" data-act="shot" data-l="' + listIdx + '" data-i="' + i + '" data-ref="' + esc(s.ref) + '" data-task="' + esc(taskId || '') + '" data-label="' + esc(s.label || '') + '"><span class="slabel">' + esc(s.label || 'Screenshot') + '</span></button>').join('') + '</div>';
+}
+/** A turn's messages as HTML, including inline delegation cards, screenshot galleries, and user prompt edit. */
 function turnHtml(turn) {
   const files = (turn.files || []).map((f) => ({ ...f, taskId: turn.id }));
   const agents = turn.messages.filter((m) => m.role === 'agent');
+  const canEdit = S.view.t === 'thread' && !S.view.agentId && !S.chat?.working;
   let placed = false;
-  return turn.messages.map((m) => {
-    if (m.role === 'user') return '<div class="me">' + esc(m.text) + '</div>';
+  let userPlaced = false;
+  const body = turn.messages.map((m) => {
+    if (m.role === 'user') {
+      const firstUser = !userPlaced;
+      userPlaced = true;
+      return '<div class="me-wrap"><div class="me">' + esc(m.text) + '</div>'
+        + (canEdit && firstUser ? '<button class="me-edit" data-act="editprompt" data-id="' + esc(turn.id) + '" data-text="' + esc(m.text) + '">Edit</button>' : '')
+        + '</div>';
+    }
     if (m.role === 'error') return '<div class="er">' + esc(m.text) + '</div>';
+    if (m.role === 'delegation') {
+      return '<button class="dcard" data-act="subagent" data-id="' + esc(m.delegationId) + '" data-thread="' + esc(m.childThreadKey) + '">'
+        + '<span class="dbadge">SA</span>'
+        + '<span class="dbody"><span class="dtitle">' + esc(m.title) + '</span>'
+        + '<span class="dmeta"><span class="dtag">' + esc(m.roleName || 'general') + '</span>'
+        + (m.agentName ? '<span>' + esc(m.agentName + (m.model ? ' · ' + m.model : '')) + '</span>' : '')
+        + (m.isolation === 'worktree' ? '<span class="dtag">worktree</span>' : '')
+        + '</span></span><span class="dgo">Inspect →</span></button>';
+    }
     const last = m === agents[agents.length - 1];
     if (last) placed = true;
-    return agentMsg(m.text, last ? files : [], null, turn.working && last, m.html);
-  }).join('') + (!placed && files.length ? '<div class="ag">' + agentBody('', files) + '</div>' : '');
+    return agentMsg(m.text, last ? files : [], null, turn.working && last, m.html, turn.working && last ? 'turn:' + turn.id : undefined);
+  }).join('');
+  const extraFiles = !placed && files.length ? '<div class="ag">' + agentBody('', files) + '</div>' : '';
+  const gallery = turn.screenshots?.length ? shotsHtml(turn.screenshots, turn.id) : '';
+  return body + gallery + extraFiles;
 }
 async function fetchFile(path, ref) {
   const r = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token }, body: JSON.stringify(ref) });
@@ -638,7 +782,7 @@ function paintInbox() {
 }
 function paintMore() {
   const navRow = (page, icon, t, m, end = '') => '<div class="row" data-act="page" data-v="' + page + '">' + ico(icon) + '<div class="grow"><div class="t">' + t + '</div><div class="m">' + m + '</div></div>' + (end ? '<span class="end">' + end + '</span>' : '') + '<span class="go">' + ICON.right + '</span></div>';
-  const active = S.active ? S.active.length : null;
+  const active = S.active ? S.active.filter(isLiveActive).length : 0;
   const proj = S.projects.map((p) => '<div class="row" data-act="project" data-id="' + p.id + '">' + ico('folder') + '<div class="grow"><div class="t">' + esc(p.name) + '</div></div><span class="go">' + ICON.right + '</span></div>').join('');
   setList('<div class="group">'
     + navRow('hoststatus', 'cpu', 'Host status', S.hostStatus ? (esc(S.hostStatus.hostname) + ' · ' + esc(S.hostStatus.mode)) : 'Remote host health, uptime and CLIs')
@@ -720,7 +864,7 @@ const PAGES = {
     title: 'Active tasks',
     load: async () => { S.active = await rpc('task.listActive'); },
     paint: () => {
-      const list = S.active; if (!list) return setList(loading(), 'aload');
+      const list = S.active ? S.active.filter(isLiveActive) : null; if (!list) return setList(loading(), 'aload');
       if (!list.length) return setList(emptyHtml('bolt', 'Nothing running', 'Tasks show up here while an agent works on them.'), 'anone');
       const project = (id) => (S.projects.find((p) => p.id === id) || {}).name;
       setList('<div class="group">' + list.slice().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map((t) => '<div class="row" data-act="thread" data-k="' + esc(t.threadId || t.id) + '"><span class="dot ' + tone(t.state) + '"></span><div class="grow"><div class="t">' + esc((t.title || t.objective || '').split('\n')[0].slice(0, 100)) + '</div><div class="m"><span class="pill ' + tone(t.state) + '">' + esc(stateLabel(t.state)) + '</span> ' + esc([project(t.workspaceId), t.agentId ? cliName(t.agentId) : ''].filter(Boolean).join(' · ')) + '</div></div><span class="end">' + ago(t.updatedAt) + '</span></div>').join('') + '</div>', JSON.stringify(list));
@@ -985,8 +1129,21 @@ async function refresh() {
   } catch (e) { if (!S.err) { S.err = true; toast(e.message); setTimeout(() => { S.err = false; }, 8000); } }
 }
 function updateTabBadge() { const tb = $('.tabs'); if (tb) { const html = tabBar(); if (tb.outerHTML !== html) tb.outerHTML = html; } }
-setInterval(() => { if (!sheetEl) refresh(); }, 3000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+let pollTimer = 0;
+let pollBusy = false;
+function schedulePoll() {
+  clearTimeout(pollTimer);
+  const fast = (S.view.t === 'thread' || S.view.t === 'chat') && S.chat?.working;
+  pollTimer = setTimeout(async () => {
+    if (!sheetEl && !pollBusy) {
+      pollBusy = true;
+      try { await refresh(); } finally { pollBusy = false; }
+    }
+    schedulePoll();
+  }, fast ? 280 : 3000);
+}
+schedulePoll();
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { refresh(); schedulePoll(); } });
 
 // ---- thread view (Work threads and agent chats) -------------------------------------------------------
 const agentById = (id) => S.agents.find((a) => a.id === id);
@@ -1004,29 +1161,34 @@ function paintThreadShell() {
   const v = S.view; const a = v.agentId ? agentById(v.agentId) : null;
   const title = a ? a.name : (v.title || (v.t === 'chat' ? 'New chat' : 'Thread'));
   const lead = a ? avatar(a, undefined, true) : '';
-  const buttons = (a ? '<button class="ib" data-act="watch" aria-label="Watch the sandbox">' + ICON.eye + '</button><button class="ib" data-act="chats" aria-label="Chats">' + ICON.clock + '</button>' : '')
+  const buttons = (v.t === 'thread' && !a ? '<button class="ib" id="subbtn" data-act="subagents" aria-label="Subagents" style="display:none;width:auto;padding:0 8px;gap:2px">' + ICON.users + '<span class="hdr-badge" id="subcnt">0</span></button>' : '')
+    + (a ? '<button class="ib" data-act="watch" aria-label="Watch the sandbox">' + ICON.eye + '</button><button class="ib" data-act="chats" aria-label="Chats">' + ICON.clock + '</button>' : '')
     + '<button class="ib" data-act="tmenu" aria-label="More actions">' + ICON.dots + '</button>';
-  app.innerHTML = '<div class="screen no-tabs glass ' + anim() + '"><header class="bar sub-page"><button class="ib" data-act="back" aria-label="Back">' + ICON.back + '</button><div class="lead">' + lead + '<div class="ttl"><h2 id="ttl">' + esc(title) + '</h2><div class="sub" id="sub"></div></div></div>' + buttons + '</header>'
+  app.innerHTML = '<div class="screen no-tabs glass ' + anim() + '"><header class="bar sub-page"><button class="ib" data-act="back" aria-label="Back">' + ICON.back + '</button><div class="lead">' + lead + '<div class="ttl"><div style="display:flex;align-items:center;min-width:0"><span id="pcrumb"></span><h2 id="ttl">' + esc(title) + '</h2></div><div class="sub" id="sub"></div></div></div>' + buttons + '</header>'
     + '<div class="stage"><div class="chat" id="chat">' + '<div class="empty" style="margin:auto">' + working('Loading') + '</div>' + '</div><button class="jump" id="jump" data-act="jump" aria-label="Jump to latest">' + ICON.down + '</button></div>'
     + composerHtml() + '</div>';
   wireComposer();
   $('#chat').addEventListener('scroll', onChatScroll, { passive: true });
   glassify(); S.chat = null; atBottom = true; refresh();
 }
+const PERM_LABELS = { read_only: 'Read-only', assisted_execution: 'Assisted', trusted_automation: 'Trusted' };
 /** A MenuSelect trigger, the Mac app's pill variant: label and a chevron that turns while open. */
 const trig = (act, label, { icon, on, cls } = {}) => '<button class="chip trig' + (on ? ' on' : '') + (cls ? ' ' + cls : '') + '" data-act="' + act + '" aria-haspopup="menu" aria-expanded="false">' + (icon ? ICON[icon] : '') + '<span>' + esc(label) + '</span><i class="cv">' + ICON.chev + '</i></button>';
 function composerHtml(opts = {}) {
   const v = S.view; const p = pickState();
   const a = v.agentId ? agentById(v.agentId) : null;
   const group = v.t === 'group';
-  // The Mac app's ModelEffortPicker: one pill dropdown each for CLI, model and effort.
+  const steerLabel = S.chat?.steerInPlace ? 'Steer' : 'Interrupt';
+  const perm = v.permissionMode || '';
+  // The Mac app's ModelEffortPicker + per-thread permission scope + in-place steer.
   const chips = group ? '' : trig('pickcli', p.cli ? cliName(p.cli) : 'Auto', { icon: 'cpu', on: !!p.cli })
     + (p.cli ? trig('pickmodel', p.model ? (p.modelLabel || p.model) : 'Auto model', { on: !!p.model }) : '')
     + (p.cli && p.model ? trig('pickeffort', p.effort ? p.effort.charAt(0).toUpperCase() + p.effort.slice(1) : 'Auto effort', { on: !!p.effort }) : '')
-    + (v.t === 'thread' && S.chat?.working ? trig('mode', v.mode === 'steer' ? 'Steer' : 'Queue', { icon: v.mode === 'steer' ? 'steer' : 'queue', cls: v.mode === 'steer' ? 'warn' : 'blue' }) : '');
+    + (v.t === 'thread' && !a ? trig('pickperm', perm ? (PERM_LABELS[perm] || perm) : 'Default perms', { icon: 'shield', on: !!perm }) : '')
+    + (v.t === 'thread' && S.chat?.working ? trig('mode', v.mode === 'steer' ? steerLabel : 'Queue', { icon: v.mode === 'steer' ? 'steer' : 'queue', cls: v.mode === 'steer' ? 'warn' : 'blue' }) : '');
   const draft = S.drafts[draftKey()] || { text: '', atts: [] };
-  const ph = opts.placeholder || (a ? 'Message ' + a.name : v.t === 'chat' ? 'Ask anything' : v.key ? 'Reply' : 'Describe the task');
-  return '<div class="composer">' + (group ? '<div class="chips top" id="targets"></div>' : '<div id="lowlim">' + limitWarn() + '</div>') + '<div class="queue" id="queue"></div><div class="box"><div class="atts" id="atts">' + attChips(draft.atts) + '</div><textarea id="ta" rows="1" placeholder="' + esc(ph) + '" enterkeyhint="send">' + esc(draft.text) + '</textarea><div class="tools"><button class="ib" data-act="attach" aria-label="Attach">' + ICON.clip + '</button><div class="grow" id="chips">' + chips + '</div><button class="send" id="send" data-act="' + (group ? 'gsend' : 'send') + '" aria-label="Send" disabled>' + ICON.send + '</button></div></div><input id="file" type="file" multiple hidden></div>';
+  const ph = opts.placeholder || (a ? 'Message ' + a.name : v.t === 'chat' ? 'Ask anything' : v.key ? 'Reply or /compact, /clear, /restart' : 'Describe the task');
+  return '<div class="composer">' + (group ? '<div class="chips top" id="targets"></div>' : '<div id="lowlim">' + limitWarn() + '</div>') + '<div class="inline-inbox" id="inline-inbox"></div><div id="suggest"></div><div class="queue" id="queue"></div><div class="box"><div class="atts" id="atts">' + attChips(draft.atts) + '</div><textarea id="ta" rows="1" placeholder="' + esc(ph) + '" enterkeyhint="send">' + esc(draft.text) + '</textarea><div class="tools"><button class="ib" data-act="attach" aria-label="Attach">' + ICON.clip + '</button><div class="grow" id="chips">' + chips + '</div><button class="send" id="send" data-act="' + (group ? 'gsend' : 'send') + '" aria-label="Send" disabled>' + ICON.send + '</button></div></div><input id="file" type="file" multiple hidden></div>';
 }
 const attChips = (atts) => atts.map((x, i) => '<div class="att"><span>' + esc(x.name) + '</span>' + (x.busy ? '<span class="glyph" aria-label="Uploading">·</span>' : '') + '<button data-act="rmatt" data-i="' + i + '" aria-label="Remove">×</button></div>').join('');
 function draftKey() { return S.view.t + ':' + (S.view.agentId || '') + ':' + (S.view.key || S.view.id || 'new'); }
@@ -1106,18 +1268,81 @@ async function refreshThread() {
   if (S.view !== v) return;
   paintChat(data, queue);
 }
+const SUGGEST_CACHE = new Map();
+const SUGGEST_DISMISSED = new Set();
+function paintSuggestion(taskId) {
+  const host = $('#suggest');
+  if (!host) return;
+  if (!taskId || SUGGEST_DISMISSED.has(taskId) || S.chat?.working) { host.innerHTML = ''; return; }
+  const cached = SUGGEST_CACHE.get(taskId);
+  if (cached !== undefined) {
+    host.innerHTML = cached ? '<div class="suggest"><span class="stxt">' + esc(cached) + '</span><button data-act="sguse" data-id="' + esc(taskId) + '">Use</button><button class="pri" data-act="sgsend" data-id="' + esc(taskId) + '">Send</button><button class="x" data-act="sgx" data-id="' + esc(taskId) + '" aria-label="Dismiss">×</button></div>' : '';
+    return;
+  }
+  SUGGEST_CACHE.set(taskId, null);
+  soft(rpc('task.suggestNext', { taskId }), null).then((res) => {
+    const text = res && typeof res.text === 'string' && res.text.trim() ? res.text.trim() : '';
+    SUGGEST_CACHE.set(taskId, text);
+    if (S.chat?.lastId === taskId && !S.chat?.working) paintSuggestion(taskId);
+  });
+}
+function paintInlineInbox(approvals, questions) {
+  const host = $('#inline-inbox');
+  if (!host) return;
+  const parts = [];
+  for (const a of approvals || []) {
+    parts.push('<div class="inline-card"><div class="ititle">Approval needed</div><div class="ibody">' + esc(a.summary || 'Allow this action?') + '</div><div class="iacts"><button class="pri" data-act="inapprove" data-id="' + esc(a.id) + '">Approve</button><button class="bad" data-act="indeny" data-id="' + esc(a.id) + '">Deny</button></div></div>');
+  }
+  for (const q of questions || []) {
+    const first = (q.questions || [])[0];
+    if (!first) continue;
+    const opts = (first.options || []).map((o) => '<button data-act="inanswer" data-id="' + esc(q.id) + '" data-q="' + esc(first.question) + '" data-o="' + esc(o.label) + '">' + esc(o.label) + '</button>').join('');
+    parts.push('<div class="inline-card"><div class="ititle">' + esc(first.header || 'Question') + '</div><div class="ibody">' + esc(first.question) + '</div><div class="iacts">' + (opts || '<button data-act="inanswerfree" data-id="' + esc(q.id) + '" data-q="' + esc(first.question) + '">Reply…</button>') + '</div></div>');
+  }
+  const html = parts.join('');
+  if (host.innerHTML !== html) host.innerHTML = html;
+}
 function paintChat(data, queue) {
   const last = data.turns[data.turns.length - 1];
   const was = S.chat?.working;
-  S.chat = { working: !!last && last.working, lastId: last?.id, lastState: last?.state, workspaceId: data.workspaceId };
+  const wasSteer = S.chat?.steerInPlace;
+  S.chat = {
+    working: !!last && last.working,
+    lastId: last?.id,
+    lastState: last?.state,
+    workspaceId: data.workspaceId,
+    lineage: data.lineage || null,
+    steerInPlace: !!data.steerInPlace,
+  };
   const a = S.view.agentId ? agentById(S.view.agentId) : null;
   const sub = $('#sub'); if (sub && !S.view.fresh) sub.textContent = last?.working ? (last.activity || 'Working…') : last ? stateLabel(last.state) + (a ? ' · ' + a.clis.map(cliName).join(' → ') : '') : (a ? a.clis.map(cliName).join(' → ') : '');
+  // Update parent breadcrumb & subagents count badge in header.
+  const crumb = $('#pcrumb');
+  if (crumb) {
+    const p = data.lineage?.parent;
+    crumb.innerHTML = p ? '<button class="parent-crumb" data-act="openparent" data-key="' + esc(p.parentThreadKey) + '" data-title="' + esc(p.parentTitle) + '">← ' + esc(p.parentTitle) + '</button>' : '';
+  }
+  const subBtn = $('#subbtn');
+  const subCnt = $('#subcnt');
+  const kids = data.lineage?.children || [];
+  if (subBtn && subCnt) {
+    subBtn.style.display = kids.length ? 'inline-flex' : 'none';
+    const attn = kids.reduce((n, k) => n + (k.pendingApprovals || 0) + (k.pendingQuestions || 0), 0);
+    subCnt.textContent = String(kids.length);
+    subCnt.className = 'hdr-badge' + (attn > 0 ? ' warn' : '');
+  }
+  SHOT_LISTS.length = 0;
   const msgs = data.turns.map(turnHtml).join('');
-  const live = last?.working ? working(last.activity || 'Thinking') : '';
+  const live = last?.working ? working(last.activity || 'Thinking', last.createdAt, last.activity && last.activity !== 'Thinking' ? last.activity : '') : '';
   const empty = !data.turns.length ? '<div class="empty" style="margin:auto">' + (a ? avatar(a, undefined) + '<b style="margin-top:10px">' + esc(a.name) + '</b>' + esc(a.description || 'Send a message to start.') : ico('work') + '<b>' + esc(S.view.title || 'New task') + '</b>Describe what you want done. It runs on your Mac.') + '</div>' : '';
   setChat(msgs + live + empty);
-  const q = $('#queue'); if (q) { const html = (queue || []).filter((x) => x.status === 'pending').map((x) => '<div class="qi"><span class="pill ' + (x.mode === 'steer' ? 'wait' : 'blue') + '" style="margin:0">' + (x.mode === 'steer' ? 'Steer' : 'Queued') + '</span><span class="grow">' + esc(x.objective) + '</span><button data-act="qcancel" data-id="' + x.id + '" aria-label="Remove">' + ICON.x + '</button></div>').join(''); if (q.innerHTML !== html) q.innerHTML = html; }
-  if (was !== S.chat.working) syncChips();
+  hydrateShots();
+  paintInlineInbox(data.pendingApprovals, data.pendingQuestions);
+  paintSuggestion(last && !last.working && last.state === 'COMPLETED' && !S.view.agentId ? last.id : null);
+  const q = $('#queue'); if (q) { const html = (queue || []).filter((x) => x.status === 'pending').map((x) => '<div class="qi"><span class="pill ' + (x.mode === 'steer' ? 'wait' : 'blue') + '" style="margin:0">' + (x.mode === 'steer' ? 'Steer' : 'Queued') + '</span><span class="grow" data-act="qedit" data-id="' + esc(x.id) + '" data-text="' + esc(x.objective) + '">' + esc(x.objective) + '</span><button data-act="qcancel" data-id="' + x.id + '" aria-label="Remove">' + ICON.x + '</button></div>').join(''); if (q.innerHTML !== html) q.innerHTML = html; }
+  if (was !== S.chat.working || wasSteer !== S.chat.steerInPlace) syncChips();
+  if (!S.chat.working) smoothStop();
+  else schedulePoll();
   syncSend();
 }
 
@@ -1127,14 +1352,30 @@ async function send() {
   const b = $('#send');
   if (b && b.dataset.mode === 'stop' && !text) { try { await rpc('task.cancel', { id: S.chat.lastId }); buzz(); toast('Stopping…'); refresh(); } catch (e) { fail(e); } return; }
   if (!text || d.atts.some((x) => x.busy)) return;
+  // Slash session commands: /compact, /clear, /restart.
+  const slash = /^\/(compact|clear|restart)$/i.exec(text);
+  if (slash && S.chat?.lastId && !S.chat?.working) {
+    const cmd = slash[1].toLowerCase();
+    b.disabled = true;
+    try {
+      await rpc('task.session', { taskId: S.chat.lastId, command: cmd });
+      delete S.drafts[draftKey()]; const ta = $('#ta'); if (ta) { ta.value = ''; ta.style.height = 'auto'; }
+      buzz(); toast('Session ' + cmd + ' done', { ok: true }); syncSend(); refresh();
+    } catch (e) { fail(e); syncSend(); }
+    return;
+  }
   const attachmentIds = d.atts.filter((x) => x.id).map((x) => x.id);
   const p = pickState();
-  const choice = p.cli && (p.model || p.effort) ? { runOptions: { main: { ...(p.model ? { model: p.model } : {}), ...(p.effort ? { effort: p.effort } : {}) } } } : {};
+  const runOptions = {
+    ...(p.cli && (p.model || p.effort) ? { main: { ...(p.model ? { model: p.model } : {}), ...(p.effort ? { effort: p.effort } : {}) } } : {}),
+    ...(v.permissionMode ? { permissionMode: v.permissionMode } : {}),
+  };
+  const choice = Object.keys(runOptions).length ? { runOptions } : {};
   const common = { objective: text, ...(attachmentIds.length ? { attachmentIds } : {}), ...(p.cli ? { agentId: p.cli } : {}), ...choice };
   const key = draftKey();
   b.disabled = true;
   try {
-    if (S.chat?.working) { await rpc('task.enqueue', { taskId: S.chat.lastId, mode: v.mode === 'steer' ? 'steer' : 'queue', objective: text, ...(p.cli ? { agentId: p.cli } : {}) }); toast(v.mode === 'steer' ? 'Steering the agent' : 'Queued for after this turn', { ok: true }); }
+    if (S.chat?.working) { await rpc('task.enqueue', { taskId: S.chat.lastId, mode: v.mode === 'steer' ? 'steer' : 'queue', objective: text, ...(p.cli ? { agentId: p.cli } : {}) }); toast(v.mode === 'steer' ? (S.chat.steerInPlace ? 'Steering in place' : 'Interrupting to steer') : 'Queued for after this turn', { ok: true }); }
     else if (v.key && S.chat?.lastId) await rpc('task.create', { workspaceId: S.chat.workspaceId, parentTaskId: S.chat.lastId, ...common });
     else if (v.agentId) {
       const ws = await rpc('agents.workspace'); const project = v.projectId;
@@ -1163,13 +1404,15 @@ async function refreshChat() {
   const running = busy ? (last.activity || []).filter((x) => x.status === 'running').pop() : null;
   const sub = $('#sub'); if (sub) sub.textContent = busy ? (running ? running.label : 'Thinking…') : [cliName(conv.thread.agentId), v.spaceId ? 'in ' + (spaceName(v.spaceId) || 'a space') : ''].filter(Boolean).join(' · ');
   const msgs = conv.messages.filter((m) => m.role === 'user' || m.content || m.error).map((m) => m.role === 'user' ? { role: 'user', text: m.content } : m.status === 'failed' || m.error ? { role: 'error', text: m.error || m.content || 'Failed' } : { role: 'agent', text: m.content, html: m.html, id: m.id, busy: m.status === 'streaming' });
-  paintMessages(msgs, busy, running ? running.label : 'Thinking');
+  paintMessages(msgs, busy, running ? running.label : 'Thinking', last?.createdAt);
 }
-function paintMessages(msgs, busy, label) {
-  const html = msgs.map((m) => m.role === 'user' ? '<div class="me">' + esc(m.text) + '</div>' : m.role === 'error' ? '<div class="er">' + esc(m.text) + '</div>' : agentMsg(m.text, [], m.id, m.busy, m.html)).join('')
-    + (busy ? working(label || 'Thinking') : '')
+function paintMessages(msgs, busy, label, sinceIso) {
+  const html = msgs.map((m) => m.role === 'user' ? '<div class="me">' + esc(m.text) + '</div>' : m.role === 'error' ? '<div class="er">' + esc(m.text) + '</div>' : agentMsg(m.text, [], m.id, m.busy, m.html, m.busy ? 'chat:' + m.id : undefined)).join('')
+    + (busy ? working(label || 'Thinking', sinceIso) : '')
     + (!msgs.length ? '<div class="empty" style="margin:auto">' + ico('chat') + '<b>New chat</b>Ask anything. Chats aren’t tied to a project.</div>' : '');
   setChat(html);
+  if (!busy) smoothStop();
+  else schedulePoll();
   syncSend();
 }
 async function sendChat() {
@@ -1200,6 +1443,60 @@ async function deleteThread() {
   if (chat) await rpc('chat.delete', { threadId: v.id }); else await rpc('task.deleteThread', { threadId: v.key, confirmed: true });
   buzz(12); toast('Deleted', { ok: true }); S.chats = null; back();
 }
+function openSubagentsSheet(focusId) {
+  const kids = S.chat?.lineage?.children || [];
+  if (!kids.length) return toast('No subagents in this thread yet.');
+  const rows = kids.map((k) => {
+    const indent = Math.max(0, (k.depth || 1) - 1) * 14;
+    const attn = (k.pendingApprovals || 0) + (k.pendingQuestions || 0);
+    const active = focusId === k.id;
+    return '<div style="padding-left:' + indent + 'px"><button class="sub-row' + (active ? ' on' : '') + '" data-subopen="' + esc(k.id) + '">'
+      + '<span class="sdot ' + esc(k.workState) + '"></span>'
+      + '<span class="stitle">' + esc(k.title) + '</span>'
+      + '<span class="smeta">' + esc(k.role) + (k.isolation === 'worktree' ? ' · wt' : '') + '</span>'
+      + (attn ? '<span class="hdr-badge warn">' + attn + '</span>' : '')
+      + '</button></div>';
+  }).join('');
+  sheet('Subagents (' + kids.length + ')', '<div class="sub-tree">' + rows + '</div><p style="font-size:12px;color:var(--mute);margin:0">Tap a subagent to inspect its live conversation, approve tool calls, steer, or stop it.</p>', (el) => {
+    el.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-subopen]');
+      if (!btn) return;
+      const kid = kids.find((k) => k.id === btn.dataset.subopen);
+      if (!kid) return;
+      closeSheet();
+      open({ t: 'thread', key: kid.childThreadKey, title: kid.title, workspaceId: kid.workspaceId });
+    });
+  });
+}
+async function openStacksSheet(workspaceId, threadKey) {
+  const [stacks, prs] = await Promise.all([
+    soft(rpc('github.stacks', { workspaceId }), []),
+    soft(rpc('github.threadPrs', { workspaceId, threadId: threadKey }), []),
+  ]);
+  const parts = [];
+  if (prs && prs.length) {
+    parts.push('<div style="margin-bottom:10px"><div style="font-size:12px;color:var(--mute);margin-bottom:4px">Linked PRs</div>'
+      + prs.map((p) => '<div class="sub-row" style="margin-bottom:4px"><span class="stitle">' + esc(p.repoName + ' #' + p.number + ' ' + p.title) + '</span><span class="smeta">' + esc(p.state) + '</span></div>').join('') + '</div>');
+  }
+  if (stacks && stacks.length) {
+    parts.push(stacks.map((st, idx) => '<div style="margin-bottom:10px"><div style="font-size:12px;color:var(--mute);margin-bottom:4px">Stack ' + (idx + 1) + ' (' + st.prs.length + ' layers)</div>'
+      + st.prs.map((p, i) => '<div class="sub-row" style="margin-bottom:4px"><span class="smeta">' + (i + 1) + '.</span><span class="stitle">#' + p.number + ' ' + esc(p.title) + '</span><span class="smeta">' + esc(p.headRef) + ' → ' + esc(p.baseRef) + '</span></div>').join('') + '</div>').join(''));
+  }
+  sheet('Pull requests & stacks', parts.length ? parts.join('') : '<p style="font-size:13px;color:var(--mute);margin:0">No linked PRs or stacked PRs found for this project.</p>');
+}
+async function pickPermission(anchor) {
+  const globalProfile = await soft(rpc('permission.getProfile'), 'assisted_execution');
+  const rank = { read_only: 0, assisted_execution: 1, trusted_automation: 2 };
+  const cap = rank[globalProfile] ?? 1;
+  const items = [
+    { label: 'Default (' + (PERM_LABELS[globalProfile] || globalProfile) + ')', icon: 'shield', checked: !S.view.permissionMode, run: () => { S.view.permissionMode = ''; syncChips(); } },
+    ...(['read_only', 'assisted_execution', 'trusted_automation']).filter((p) => rank[p] <= cap).map((p) => ({
+      label: PERM_LABELS[p], icon: 'shield', checked: S.view.permissionMode === p,
+      run: () => { S.view.permissionMode = p; syncChips(); },
+    })),
+  ];
+  popMenu(anchor, { label: 'Thread permissions', items });
+}
 function threadMenu(anchor) {
   const v = S.view; const items = [];
   if (v.t === 'chat') {
@@ -1212,6 +1509,8 @@ function threadMenu(anchor) {
     if (S.chat?.working) items.push({ label: 'Stop', icon: 'x', sub: 'Cancel the turn that’s running', run: async () => { await rpc('task.cancel', { id: S.chat.lastId }); toast('Stopping…'); refresh(); } });
     if (S.chat && FAILED.includes(S.chat.lastState)) items.push({ label: 'Retry', icon: 'retry', sub: 'Run the last turn again', run: async () => { await rpc('task.retry', { id: S.chat.lastId }); buzz(); toast('Retrying', { ok: true }); refresh(); } });
     if (v.pr) items.push({ label: 'Open pull request', icon: 'link', run: () => { window.open(v.pr, '_blank', 'noopener'); } });
+    if (S.chat?.lineage?.children?.length) items.push({ label: 'Subagents (' + S.chat.lineage.children.length + ')', icon: 'users', run: () => openSubagentsSheet() });
+    if (S.chat?.workspaceId && !v.agentId) items.push({ label: 'Pull request stacks', icon: 'link', run: () => openStacksSheet(S.chat.workspaceId, v.key) });
     if (!v.agentId) items.push({ label: 'Settle', icon: 'check', sub: 'Move out of the Work board', run: async () => { await api('/api/tier', { key: v.key, action: 'settle' }); toast('Settled', { ok: true }); } }, { label: 'Snooze', icon: 'clock', run: () => snoozeSheet(v.key, anchor) });
     items.push('-', { label: 'Delete thread', icon: 'trash', danger: true, run: deleteThread });
   }
@@ -1512,8 +1811,21 @@ document.addEventListener('click', async (e) => {
       case 'pickeffort': return pickEffort(el);
       case 'mode': return popMenu(el, { label: 'When to send', items: [
         { label: 'Queue', icon: 'queue', hint: 'Run after the current turn', checked: S.view.mode !== 'steer', run: () => { S.view.mode = 'queue'; syncChips(); } },
-        { label: 'Steer', icon: 'steer', hint: 'Interrupt the agent and run this next', checked: S.view.mode === 'steer', run: () => { S.view.mode = 'steer'; syncChips(); } },
+        { label: S.chat?.steerInPlace ? 'Steer' : 'Interrupt', icon: 'steer', hint: S.chat?.steerInPlace ? 'Guide the running agent mid-turn' : 'Interrupt the agent and run this next', checked: S.view.mode === 'steer', run: () => { S.view.mode = 'steer'; syncChips(); } },
       ] });
+      case 'pickperm': return pickPermission(el);
+      case 'subagents': return openSubagentsSheet();
+      case 'subagent': return open({ t: 'thread', key: el.dataset.thread, title: $('.dtitle', el)?.textContent || 'Subagent', workspaceId: S.chat?.workspaceId });
+      case 'openparent': return open({ t: 'thread', key: el.dataset.key, title: el.dataset.title || 'Parent thread', workspaceId: S.chat?.workspaceId });
+      case 'shot': return openLightbox(+el.dataset.l, +el.dataset.i);
+      case 'sguse': { const txt = SUGGEST_CACHE.get(el.dataset.id); if (txt) { const ta = $('#ta'); if (ta) { ta.value = txt; draft().text = txt; ta.dispatchEvent(new Event('input')); ta.focus(); } } SUGGEST_DISMISSED.add(el.dataset.id); return paintSuggestion(null); }
+      case 'sgsend': { const txt = SUGGEST_CACHE.get(el.dataset.id); if (txt) { const ta = $('#ta'); if (ta) { ta.value = txt; draft().text = txt; } SUGGEST_DISMISSED.add(el.dataset.id); paintSuggestion(null); return send(); } return; }
+      case 'sgx': SUGGEST_DISMISSED.add(el.dataset.id); return paintSuggestion(null);
+      case 'inapprove': case 'indeny': { await rpc('approval.resolve', { approvalId: el.dataset.id, decision: act === 'inapprove' ? 'approved' : 'denied' }); buzz(); toast(act === 'inapprove' ? 'Approved' : 'Denied', { ok: act === 'inapprove' }); return refresh(); }
+      case 'inanswer': { await rpc('question.answer', { id: el.dataset.id, answers: { [el.dataset.q]: [el.dataset.o] } }); buzz(); toast('Answered', { ok: true }); return refresh(); }
+      case 'inanswerfree': { const ans = await promptSheet('Answer question', { placeholder: 'Type your answer…', label: 'Send' }); if (!ans) return; await rpc('question.answer', { id: el.dataset.id, answers: { [el.dataset.q]: [ans] } }); buzz(); toast('Answered', { ok: true }); return refresh(); }
+      case 'qedit': { const next = await promptSheet('Edit queued message', { value: el.dataset.text || '', label: 'Save' }); if (!next) return; await rpc('task.queueEdit', { id: el.dataset.id, objective: next, sendNow: false }); buzz(); toast('Updated', { ok: true }); return refresh(); }
+      case 'editprompt': { const next = await promptSheet('Edit prompt & rewind', { value: el.dataset.text || '', label: 'Rewind & resend', desc: 'Supersedes this turn and later turns in the thread.' }); if (!next) return; await rpc('task.rewind', { taskId: el.dataset.id, objective: next, restoreFiles: false }); buzz(); toast('Rewound & resent', { ok: true }); return refresh(); }
       case 'qcancel': await rpc('task.queueCancel', { id: el.dataset.id }); buzz(); return refresh();
       case 'tmenu': return threadMenu(el);
       case 'copy': return copyText(COPIES[+el.dataset.i] || '');

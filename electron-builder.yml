@@ -26,10 +26,22 @@ mac:
   # the UI). With an ad-hoc signature it's a normal Gatekeeper
   # "unidentified developer" warning (right-click > Open).
   identity: "-"
+  # Dictation records from the microphone; macOS shows this when asking.
+  extendInfo:
+    NSMicrophoneUsageDescription: Conductor uses the microphone when you dictate a message.
   target:
     - target: dmg
       arch:
         - arm64
 
+# conductor://prompt?text=… links open a prefilled draft.
+protocols:
+  - name: Conductor
+    schemes:
+      - conductor
+
 dmg:
   artifactName: ${productName}-${version}-${arch}.${ext}
+
+asarUnpack:
+  - node_modules/node-pty/**

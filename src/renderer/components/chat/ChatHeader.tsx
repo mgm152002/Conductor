@@ -16,11 +16,18 @@ import { HostBadge } from '../ui/HostBadge';
 import { DelegateToCloudButton } from '../phone/DelegateToCloudButton';
 import { useThreadSandboxAgent } from '../../stores/sandbox-agent-store';
 import { AgentAvatar } from '../ui/AgentAvatar';
+import { AutoSettleToggle } from '../threads/Organization';
+import { useDelegations } from '../../hooks/useDelegations';
+import { useThreadNavigation } from '../../hooks/useThreadNavigation';
+import { useT } from '../../lib/i18n';
 
 // The thread header: project / thread breadcrumb, a status pill, the
 // recovery actions that apply to the current state, and the details toggle.
 
 export function ChatHeader({ project, task, title }: { project: Workspace | undefined; task: Task | null; title?: Task }): React.JSX.Element {
+  const t = useT();
+  const { openThread } = useThreadNavigation();
+  const { lineage } = useDelegations(task !== null ? (task.threadId ?? task.id) : undefined);
   const pending = useApprovalStore((s) => s.pending);
   const pendingQuestions = useQuestionStore((s) => s.pending);
   const taskMap = useTaskStore((s) => s.tasks);
@@ -119,6 +126,16 @@ export function ChatHeader({ project, task, title }: { project: Workspace | unde
           <>
             <span className="text-muted-foreground/50" aria-hidden="true">/</span>
             <h1 className="min-w-0 truncate font-medium text-foreground" title={(title ?? task).objective}>{threadTitle(title ?? task)}</h1>
+            {lineage.parent !== undefined ? (
+              <button
+                type="button"
+                onClick={() => { void openThread({ id: lineage.parent!.parentThreadKey, workspaceId: task.workspaceId }); }}
+                className="ml-1 inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-muted/50 px-2 py-0.5 text-2xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
+                title={`Delegated ${lineage.parent.role} subagent — click to return to parent thread`}
+              >
+                ← {lineage.parent.parentTitle.slice(0, 28)}
+              </button>
+            ) : null}
             {sandboxAgent !== undefined ? (
               <span className="ml-1 flex shrink-0 items-center gap-1.5 rounded-full border border-border py-0.5 pr-2 pl-0.5 text-2xs font-medium text-foreground" title={`Run by ${sandboxAgent.name}, with its own sandbox`}>
                 <AgentAvatar agent={sandboxAgent} size={20} mood={status?.active === true ? (task?.state === 'WAITING_FOR_APPROVAL' || pending.some((request) => request.taskId === task?.id) ? 'waiting' : 'working') : task?.state === 'COMPLETED' ? 'done' : task?.state === 'FAILED' ? 'error' : 'idle'} />{sandboxAgent.name}
@@ -131,7 +148,7 @@ export function ChatHeader({ project, task, title }: { project: Workspace | unde
         {status !== null ? (
           <span className={cn('ml-1.5 flex h-5 shrink-0 items-center gap-1.5 rounded-full bg-current/10 px-2 text-2xs font-medium', status.colorClass)}>
             <span className={cn('size-1.5 rounded-full', status.dotClass, status.pulse && tierInfo?.tier !== 'snoozed' && 'animate-status-pulse')} />
-            {tierInfo?.tier === 'needs-attention' ? tierInfo.attentionLabel : tierInfo?.tier === 'snoozed' ? (snoozeCountdown !== null ? `Snoozed · wakes ${snoozeCountdown}` : 'Snoozed') : tierInfo?.tier === 'settled' ? 'Settled' : status.label}
+            {tierInfo?.tier === 'needs-attention' ? tierInfo.attentionLabel : tierInfo?.tier === 'snoozed' ? (snoozeCountdown !== null ? t('thread.snoozedWakes', { when: snoozeCountdown }) : t('tier.snoozed')) : tierInfo?.tier === 'settled' ? t('tier.settled') : status.label}
           </span>
         ) : null}
       </div>
@@ -141,7 +158,7 @@ export function ChatHeader({ project, task, title }: { project: Workspace | unde
           setError(null);
           void window.conductor.sandbox.openViewer(sandboxAgent.id).catch((err: unknown) => { setError(err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : 'Could not open the sandbox'); });
         }}>
-          <MonitorIcon size={13} />Watch
+          <MonitorIcon size={13} />{t('thread.watch')}
         </Button>
       ) : null}
       {task !== null && project !== undefined && task.state === 'COMPLETED' && (title ?? task)?.prUrl === undefined ? (
@@ -161,7 +178,7 @@ export function ChatHeader({ project, task, title }: { project: Workspace | unde
               .finally(() => { setBusy(null); });
           }}
         >
-          <PullRequestIcon size={13} /> File PR
+          <PullRequestIcon size={13} /> {t('thread.filePr')}
         </Button>
       ) : null}
       {(title ?? task)?.prUrl !== undefined ? (
@@ -183,19 +200,20 @@ export function ChatHeader({ project, task, title }: { project: Workspace | unde
       {task !== null && tierInfo !== null ? (
         <>
           {tierInfo.tier !== 'settled' ? (
-            <Button size="icon" variant="ghost" aria-label={`Mark thread as settled: ${threadTitle(title ?? task)}`} title="Mark as settled" onClick={() => { useThreadTierStore.getState().markSettled(threadKey(title ?? task), task.updatedAt); }}>
+            <Button size="icon" variant="ghost" aria-label={`Mark thread as settled: ${threadTitle(title ?? task)}`} title={t('thread.markSettled')} onClick={() => { useThreadTierStore.getState().markSettled(threadKey(title ?? task), task.updatedAt); }}>
               <CheckIcon size={14} />
             </Button>
           ) : null}
           {tierInfo.tier === 'snoozed' || tierInfo.tier === 'settled' ? (
-            <Button size="icon" variant="ghost" aria-label={tierInfo.tier === 'snoozed' ? `Wake thread: ${threadTitle(title ?? task)}` : `Move thread back to Needs attention: ${threadTitle(title ?? task)}`} title={tierInfo.tier === 'snoozed' ? 'Wake now' : 'Move back to Needs attention'} onClick={() => { useThreadTierStore.getState().clear(threadKey(title ?? task)); }}>
+            <Button size="icon" variant="ghost" aria-label={tierInfo.tier === 'snoozed' ? `Wake thread: ${threadTitle(title ?? task)}` : `Move thread back to Needs attention: ${threadTitle(title ?? task)}`} title={tierInfo.tier === 'snoozed' ? t('thread.wake') : t('thread.unsettle')} onClick={() => { useThreadTierStore.getState().clear(threadKey(title ?? task)); }}>
               <RotateIcon size={14} />
             </Button>
           ) : (
-            <Button size="icon" variant="ghost" aria-label={`Snooze thread: ${threadTitle(title ?? task)}`} title="Snooze — choose when it wakes up" onClick={() => { setSnoozing(true); }}>
+            <Button size="icon" variant="ghost" aria-label={`Snooze thread: ${threadTitle(title ?? task)}`} title={t('thread.snooze')} onClick={() => { setSnoozing(true); }}>
               <ClockIcon size={14} />
             </Button>
           )}
+          <AutoSettleToggle id={threadKey(title ?? task)} always />
         </>
       ) : null}
       {task !== null && snoozing ? (
@@ -206,7 +224,7 @@ export function ChatHeader({ project, task, title }: { project: Workspace | unde
         />
       ) : null}
       {task !== null ? (
-        <Button size="icon" variant="ghost" aria-label={`Rename thread: ${threadTitle(title ?? task)}`} title="Rename thread" onClick={() => { setRenaming(true); }}>
+        <Button size="icon" variant="ghost" aria-label={`Rename thread: ${threadTitle(title ?? task)}`} title={t('thread.rename')} onClick={() => { setRenaming(true); }}>
           <PencilIcon size={14} />
         </Button>
       ) : null}
@@ -220,13 +238,13 @@ export function ChatHeader({ project, task, title }: { project: Workspace | unde
         />
       ) : null}
       {task?.state === 'BLOCKED' ? (
-        <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => { void retry(); }}><RotateIcon size={13} />{busy === 'retry' ? 'Retrying…' : 'Retry'}</Button>
+        <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => { void retry(); }}><RotateIcon size={13} />{busy === 'retry' ? 'Retrying…' : t('thread.retry')}</Button>
       ) : null}
       {task !== null && (task.state === 'RECOVERABLE_INTERRUPTION' || task.state === 'BLOCKED') ? (
-        <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => { void resume(false); }}><PlayIcon size={12} />{busy === 'resume' ? 'Resuming…' : 'Resume'}</Button>
+        <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => { void resume(false); }}><PlayIcon size={12} />{busy === 'resume' ? 'Resuming…' : t('thread.resume')}</Button>
       ) : null}
       {task !== null ? (
-        <Button size="icon" variant="ghost" aria-label={detailsOpen ? 'Hide details' : 'Show details'} aria-pressed={detailsOpen} title="Plan, checks, files and context" onClick={() => { setDetailsOpen(!detailsOpen); }} className={cn(detailsOpen && 'bg-accent text-foreground')}>
+        <Button size="icon" variant="ghost" aria-label={detailsOpen ? t('thread.hideDetails') : t('thread.showDetails')} aria-pressed={detailsOpen} title="Plan, checks, files and context" onClick={() => { setDetailsOpen(!detailsOpen); }} className={cn(detailsOpen && 'bg-accent text-foreground')}>
           <PanelRightIcon size={16} />
         </Button>
       ) : null}

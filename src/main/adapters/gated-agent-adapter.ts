@@ -30,6 +30,8 @@ export interface Launch {
   env?: Record<string, string>;
   /** Written to stdin, which is then closed. Omit to keep stdin open. */
   stdin?: string;
+  /** Keep stdin open after writing `stdin` (streaming input; the subclass closes it). */
+  keepStdinOpen?: boolean;
 }
 
 export interface GatedLive {
@@ -56,6 +58,7 @@ export interface GatedLive {
 }
 
 export interface GatedAdapterConfig {
+  screenshots?:import('../desk/screenshots').Screenshots;
   id: string;
   name: string;
   command: string;
@@ -161,7 +164,7 @@ export abstract class GatedAgentAdapter implements AgentAdapter {
     });
     if (launch.stdin !== undefined) {
       child.stdin.write(launch.stdin);
-      child.stdin.end();
+      if (launch.keepStdinOpen !== true) child.stdin.end();
     }
   }
 

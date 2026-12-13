@@ -6,7 +6,21 @@ import { join } from 'node:path';
 
 const args = process.argv.slice(2);
 const flag = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
-const prompt = await new Promise((resolve) => { let s = ''; process.stdin.on('data', (d) => { s += d; }); process.stdin.on('end', () => resolve(s)); });
+const streamingInput = flag('--input-format') === 'stream-json';
+const rawPrompt = await new Promise((resolve) => {
+  let s = '';
+  process.stdin.on('data', (d) => {
+    s += d;
+    if (streamingInput && s.includes('\n')) {
+      process.stdin.pause();
+      resolve(s.slice(0, s.indexOf('\n')));
+    }
+  });
+  process.stdin.on('end', () => resolve(s));
+});
+const prompt = streamingInput
+  ? (JSON.parse(rawPrompt).message?.content?.[0]?.text ?? '')
+  : rawPrompt;
 const objective = JSON.parse(prompt.split('\n')[1] ?? '{}').objective ?? '';
 
 // `--output-format json`: one result envelope, as Claude Code 2.1.310 prints it.

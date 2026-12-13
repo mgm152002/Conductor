@@ -34,9 +34,9 @@ export function pastedImageFiles(input: { files: Iterable<AttachmentDraftFile>; 
 }
 
 /** Shared task/chat draft. Call reset() only after a successful send (it keeps stored files). */
-export function useAttachmentDraft() {
-  const [attachments, setAttachments] = useState<AttachmentSummary[]>([]);
-  const current = useRef<AttachmentSummary[]>([]);
+export function useAttachmentDraft(initial:AttachmentSummary[] = []) {
+  const [attachments, setAttachments] = useState<AttachmentSummary[]>(initial);
+  const current = useRef<AttachmentSummary[]>(initial);
   const locked = useRef(false);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<AttachmentProgress | null>(null);
@@ -119,7 +119,7 @@ export function useAttachmentDraft() {
     void addFiles(pasted.files);
   };
   return { attachments, attachmentIds: attachments.map(item => item.id), busy, progress, errors,
-    pick, addFiles, remove, reset, clear, clearErrors: () => setErrors([]), onDragOver, onDrop, onPaste };
+    pick, addFiles, remove, reset, clear, restore:update, clearErrors: () => setErrors([]), onDragOver, onDrop, onPaste };
 }
 
 export type AttachmentDraft = ReturnType<typeof useAttachmentDraft>;

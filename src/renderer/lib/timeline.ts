@@ -14,7 +14,10 @@ import type { ChatActivity, ChatMessage } from '@shared/chat-contract';
 
 export type WorkTone = 'neutral' | 'success' | 'error' | 'running';
 
+import {screenshotRefs} from '@shared/screenshots';
 export interface WorkEntry {
+  screenshots?:string[];
+  imagePath?:string;
   id: string;
   icon: 'terminal' | 'file' | 'thinking' | 'tool' | 'search' | 'read' | 'plan' | 'state' | 'artifact' | 'approval';
   label: string;
@@ -36,7 +39,8 @@ export type TimelineItem =
   | { kind: 'notice'; id: string; text: string; at: string }
   | { kind: 'error'; id: string; text: string; at: string; stale?: boolean }
   | { kind: 'diagnostics'; id: string; text: string; at: string }
-  | { kind: 'handoff'; id: string; fromAgent?: string; fromModel?: string; toAgentId: string; toAgent: string; toModel?: string; reason?: string; at: string };
+  | { kind: 'handoff'; id: string; fromAgent?: string; fromModel?: string; toAgentId: string; toAgent: string; toModel?: string; reason?: string; at: string }
+  | { kind: 'delegation'; id: string; delegationId: string; childTaskId: string; childThreadKey: string; title: string; role: string; agentName?: string; model?: string; isolation: string; mode: string; at: string };
 
 type Json = Record<string, unknown>;
 
@@ -283,6 +287,20 @@ export function buildTimeline(task: Task, details: TaskDetails | null): Timeline
    * call the CLI reports and the thread only ever shows "Working".
    */
   const handleLogPayload = (event: TaskEvent, logPayload: Json): void => {
+    if (logPayload['steer'] === true) {
+      // A message the user steered into the running turn: a user bubble at
+      // its point in the conversation; the agent's next words follow it.
+      const said = str(logPayload['text']);
+      if (said === undefined || said.trim() === '') return;
+      flushProse();
+      flushWork();
+      liveReply = null;
+      sealedReply = null;
+      for (const prior of byKey.values()) sealedEntries.add(prior);
+      for (const prior of byItemId.values()) sealedEntries.add(prior);
+      items.push({ kind: 'user', id: `steer:${event.id}`, text: said, criteria: [], attachments: [], at: event.createdAt });
+      return;
+    }
     const text = str(logPayload['message']) ?? str(logPayload['text']);
     if (isAgentFallbackEvent(event) || isModelFallbackEvent(event)) {
       // A CLI/model switch is shown as a handoff divider in the answer space,
@@ -295,6 +313,33 @@ export function buildTimeline(task: Task, details: TaskDetails | null): Timeline
     }
     const detail = str(logPayload['detail']);
     const kind = str(logPayload['kind']);
+    if (kind === 'delegation') {
+      const delegationId = str(logPayload['delegationId']);
+      const childTaskId = str(logPayload['childTaskId']);
+      const childThreadKey = str(logPayload['childThreadKey']);
+      const title = str(logPayload['title']) ?? text ?? 'Subagent';
+      if (delegationId !== undefined && childTaskId !== undefined && childThreadKey !== undefined) {
+        flushProse();
+        flushWork();
+        const agentName = str(logPayload['agentName']) ?? str(logPayload['agentId']);
+        const model = str(logPayload['model']);
+        items.push({
+          kind: 'delegation',
+          id: `delegation:${delegationId}`,
+          delegationId,
+          childTaskId,
+          childThreadKey,
+          title,
+          role: str(logPayload['role']) ?? 'general',
+          ...(agentName !== undefined ? { agentName } : {}),
+          ...(model !== undefined ? { model } : {}),
+          isolation: str(logPayload['isolation']) ?? 'shared',
+          mode: str(logPayload['mode']) ?? 'async',
+          at: event.createdAt,
+        });
+        return;
+      }
+    }
     if (kind === 'reply' && text !== undefined && text.trim() !== '') {
       // Streamed reply snapshot: update the current segment's assistant
       // item in place. A snapshot that does not continue the live segment
@@ -342,6 +387,7 @@ export function buildTimeline(task: Task, details: TaskDetails | null): Timeline
     // earlier group if assistant prose was flushed in between.
     if (existing !== undefined) {
       if (text !== undefined) existing.label = kind === 'reasoning' ? firstLine(text) : text.trim();
+      Object.assign(existing,screenshotRefs(logPayload));
       if (detail !== undefined) existing.detail = detail;
       if (kind !== undefined) existing.icon = iconForLogKind(kind);
       if (source !== undefined) existing.source = source;
@@ -353,6 +399,7 @@ export function buildTimeline(task: Task, details: TaskDetails | null): Timeline
     if (label === '') return;
     const entry: WorkEntry = {
       id: key !== undefined ? `log:${key}:${event.id}` : event.id,
+      ...screenshotRefs(logPayload),
       icon: iconForLogKind(kind),
       label,
       ...(detail !== undefined ? { detail } : kind === 'reasoning' && text !== undefined ? { detail: text } : {}),
@@ -572,6 +619,8 @@ export function buildChatMessageTimeline(message: ChatMessage): TimelineItem[] {
   const activity = message.activity ?? [];
   const toEntry = (entry: ChatActivity): WorkEntry => ({
     id: entry.id,
+    ...screenshotRefs(entry),
+    ...(entry.imagePath?{imagePath:entry.imagePath}:{}),
     icon: iconForLogKind(entry.kind),
     label: entry.label,
     ...(entry.detail !== undefined ? { detail: entry.detail } : {}),
@@ -638,7 +687,7 @@ export function buildChatMessageTimeline(message: ChatMessage): TimelineItem[] {
 }
 
 function workEntryFor(itemType: string | undefined, item: Json, completed: boolean, event: TaskEvent, itemId: string): WorkEntry | null {
-  const base = { id: `${itemId}:${event.id}`, at: event.createdAt };
+  const base = { ...screenshotRefs(item),id: `${itemId}:${event.id}`, at: event.createdAt };
   switch (itemType) {
     case 'reasoning': {
       const text = str(item['text']);
@@ -670,7 +719,7 @@ function workEntryFor(itemType: string | undefined, item: Json, completed: boole
     case 'image_view': {
       const path = str(item['path']) ?? '';
       const name = path.split('/').filter(Boolean).pop() ?? 'image';
-      return { ...base, icon: 'read', label: `Viewed ${name}`, ...(path !== '' ? { detail: path } : {}), tone: 'neutral' };
+      return { ...base, icon: 'read', imagePath:path, label: `Viewed ${name}`, ...(path !== '' ? { detail: path } : {}), tone: 'neutral' };
     }
     case 'web_search':
       return { ...base, icon: 'search', label: `Searched “${str(item['query']) ?? ''}”`, tone: 'neutral' };

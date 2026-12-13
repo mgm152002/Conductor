@@ -1,4 +1,9 @@
-import { useEffect } from 'react';
+import { useDimension } from './desk/controls';
+import { shortcut,usePreferences } from '../stores/preferences';
+import { useThemeStore } from '../stores/theme-store';
+import { isWorkingState } from '../lib/thread-status';
+import { useTaskStore } from '../stores/task-store';
+import { useEffect,useRef } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { Sidebar } from './Sidebar';
 import { CommandPalette } from './CommandPalette';
@@ -15,6 +20,7 @@ import { useChatStore } from '../stores/chat-store';
 import { useHostContextStore } from '../stores/host-context-store';
 import { useChatEvents } from '../hooks/useChatEvents';
 import { useThreadLoaders } from '../hooks/useThreadLoaders';
+import { usePromptLinks } from '../hooks/usePromptLinks';
 
 // App shell: the sidebar at the left (navigation and the current surface's
 // list) and the routed screen beside it, each screen with its own thin header.
@@ -24,10 +30,35 @@ import { useThreadLoaders } from '../hooks/useThreadLoaders';
 // mounted across every screen (Requirement 22.1, 22.2).
 export function AppLayout(): React.JSX.Element {
   useSystemAppearance();
+  const sidebar=useDimension('sidebar',256,240,500,'left');
+  const keepAwake=usePreferences(s=>s.keepAwake);
+  const working=useTaskStore(s=>Object.values(s.tasks).some(t=>isWorkingState(t.state)));
+  useEffect(()=>{
+    if(!window.conductor.desk)return;
+    void window.conductor.desk.power(keepAwake&&working).catch(()=>{});
+    return ()=>{void window.conductor.desk.power(false).catch(()=>{});};
+  },[keepAwake,working]);
   useChatEvents();
   useThreadLoaders();
+  usePromptLinks();
   const { errors, retry } = useTaskEvents();
-  const { newThread } = useThreadNavigation();
+  const { newThread,openThread } = useThreadNavigation();
+  const initialThread=useRef(new URLSearchParams(useLocation().search).get('thread'));
+  useEffect(()=>{
+    const focus=(id:unknown)=>{
+      if(typeof id!=='string')return;
+      void window.conductor.task.get(id).then(task=>{
+        useTaskStore.getState().upsert(task);
+        return openThread(task);
+      }).catch(()=>useUiStore.getState().setNotice('Could not open that thread.'));
+    };
+    if(initialThread.current){
+      if(window.conductor.desk?.detached)useUiStore.setState({panelCollapsed:true});
+      focus(initialThread.current);
+      initialThread.current=null;
+    }
+    return window.conductor.on('desk.focus',focus);
+  },[openThread]);
   const { pathname } = useLocation();
   const notice = useUiStore((s) => s.notice);
   const setNotice = useUiStore((s) => s.setNotice);
@@ -47,34 +78,52 @@ export function AppLayout(): React.JSX.Element {
   }, [refreshHost]);
 
   useEffect(() => {
+    const memory=new WeakMap<Element,HTMLElement>();
+    const selector='nav[aria-label="Primary"], [data-area]';
+    const remember=(e:FocusEvent)=>{
+      if(!(e.target instanceof HTMLElement))return;
+      const region=e.target.closest(selector);
+      if(region)memory.set(region,e.target);
+    };
+    document.addEventListener('focusin',remember);
     const onKey = (event: KeyboardEvent): void => {
-      if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return;
-      const key = event.key.toLowerCase();
-      if (key === 'n') {
+      if(event.defaultPrevented||event.isComposing)return;
+      const key=shortcut(event);
+      if(key==='focus'){
+        if(document.querySelector('[aria-modal="true"]'))return;
+        const regions=Array.from(document.querySelectorAll<HTMLElement>('nav[aria-label="Primary"], [data-area]')).filter(el=>el.offsetWidth>0);
+        const current=regions.findIndex(el=>el.contains(document.activeElement));
+        const region=regions[(current+(event.shiftKey?-1:1)+regions.length)%regions.length];
+        const saved=region&&memory.get(region);
+        const target=saved?.isConnected&&saved.getClientRects().length&&!saved.matches(':disabled')?saved:region?.querySelector<HTMLElement>('textarea:not(:disabled),input:not(:disabled),button:not(:disabled),[tabindex="0"]');
+        if(target){event.preventDefault();target.focus();}
+      }else if(key==='theme'){
+        event.preventDefault();const theme=useThemeStore.getState();theme.setScheme(theme.appearance==='dark'?'light':'dark');
+      }else if (key === 'new') {
         event.preventDefault();
         if (pathname === '/home') useChatStore.getState().select(null);
         else void newThread();
-      } else if (key === 'k') {
+      } else if (key === 'palette') {
         event.preventDefault();
         const ui = useUiStore.getState();
         ui.setPaletteOpen(!ui.paletteOpen);
-      } else if (key === 'b') {
+      } else if (key === 'sidebar') {
         event.preventDefault();
         const ui = useUiStore.getState();
         ui.setPanelCollapsed(!ui.panelCollapsed);
-      } else if (key === ',') {
+      } else if (key === 'settings') {
         event.preventDefault();
         navigate('/settings');
       }
     };
     window.addEventListener('keydown', onKey);
-    return () => { window.removeEventListener('keydown', onKey); };
+    return () => {document.removeEventListener('focusin',remember); window.removeEventListener('keydown', onKey); };
   }, [newThread, pathname, navigate]);
 
   return (
     <div data-sidebar={panelCollapsed ? 'hidden' : 'shown'} className="flex h-full w-full flex-col bg-background text-foreground">
       <div className="flex min-h-0 flex-1">
-        {panelCollapsed ? null : <Sidebar />}
+        {panelCollapsed ? null : <><Sidebar width={sidebar.value}/>{sidebar.handle}</>}
         <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
           {remoteHost !== null ? (
             <div className="flex shrink-0 items-center justify-between gap-2 border-b border-emerald-500/25 bg-emerald-500/10 px-3 py-1.5 text-xs text-foreground">

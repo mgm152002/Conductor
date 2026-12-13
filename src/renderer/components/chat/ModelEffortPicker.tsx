@@ -1,3 +1,5 @@
+import {useState} from 'react';
+import {isValidModelId} from '@shared/model-defaults';
 import type { RunChoice } from '@shared/agent-models';
 import { useAgentModels } from '../../hooks/useAgentModels';
 import { cn } from '../../lib/cn';
@@ -21,6 +23,8 @@ export function ModelEffortPicker({ agentId, value, onChange, variant = 'pill', 
   label?: string;
 }): React.JSX.Element {
   const catalog = useAgentModels(agentId);
+  const [custom,showCustom]=useState(false);
+  const [model,edit]=useState('');
   const models = catalog?.models ?? [];
   const selected = models.find((m) => m.id === value.model);
   // Effort levels the selected model accepts, mirroring run resolution:
@@ -52,9 +56,9 @@ export function ModelEffortPicker({ agentId, value, onChange, variant = 'pill', 
           searchable
           label={label ? `${label} model` : 'Model'}
           value={value.model ?? ''}
-          disabled={loading || models.length === 0}
+          disabled={loading}
           title={catalog?.error ?? (models.length === 0 && !loading ? 'This agent uses its own default model' : 'Auto picks a cheaper model for quick requests')}
-          onChange={(next) => { set({ model: next || undefined }); }}
+          onChange={(next) => { if(next==='__custom__'){edit(value.model??'');showCustom(true);return;}showCustom(false);set({ model: next || undefined }); }}
           className={variant === 'pill' ? 'max-w-full sm:max-w-44' : undefined}
           options={[
             {
@@ -62,6 +66,8 @@ export function ModelEffortPicker({ agentId, value, onChange, variant = 'pill', 
               label: loading ? 'Loading models…' : models.length === 0 ? 'Default model' : 'Auto model',
               mark: <SparklesIcon size={13} />,
             },
+            ...(value.model&&!selected?[{value:value.model,label:value.model}]:[]),
+            {value:'__custom__',label:'Enter model ID…'},
             ...models.map((m) => ({
               value: m.id,
               label: m.label,
@@ -71,6 +77,9 @@ export function ModelEffortPicker({ agentId, value, onChange, variant = 'pill', 
           ]}
         />
       </div>
+      {custom&&<div className="flex items-center gap-1 text-xs"><input className="desk-input w-36" placeholder="Model ID" autoFocus value={model} onChange={e=>edit(e.target.value)} onKeyDown={e=>{if(e.key==='Escape')showCustom(false);if(e.key==='Enter'){e.preventDefault();if(isValidModelId(model)){set({model});showCustom(false);}}}}/>
+        <button type="button" disabled={!isValidModelId(model)} onClick={()=>{set({model});showCustom(false);}}>Use</button>
+        <button type="button" onClick={()=>showCustom(false)}>Cancel</button></div>}
       {efforts.length > 0 ? (
         <div className={cn('min-w-0 max-w-full', variant === 'box' && 'basis-28 flex-1')}>
           <MenuSelect

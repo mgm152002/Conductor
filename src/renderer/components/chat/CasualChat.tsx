@@ -1,3 +1,10 @@
+import {usePreferences} from '../../stores/preferences';
+import {Capture} from '../desk/Capture';
+import {useHostContextStore} from '../../stores/host-context-store';
+import {markdownDraftFile} from '../../lib/mentions';
+import {editMarkdown,insertSpoken} from './drafting';
+import { LIVE_MARKDOWN_TEXTAREA_STYLE, LiveMarkdownLayer } from './LiveMarkdownLayer';
+import { DictationButton } from './Dictation';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { NavLink } from 'react-router-dom';
 import type { RunChoice } from '@shared/agent-models';
@@ -83,8 +90,16 @@ const ChatMessageRow = memo(function ChatMessageRow({
           ? <UserText text={message.content} />
           : (message.content || (message.activity?.length ?? 0) > 0 || message.error) && timelineItems !== null
             ? <MessagesTimeline items={timelineItems} live={message.status === 'streaming'} />
-            : message.status === 'streaming' ? <WorkingIndicator label="Thinking" /> : null}
-        {message.role === 'assistant' && message.status === 'streaming' && message.content ? null : message.role === 'assistant' && message.status === 'streaming' && (message.activity?.length ?? 0) > 0 && !message.content ? <WorkingIndicator className="mt-1.5" label="Working" /> : null}
+            : null}
+        {message.role === 'assistant' && message.status === 'streaming' ? (
+          // T3-style live row under the reply: "Thinking" until the agent
+          // produces anything, then "Working for 12s" while it streams.
+          <WorkingIndicator
+            className={message.content || (message.activity?.length ?? 0) > 0 ? 'mt-2' : undefined}
+            label={message.content || (message.activity?.length ?? 0) > 0 ? 'Working' : 'Thinking'}
+            since={message.createdAt}
+          />
+        ) : null}
         {message.status === 'cancelled' ? <p className="mt-2 text-xs text-muted-foreground">Stopped.</p> : null}
       </article>
       {message.status !== 'streaming' ? (
@@ -132,8 +147,19 @@ export function CasualChat(): React.JSX.Element {
   const currentSpace = spaces.find((space) => space.id === currentSpaceId) ?? null;
   const spaceSiblingCount = currentSpaceId === null ? 0 : threads.filter((thread) => thread.spaceId === currentSpaceId && thread.id !== selectedId).length;
   const attachmentDraft = useAttachmentDraft();
+  const local=useHostContextStore(s=>s.active===null);
+  useEffect(()=>{
+    const insert=(event:Event)=>{
+      const {file,text:label}=(event as CustomEvent<{file?:File;text:string}>).detail;
+      if(file)void attachmentDraft.addFiles([file]);
+      if(label)useChatStore.getState().setDraft(draftKey,[text,label].filter(Boolean).join('\n'));
+    };
+    document.addEventListener('conductor:insert',insert);
+    return ()=>document.removeEventListener('conductor:insert',insert);
+  },[draftKey,text,attachmentDraft]);
   const scroller = useRef<HTMLDivElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
+  const liveMarkdown = usePreferences((s) => s.liveMarkdown);
   const stick = useRef(true);
   const [dock, dockHeight] = useElementHeight<HTMLDivElement>();
   const box = useRef<HTMLFormElement>(null);
@@ -412,15 +438,22 @@ export function CasualChat(): React.JSX.Element {
         {selectedId !== null ? <PendingQuestionPanel scopeId={selectedId} /> : null}
         {selectedId !== null ? <ScopedPendingApprovals taskId={selectedId} /> : null}
         {mentions.menu}
-        <form ref={box} onSubmit={(event) => { event.preventDefault(); void send(); }} onDragOver={attachmentDraft.onDragOver} onDrop={attachmentDraft.onDrop} className="composer-glass rounded-2xl border border-input p-2.5 shadow-composer transition-[border-color,box-shadow] focus-within:border-ring/60">
+        <form ref={box} onSubmit={(event) => { event.preventDefault(); void send(); }} onDragOver={attachmentDraft.onDragOver} onDrop={attachmentDraft.onDrop} className="composer-glass relative rounded-2xl border border-input p-2.5 shadow-composer transition-[border-color,box-shadow] focus-within:border-ring/60">
           <label htmlFor="casual-message" className="sr-only">Message</label>
-          <textarea ref={textarea} id="casual-message" value={text} maxLength={10000} onChange={(event) => { useChatStore.getState().setDraft(draftKey, event.target.value); }} onPaste={attachmentDraft.onPaste} {...mentions.textareaProps} onKeyDown={(event) => {
+          {liveMarkdown ? <LiveMarkdownLayer text={text} textarea={textarea} /> : null}
+          <textarea ref={textarea} id="casual-message" style={liveMarkdown ? LIVE_MARKDOWN_TEXTAREA_STYLE : undefined} value={text} maxLength={10000} onChange={(event) => { useChatStore.getState().setDraft(draftKey, event.target.value); }} onPaste={e=>{const pasted=e.clipboardData.getData('text/plain');if(pasted.length>6000){e.preventDefault();void attachmentDraft.addFiles([markdownDraftFile('paste.md',pasted)]);}else attachmentDraft.onPaste(e);}} {...mentions.textareaProps} onKeyDown={(event) => {
             if (mentions.onKeyDown(event)) return;
-            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); }
+            if(event.nativeEvent.isComposing)return;
+            const mod=event.metaKey||event.ctrlKey;
+            if(event.key==='Enter'&&!event.shiftKey&&(!usePreferences.getState().modifiedEnter||mod)){event.preventDefault();void send();return;}
+            const el=event.currentTarget;
+            const change=editMarkdown(text,el.selectionStart,el.selectionEnd,event.key,mod,event.shiftKey);
+            if(change&&change.text.length<=10000){event.preventDefault();useChatStore.getState().setDraft(draftKey,change.text);requestAnimationFrame(()=>el.setSelectionRange(change.start,change.end));}
           }} placeholder="Ask anything. @ other chats, / commands" rows={2} className="block max-h-45 min-h-14 w-full resize-none bg-transparent px-1.5 py-1 text-sm leading-relaxed outline-none placeholder:text-muted-foreground/60" />
           <div className="px-1 pt-1">
             <AttachmentTray
               attachments={attachmentDraft.attachments}
+            onMarkup={file=>void attachmentDraft.addFiles([file])}
               onRemove={(id) => { void attachmentDraft.remove(id); }}
               onPick={() => { void attachmentDraft.pick(); }}
               picker={false}
@@ -433,7 +466,15 @@ export function CasualChat(): React.JSX.Element {
           </div>
           <div className="mt-2 flex min-w-0 items-center justify-between gap-2">
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+              {local&&<Capture/>}
               <AttachButton onPick={() => { void attachmentDraft.pick(); }} count={attachmentDraft.attachments.length} disabled={attachmentDraft.busy || submitting} />
+              {local ? <DictationButton onError={setError} disabled={submitting} onText={(spoken) => {
+                const el = textarea.current;
+                const next = insertSpoken(text, el?.selectionStart ?? text.length, el?.selectionEnd ?? text.length, spoken);
+                if (next.text.length > 10000) { setError('The message would be too long.'); return; }
+                useChatStore.getState().setDraft(draftKey, next.text);
+                requestAnimationFrame(() => { textarea.current?.focus(); textarea.current?.setSelectionRange(next.cursor, next.cursor); });
+              }} /> : null}
               <MenuSelect
                 label="Chat agent"
                 value={selectedAgent}

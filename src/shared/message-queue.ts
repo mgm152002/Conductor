@@ -10,6 +10,7 @@ export interface QueuedMessage {
   id: string;
   /** Task that was working when the message was sent. */
   anchorTaskId: string;
+  attachments?:import('./attachments').AttachmentSummary[];
   threadId: string;
   objective: string;
   mode: QueuedMessageMode;

@@ -1,3 +1,5 @@
+import { PriceSettings } from './PriceSettings';
+import {LocalAgents} from './LocalAgents';
 import { useEffect, useId, useState } from 'react';
 import type { RunChoice } from '@shared/agent-models';
 import { isValidModelId } from '@shared/model-defaults';
@@ -195,6 +197,8 @@ export function AgentModels(): React.JSX.Element {
           Refresh lists
         </Button>
       </div>
+      <LocalAgents/>
+      <PriceSettings/>
       {agents.length === 0 ? (
         <p className="text-xs text-muted-foreground">No agent CLIs are connected yet.</p>
       ) : (

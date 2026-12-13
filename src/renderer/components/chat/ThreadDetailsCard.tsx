@@ -1,3 +1,5 @@
+import {ThreadInsights} from '../desk/ThreadInsights';
+import {ThreadCheckout} from '../desk/ThreadCheckout';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Task, TaskStep, Workspace } from '@shared/domain';
 import type { TaskDetails } from '@shared/task-view';
@@ -104,7 +106,7 @@ export function ThreadDetailsCard({ task, project, details, className, changes: 
   ]);
   const additions = changes?.files.reduce((sum, f) => sum + (f.additions ?? 0), 0) ?? 0;
   const deletions = changes?.files.reduce((sum, f) => sum + (f.deletions ?? 0), 0) ?? 0;
-  const branch = changes?.branch ?? `conductor/${(task.threadId ?? task.id).slice(0, 8)}`;
+  const branch = changes?.branch ?? (changes?.isRepository?'No branch':changes?'Local folder':'Checkout unavailable');
 
   const plan = details?.plan ?? null;
   const planTasks = new Map((plan?.plan?.groups.flatMap((g) => g.tasks) ?? []).map((t) => [t.id, t]));
@@ -129,7 +131,7 @@ export function ThreadDetailsCard({ task, project, details, className, changes: 
             <div className={ROW} title={branch}>
               <GitBranchIcon size={16} className="shrink-0 text-muted-foreground" />
               <span className="min-w-0 flex-1 truncate font-mono text-xs">{branch}</span>
-              {changes?.worktree === true ? <span className="shrink-0 text-2xs font-normal text-muted-foreground">worktree</span> : null}
+              {changes?.shared||changes?.worktree ? <span className="shrink-0 text-2xs font-normal text-muted-foreground">{changes.shared?'shared':'worktree'}</span> : null}
             </div>
             <button type="button" onClick={() => { openDetails('files'); }} className={cn(ROW, 'cursor-pointer')} title="Open changed files and diffs">
               <LayersIcon size={16} className="shrink-0 text-muted-foreground" />
@@ -137,6 +139,8 @@ export function ThreadDetailsCard({ task, project, details, className, changes: 
               <span className="shrink-0 font-mono text-2xs font-normal tabular-nums"><span className="text-success">+{additions.toLocaleString()}</span> <span className="text-destructive-foreground">−{deletions.toLocaleString()}</span></span>
               <ChevronRightIcon size={12} className="shrink-0 text-muted-foreground" />
             </button>
+            {!host.remote&&activeHost===null?<ThreadCheckout task={task}/>:null}
+            <ThreadInsights task={task} details={details} local={!host.remote&&activeHost===null}/>
           </Section>
 
           {plan !== null ? (
@@ -210,15 +214,15 @@ export function ThreadDetailsFloat({ task, project, details }: { task: Task; pro
   const live = (details?.steps ?? []).some((s) => stepIds.has(s.id) && s.status === 'running');
   return (
     <>
-      <ThreadDetailsCard task={task} project={project} details={details} changes={changes} className="absolute top-[64px] right-3 z-20 hidden @min-[60rem]:block" />
-      <div ref={box} className="absolute top-[64px] right-3 z-20 flex flex-col items-end gap-2 @min-[60rem]:hidden">
+      <ThreadDetailsCard task={task} project={project} details={details} changes={changes} className="absolute top-3 right-3 z-20 hidden @min-[60rem]:block" />
+      <div ref={box} className="relative z-20 mx-3 mt-2 flex shrink-0 flex-col items-end gap-2 @min-[60rem]:hidden">
         <button type="button" aria-expanded={open} aria-label="Thread details" onClick={() => { setOpen((v) => !v); }}
           className="dropdown-glass flex h-8 cursor-pointer items-center gap-2 rounded-full px-3 text-[13px] font-medium text-foreground/80 shadow-lg/5 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
           {live ? <Spinner size={13} className="text-info" /> : plan !== null ? <BotIcon size={15} className="text-muted-foreground" /> : <MonitorIcon size={15} className="text-muted-foreground" />}
           {plan !== null && ids.length > 0 ? <>Subagents <span className="text-xs font-normal text-muted-foreground tabular-nums">{done}/{ids.length}</span></> : 'Details'}
           <ChevronDownIcon size={13} className={cn('text-muted-foreground transition-transform', open && 'rotate-180')} />
         </button>
-        {open ? <ThreadDetailsCard task={task} project={project} details={details} changes={changes} /> : null}
+        {open ? <ThreadDetailsCard task={task} project={project} details={details} changes={changes} className="absolute top-10 right-0" /> : null}
       </div>
     </>
   );

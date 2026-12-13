@@ -30,11 +30,11 @@ const copyName = (name: string): string => {
 };
 // The attachments table only allows the kinds it was created with, and
 // changing that means rebuilding a table other tables point at. Unsupported
-// files are never stored, so a zip is kept under that kind with its own media
-// type and read back as an archive.
+// files are never stored, so archives and media use that slot and are
+// distinguished by their verified MIME type.
 const ZIP_MIME = 'application/zip';
-const storedKind = (kind: AttachmentRef['kind']): AttachmentRef['kind'] => (kind === 'archive' ? 'unsupported' : kind);
-const kindOf = (r: Row): AttachmentRef['kind'] => (r.kind === 'unsupported' && r.mime_type === ZIP_MIME ? 'archive' : r.kind);
+const storedKind = (kind: AttachmentRef['kind']): AttachmentRef['kind'] => (kind === 'archive'||kind==='media' ? 'unsupported' : kind);
+const kindOf = (r: Row): AttachmentRef['kind'] => (r.kind==='unsupported' && /^(audio|video)\//.test(r.mime_type)?'media':r.kind === 'unsupported' && r.mime_type === ZIP_MIME ? 'archive' : r.kind);
 const summary = (r: Row): AttachmentSummary => ({ id: r.id, name: safeName(r.name), kind: kindOf(r), mimeType: r.mime_type, sizeBytes: r.size_bytes });
 const ref = (r: Row): AttachmentRef => ({ ...summary(r), sha256: r.sha256, createdAt: r.created_at });
 const location = (owner: Owner) => 'taskId' in owner
@@ -123,8 +123,8 @@ export class AttachmentService {
     // checks remain authoritative.
     const image = format.kind === 'image' && hasImageSignature(bytes);
     const text = (format.kind === 'markdown' || format.kind === 'text') && isUtf8Text(bytes);
-    const supported = options?.allowDocuments === true ? format.kind !== 'unsupported' : image || text;
-    if (!supported) return { attachments: [], rejected: [{ fileName: name, code: 'unsupported', message: options?.allowDocuments === true ? 'This file type is not supported.' : 'Only images and text can be added this way. Use Attach files for other documents.' }] };
+    const supported = options?.allowDocuments === true ? format.kind !== 'unsupported' : image || text || format.kind==='media';
+    if (!supported) return { attachments: [], rejected: [{ fileName: name, code: 'unsupported', message: options?.allowDocuments === true ? 'This file type is not supported.' : 'Only images, media and text can be added this way. Use Attach files for other documents.' }] };
     try {
       const sha256 = createHash('sha256').update(bytes).digest('hex');
       const existing = this.store.db.prepare('SELECT * FROM attachments WHERE sha256=? LIMIT 1').get(sha256) as Row | undefined;
@@ -204,6 +204,33 @@ export class AttachmentService {
     });
   }
 
+  /** An in-flight question returns local file references to the waiting CLI.
+   * Link only newly ingested files and roll back partial copies on failure. */
+  answerFiles(owner:Owner,destination:string,ids:string[]){
+    const refs=this.validate(ids);
+    if(refs.some(item=>this.list(owner).some(a=>a.id===item.id)))throw new Error('Attach a new copy of that file.');
+    const {table,key,id}=location(owner);
+    const made=new Map<string,string>();
+    mkdirSync(destination,{recursive:true,mode:0o700});
+    const directory=realpathSync(destination);
+    try{
+      this.store.transaction(()=>{
+        this.link(owner,ids);
+        for(const item of refs){
+          const path=join(directory,randomUUID()+'-'+copyName(item.name));
+          const fd=openSync(path,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);
+          made.set(item.id,path);
+          try{writeFileSync(fd,this.storage.get(this.row(item.id).blob_id));}finally{closeSync(fd);}
+          this.store.db.prepare(`UPDATE ${table} SET materialized_path=? WHERE ${key}=? AND attachment_id=?`).run(path,id,item.id);
+        }
+      });
+      return made;
+    }catch(error){
+      for(const path of made.values())rmSync(path,{force:true});
+      throw error;
+    }
+  }
+
   /** destination and owner come from main only; call after linking. */
   async materialize(ids: readonly string[], destination: string, owner: Owner): Promise<MaterializedAttachment[]> {
     const refs = this.validate(ids);
@@ -218,7 +245,7 @@ export class AttachmentService {
       // images. Interactive previews deliberately remain fast and do not OCR.
       const row = this.row(item.id);
       const bytes = this.storage.get(row.blob_id);
-      const preview = await formatDocument(bytes, summary(row), { recognizeImages: true });
+      const preview = item.kind==='media'?undefined:await formatDocument(bytes, summary(row), { recognizeImages: true });
       // Recheck the owner after asynchronous conversion (deletion may have occurred).
       if (!this.list(owner).some((entry) => entry.id === item.id)) throw new Error('Attachment owner no longer exists.');
       const path = join(directory, `${item.id}-${randomUUID()}-${copyName(item.name)}`);
@@ -229,12 +256,12 @@ export class AttachmentService {
       const previous = this.store.db.prepare(`SELECT materialized_path FROM ${table} WHERE ${key}=? AND attachment_id=?`).get(id, item.id) as { materialized_path: string | null };
       this.store.db.prepare(`UPDATE ${table} SET materialized_path=? WHERE ${key}=? AND attachment_id=?`).run(path, id, item.id);
       if (previous.materialized_path && previous.materialized_path !== path) rmSync(previous.materialized_path, { force: true });
-      const text = preview.format === 'markdown' ? preview.markdown
-        : preview.format === 'text' ? preview.text
-          : preview.format === 'pdf' ? preview.pages.map((page) => page.text).join('\n\n')
-            : preview.format === 'image' ? preview.recognizedText
+      const text = preview?.format === 'markdown' ? preview.markdown
+        : preview?.format === 'text' ? preview.text
+          : preview?.format === 'pdf' ? preview.pages.map((page) => page.text).join('\n\n')
+            : preview?.format === 'image' ? preview.recognizedText
               : undefined;
-      result.push({ ...item, path, ...(text !== undefined ? { extractedText: text, truncated: preview.truncated } : {}), ...(preview.format === 'pdf' ? { pageCount: preview.pageCount } : {}) });
+      result.push({ ...item, path, ...(text !== undefined ? { extractedText: text, truncated: preview?.truncated??false } : {}), ...(preview?.format === 'pdf' ? { pageCount: preview.pageCount } : {}) });
     }
     return result;
   }

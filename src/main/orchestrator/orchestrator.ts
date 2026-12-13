@@ -254,6 +254,7 @@ export interface OrchestratorOptions {
   resolveInput?: import('./step-executor').StepExecutorOptions['resolveInput'];
   fallbackModel?: import('./step-executor').StepExecutorOptions['fallbackModel'];
   fallbackOrder?: import('./step-executor').StepExecutorOptions['fallbackOrder'];
+  limitResetAt?: import('./step-executor').StepExecutorOptions['limitResetAt'];
 }
 
 /** The default routing subject when none is injected. */
@@ -331,6 +332,7 @@ export class Orchestrator {
         ...(options.onStepSettled !== undefined ? { onStepSettled: options.onStepSettled } : {}),
         ...(options.fallbackModel !== undefined ? { fallbackModel: options.fallbackModel } : {}),
         ...(options.fallbackOrder !== undefined ? { fallbackOrder: options.fallbackOrder } : {}),
+        ...(options.limitResetAt !== undefined ? { limitResetAt: options.limitResetAt } : {}),
       },
     );
 

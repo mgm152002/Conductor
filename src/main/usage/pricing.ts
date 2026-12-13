@@ -1,3 +1,7 @@
+import { existsSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { PriceRules,type PriceRule } from '@shared/desk';
+import { baseAdapterId } from '@shared/agent-accounts';
 // Public model pricing for token-cost estimates.
 //
 // Prices come from the public models.dev catalogue (https://models.dev/api.json),
@@ -166,7 +170,7 @@ export class PricingCatalog {
 
   priceFor: PriceLookup = (model, adapterId) => {
     if (model === undefined || model.trim() === '') return undefined;
-    const hint = adapterId === undefined ? undefined : ADAPTER_PROVIDERS[adapterId];
+    const hint = adapterId === undefined ? undefined : ADAPTER_PROVIDERS[baseAdapterId(adapterId)];
     for (const candidate of modelCandidates(model)) {
       const qualifiedHit = this.qualified.get(candidate);
       if (qualifiedHit !== undefined) return qualifiedHit;
@@ -203,6 +207,7 @@ export type PricingFetch = (
 ) => Promise<PricingHttpResponse>;
 
 export interface ModelPricingServiceOptions {
+  rulesFile?: string;
   fetch?: PricingFetch;
   url?: string;
   intervalMs?: number;
@@ -223,14 +228,44 @@ export class ModelPricingService {
   private inFlight: Promise<void> | undefined;
   private stopped = false;
 
+  private readonly rulesFile:string|undefined;
+  private readonly index=new Map<string,PriceRule>();
+  rules:PriceRule[]=[];
   constructor(options: ModelPricingServiceOptions = {}) {
+    this.rulesFile=options.rulesFile;
+    if(this.rulesFile&&existsSync(this.rulesFile)){
+      try{this.setRules(PriceRules.parse(JSON.parse(readFileSync(this.rulesFile,'utf8'))),false);}
+      catch{console.warn('Could not load model pricing overrides');}
+    }
     this.fetchImpl = options.fetch ?? ((url, init) => fetch(url, init));
     this.url = options.url ?? MODELS_DEV_PRICING_URL;
     this.intervalMs = options.intervalMs ?? DAY_MS;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
 
-  priceFor: PriceLookup = (model, adapterId) => this.catalog?.priceFor(model, adapterId);
+  setRules(input:PriceRule[],persist=true){
+    const rules=PriceRules.parse(input);
+    if(persist&&this.rulesFile){
+      const temp=this.rulesFile+'.'+randomUUID();
+      writeFileSync(temp,JSON.stringify(rules),{mode:0o600,flag:'wx'});
+      renameSync(temp,this.rulesFile);
+    }
+    this.rules=rules;
+    this.index.clear();
+    for(const row of rules)for(const id of [row.model,...row.aliases])this.index.set(id.toLowerCase(),row);
+  }
+
+  summaryModel=(model:string):string|null=>{
+    const rule=this.index.get(model.toLowerCase());
+    return rule?.excluded?null:rule?.model??model;
+  };
+
+  priceFor:PriceLookup=(model,adapterId)=>{
+    const rule=model?this.index.get(model.toLowerCase()):undefined;
+    if(!rule?.price)return this.catalog?.priceFor(rule?.model??model,adapterId);
+    const {inputPerMillion,outputPerMillion,cacheReadPerMillion,cacheWritePerMillion}=rule.price;
+    return {inputPerMillion,outputPerMillion,...(cacheReadPerMillion!==undefined?{cacheReadPerMillion}:{}),...(cacheWritePerMillion!==undefined?{cacheWritePerMillion}:{})};
+  };
 
   start(): void {
     if (this.interval !== undefined) return;

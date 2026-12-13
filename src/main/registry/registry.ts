@@ -13,6 +13,9 @@
 import type {
   AdapterClass,
   AdapterRecord,
+  AdapterResult,
+  AdapterSessionHandle,
+  AdapterStreamEvent,
   AgentAdapter,
   AgentSession,
   CapabilityDescriptor,
@@ -161,8 +164,38 @@ export function validateAdapterContract(adapter: unknown): string[] {
   return missing;
 }
 
+/**
+ * A registered adapter the organization policy does not allow: it stays
+ * cataloged (so names and history still resolve) but reports unavailable and
+ * refuses to start.
+ */
+class PolicyBlockedAdapter implements AgentAdapter {
+  readonly record: AdapterRecord;
+  constructor(private readonly inner: AgentAdapter, private readonly reason: string) {
+    this.record = { ...inner.record, available: false };
+  }
+  probeLiveness(session: AgentSession): Promise<boolean> { return this.inner.probeLiveness(session); }
+  start(): Promise<AdapterSessionHandle> { return Promise.reject(new Error(this.reason)); }
+  stream(handle: AdapterSessionHandle): AsyncIterable<AdapterStreamEvent> { return this.inner.stream(handle); }
+  await(handle: AdapterSessionHandle): Promise<AdapterResult> { return this.inner.await(handle); }
+  cancel(handle: AdapterSessionHandle): Promise<void> { return this.inner.cancel(handle); }
+  resume(): Promise<AdapterSessionHandle> { return Promise.reject(new Error(this.reason)); }
+}
+
 export class Registry {
   private readonly adapters = new Map<string, AgentAdapter>();
+  /** Organization policy: a reason when an adapter id may not run. */
+  private blocked: (adapterId: string) => string | undefined = () => undefined;
+
+  /** Apply the managed policy's provider restrictions to every lookup. */
+  setPolicy(blocked: (adapterId: string) => string | undefined): void {
+    this.blocked = blocked;
+  }
+
+  private admitted(adapter: AgentAdapter): AgentAdapter {
+    const reason = this.blocked(adapter.record.id);
+    return reason === undefined ? adapter : new PolicyBlockedAdapter(adapter, reason);
+  }
 
   /**
    * Register an adapter after validating its full AgentAdapter contract. An
@@ -205,7 +238,7 @@ export class Registry {
     if (adapter === undefined) {
       throw new RegistryNotFoundError(adapterId);
     }
-    return adapter;
+    return this.admitted(adapter);
   }
 
   /** Whether an adapter with the given id is currently registered. */
@@ -215,7 +248,7 @@ export class Registry {
 
   /** Every registered adapter's record (ordered by registration). */
   listAdapters(): AdapterRecord[] {
-    return [...this.adapters.values()].map((adapter) => adapter.record);
+    return [...this.adapters.values()].map((adapter) => this.admitted(adapter).record);
   }
 
   /**
@@ -230,7 +263,7 @@ export class Registry {
         (capability) => capability.id === capabilityId,
       );
       if (declares) {
-        result.push(adapter.record);
+        result.push(this.admitted(adapter).record);
       }
     }
     return result;

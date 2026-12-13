@@ -24,7 +24,14 @@ import {
   TaskCancelRequest,
   TaskCreateRequest,
   TaskEnqueueRequest,
+  TaskQueueEditRequest,
   TaskQueueCancelRequest,
+  TaskSteerSupportRequest,
+  TaskSuggestNextRequest,
+  DelegationListRequest,
+  DelegationChildKeysRequest,
+  DelegationSendRequest,
+  DelegationCancelRequest,
   TaskQueueListRequest,
   TaskGetRequest,
   TaskListActiveRequest,
@@ -65,8 +72,7 @@ import { UsageSummaryRequest, WorkspaceDeleteRequest } from '@shared/ipc-contrac
 import { listWorkspaceChanges, readWorkspaceFileDiff } from '../domain/workspace-changes';
 import { listWorkspaceFiles } from '../domain/workspace-files';
 import { replyFor } from '../orchestrator/thread-context';
-import { worktreeBranch, worktreePathFor } from '../domain/worktree';
-import { existsSync } from 'node:fs';
+import { authorizeCheckout,existingCheckout,resolveShared } from '../domain/checkout';
 import type { AgentQuestionBroker } from '../orchestrator/agent-questions';
 import type { ToolApprovalBroker } from '../orchestrator/tool-approvals';
 import { generateArtifactFile } from '../artifacts/generate-artifact';
@@ -110,8 +116,11 @@ export interface DomainHandlerDeps {
   dataControl: DataControlService;
   /** Pending agent questions awaiting human review. */
   questions?: AgentQuestionBroker;
+  answerFiles?:(scope:string,ids:string[])=>Map<string,string>;
   /** Live tool-approval broker (also serves chat-scoped approvals). */
   toolApprovals?: ToolApprovalBroker;
+  /** Usage-limit waits: "Resume now" for a parked thread. */
+  limitRecovery?: import('../orchestrator/limit-recovery').LimitRecovery;
   /** Sandbox agents: binds a new thread to the agent that runs it. */
   sandboxAgents?: import('../sandbox/sandbox-agents').SandboxAgentService;
   flushMemories?: () => Promise<void>;
@@ -145,6 +154,10 @@ export interface DomainHandlerDeps {
   usageSummary?: (input: UsageSummaryQuery) => UsageSummary;
   /** Refresh provider quota snapshots before serving an explicit usage read. */
   refreshUsageLimits?: () => Promise<void>;
+  /** Suggested next prompt for an idle thread's latest task (see PromptSuggestionService). */
+  suggestNextPrompt?: (taskId: string) => Promise<string | undefined>;
+  /** Dynamic subagent orchestration service (T3-style delegated children). */
+  subagents?: import('../orchestrator/subagent-service').SubagentService;
   /** Generate a Space/project icon SVG with a model (see IconService). */
   generateIcon?: (input: GenerateIconInput) => Promise<string>;
   /** Paint an agent diagram (HTML/SVG) offscreen; resolves to PNG bytes. */
@@ -186,7 +199,7 @@ export function registerDomainHandlers(deps: DomainHandlerDeps): void {
     const root = turns.find((task) => task.id === i.threadId) ?? turns[0];
     if (root === undefined) throw new Error('That thread was not found');
     const title = root.title?.trim() || root.objective.replace(/\s+/g, ' ').slice(0, 80);
-    const body = turns.map((task) => {
+    const body = turns.filter((task) => task.supersededBy === undefined).map((task) => {
       const reply = replyFor(deps.store, task.id).trim();
       return `## User\n\n${task.objective}\n\n## Assistant\n\n${reply === '' ? '(no reply)' : reply.length > 12_000 ? `${reply.slice(0, 12_000)}… (truncated)` : reply}`;
     }).join('\n\n');
@@ -198,6 +211,10 @@ export function registerDomainHandlers(deps: DomainHandlerDeps): void {
     const started = deps.store.db.prepare("SELECT 1 FROM task_steps WHERE task_id=? AND status!='succeeded' AND started_at IS NOT NULL").get(i.id);
     if (started) throw new Error('This task already started a step. Use Resume and confirm re-execution.');
     deps.runner.drive(i.id);
+  });
+  router.handle('task.limitResume', A['task.limitResume'], (_e, i) => {
+    if (deps.limitRecovery === undefined) throw new Error('Usage-limit recovery is not available.');
+    deps.limitRecovery.resumeNow(i.id);
   });
   router.handle('registry.listAdapters', RegistryListAdaptersRequest, () => deps.registry.listAdapters());
   router.handle('approval.list', A['approval.list'], () => {
@@ -213,6 +230,7 @@ export function registerDomainHandlers(deps: DomainHandlerDeps): void {
   router.handle('permission.getProfile', A['permission.getProfile'], () =>
     deps.permissions.grantsFor({type:'agent',id:'orchestrator'})[0]?.profile ?? 'read_only');
   router.handle('permission.setProfile', A['permission.setProfile'], (_e,i) => {
+    deps.permissions.assertProfileAllowed(i.profile);
     const subject = {type:'agent' as const,id:'orchestrator'};
     deps.permissions.revoke({subject});
     deps.permissions.grant({subject,profile:i.profile});
@@ -239,22 +257,20 @@ export function registerDomainHandlers(deps: DomainHandlerDeps): void {
     return deps.generateIcon(input);
   });
 
-  // A thread's changes come from its own worktree when one exists; the
-  // project checkout itself is never where the agent wrote.
-  const changesRoot = (workspaceId: string, taskId?: string): { root: string; branch?: string } => {
+  const changesRoot = async (workspaceId: string, taskId?: string): Promise<{root:string;worktree?:boolean;shared?:boolean}> => {
     const workspace = workspaces.get(workspaceId);
     if (workspace === undefined) throw new Error(`Workspace ${workspaceId} not found`);
     if (taskId === undefined) return { root: workspace.rootPath };
     const task = deps.orchestrator.getTask(taskId);
-    const key = task?.threadId ?? taskId;
-    const path = worktreePathFor(workspace.rootPath, key);
-    return existsSync(path) ? { root: path, branch: worktreeBranch(key) } : { root: workspace.rootPath };
+    if(!task||task.workspaceId!==workspaceId)throw new Error('Task does not belong to this workspace');
+    const key = task.threadId ?? taskId;
+    const tree=await existingCheckout(deps.store,workspace.rootPath,key);
+    return {root:tree.path,worktree:!tree.primary,shared:tree.shared};
   };
 
   router.handle('workspace.changes', A['workspace.changes'], async (_event, input) => {
-    const { root, branch } = changesRoot(input.workspaceId, input.taskId);
-    const changes = await listWorkspaceChanges(root);
-    return { ...changes, ...(branch !== undefined ? { worktree: true, branch } : {}) };
+    const {root,...flags}=await changesRoot(input.workspaceId,input.taskId);
+    return {...await listWorkspaceChanges(root),...flags};
   });
 
   router.handle('workspace.files', A['workspace.files'], async (_event, input) => {
@@ -264,13 +280,22 @@ export function registerDomainHandlers(deps: DomainHandlerDeps): void {
   });
 
   router.handle('workspace.fileDiff', A['workspace.fileDiff'], async (_event, input) => {
-    const { root } = changesRoot(input.workspaceId, input.taskId);
+    const { root } = await changesRoot(input.workspaceId, input.taskId);
     return readWorkspaceFileDiff(root, input.path);
   });
 
   router.handle('question.list', A['question.list'], () => deps.questions?.listPending() ?? []);
   router.handle('question.answer', A['question.answer'], (_event, input) => {
-    if (deps.questions === undefined || !deps.questions.answer(input.id, input.answers)) {
+    const request=deps.questions?.listPending().find(r=>r.id===input.id);
+    if(!request)throw new Error('That question is no longer waiting for an answer.');
+    const files=Object.entries(input.files??{}).filter(([,ids])=>ids.length);
+    const answers={...input.answers};
+    if(files.length){
+      if(!deps.answerFiles||files.some(([key])=>key==='elicitation'||!request.questions.some(q=>q.id===key)))throw new Error('This question cannot receive files.');
+      const copies=deps.answerFiles(request.taskId,files.flatMap(([,ids])=>ids));
+      for(const [key,ids] of files)answers[key]=[...(input.answers[key]??[]).filter(Boolean),'Attached files for this answer (local paths): '+JSON.stringify(ids.map(id=>copies.get(id)))];
+    }
+    if (deps.questions === undefined || !deps.questions.answer(input.id, answers,input.answers)) {
       throw new Error('That question is no longer waiting for an answer.');
     }
   });
@@ -356,7 +381,14 @@ export function registerDomainHandlers(deps: DomainHandlerDeps): void {
       const parentSource = parentTaskId !== undefined ? deps.orchestrator.getTask(parentTaskId) : undefined;
       const parentAgentId = parentSource !== undefined ? deps.sandboxAgents?.agentForTask(parentSource)?.id : undefined;
       const resolvedWorkspaceId = input.workspaceId ?? generalWorkspaceId();
-      const delegated = await deps.onTaskCreate?.({
+      if(input.checkoutId){
+        authorizeCheckout(_event,resolvedWorkspaceId,input.checkoutId);
+        if(parentTaskId||bindTo||input.runOptions?.startCommit)throw new Error('Select a checkout only when starting a new local thread.');
+        const workspace=workspaces.get(resolvedWorkspaceId);
+        if(!workspace)throw new Error('Project unavailable');
+        await resolveShared(workspace.rootPath,input.checkoutId);
+      }
+      const delegated = input.checkoutId ? undefined : await deps.onTaskCreate?.({
         workspaceId: resolvedWorkspaceId,
         objective: input.objective,
         ...(input.acceptanceCriteria !== undefined ? { acceptanceCriteria: input.acceptanceCriteria } : {}),
@@ -372,7 +404,7 @@ export function registerDomainHandlers(deps: DomainHandlerDeps): void {
         }
         return delegated;
       }
-      return deps.runner.create({workspaceId:resolvedWorkspaceId,objective:input.objective,...(input.attachmentIds ? {attachmentIds:input.attachmentIds}:{}),...(input.acceptanceCriteria ? {acceptanceCriteria:input.acceptanceCriteria}:{}),...(parentTaskId ? {parentTaskId}:{}),...(fork !== undefined ? {fork:true}:{}),...(agentId ? {agentId}:{}),...(input.plan === true && bindTo === undefined ? {plan:true}:{}),...(input.runOptions ? {runOptions:parseRunOptions(input.runOptions)}:{}),
+      return deps.runner.create({workspaceId:resolvedWorkspaceId,objective:input.objective,...(input.attachmentIds ? {attachmentIds:input.attachmentIds}:{}),...(input.acceptanceCriteria ? {acceptanceCriteria:input.acceptanceCriteria}:{}),...(parentTaskId ? {parentTaskId}:{}),...(fork !== undefined ? {fork:true}:{}),...(agentId ? {agentId}:{}),...(input.plan === true && bindTo === undefined ? {plan:true}:{}),...(input.runOptions||input.checkoutId ? {runOptions:{...parseRunOptions(input.runOptions),...(input.checkoutId?{sharedCheckout:input.checkoutId}:{})}}:{}),
         onCreated: (task: Task) => {
           if (bindTo !== undefined && deps.sandboxAgents !== undefined) {
             deps.sandboxAgents.bindThread(task.threadId ?? task.id, bindTo);
@@ -394,7 +426,26 @@ export function registerDomainHandlers(deps: DomainHandlerDeps): void {
     ...(input.attachmentIds ? { attachmentIds: input.attachmentIds } : {}),
   }));
   router.handle('task.queueList', TaskQueueListRequest, (_event, input) => deps.runner.listQueuedMessages(input.threadId));
+  router.handle('task.queueEdit',TaskQueueEditRequest,(_e,i)=>deps.runner.editQueuedMessage(i.id,i.objective,i.sendNow,i.attachmentIds));
   router.handle('task.queueCancel', TaskQueueCancelRequest, async (_event, input): Promise<void> => { await deps.runner.cancelQueuedMessage(input.id); });
+  router.handle('task.steerSupport', TaskSteerSupportRequest, (_event, input): { inPlace: boolean } => ({ inPlace: deps.runner.canSteerInPlace(input.taskId) }));
+  router.handle('task.suggestNext', TaskSuggestNextRequest, async (_event, input): Promise<{ text: string } | null> => {
+    const text = await deps.suggestNextPrompt?.(input.taskId).catch(() => undefined);
+    return text !== undefined ? { text } : null;
+  });
+  router.handle('delegation.list', DelegationListRequest, (_event, input) => {
+    return deps.subagents?.lineage(input.threadKey) ?? { threadKey: input.threadKey, children: [] };
+  });
+  router.handle('delegation.childKeys', DelegationChildKeysRequest, (): string[] => {
+    return deps.subagents !== undefined ? [...deps.subagents.allChildThreadKeys()] : [];
+  });
+  router.handle('delegation.send', DelegationSendRequest, async (_event, input) => {
+    if (deps.subagents === undefined) throw new Error('Subagent orchestration is not available.');
+    return deps.subagents.sendToChild(input.delegationId, input.message);
+  });
+  router.handle('delegation.cancel', DelegationCancelRequest, async (_event, input) => {
+    return (await deps.subagents?.cancelDelegation(input.delegationId)) ?? null;
+  });
 
   router.handle(
     'task.cancel',
@@ -448,6 +499,9 @@ export function registerDomainHandlers(deps: DomainHandlerDeps): void {
           action: input.action,
           ...(input.confirmed !== undefined ? { confirmed: input.confirmed } : {}),
         });
+        if (result.status === 'applied' || result.status === 'noop') {
+          resumeCenter.dismiss(input.taskId);
+        }
         if (result.status === 'applied' && result.state === 'VERIFYING') deps.runner.drive(input.taskId);
         return result;
       } finally {

@@ -109,6 +109,10 @@ export class ThreadTitleService {
     return raw === undefined ? undefined : cleanGeneratedTitle(raw);
   }
 
+  suggest(task:Task):Promise<string|undefined>{
+    return this.generateTitle(task.objective,this.deps.pinFor?.(task));
+  }
+
   /** Fire-and-forget: name this thread in the background, as fast as the queue allows. */
   schedule(task: Task): void {
     void this.ensure(task).catch(() => undefined);

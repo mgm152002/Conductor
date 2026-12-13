@@ -1,3 +1,4 @@
+import {alertUser} from '../stores/preferences';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { GENERAL_WORKSPACE_ID, type ApprovalRequest, type Task, type TaskEvent } from '@shared/domain';
 import { useApprovalStore, useQuestionStore, useTaskStore, useWorkspaceStore } from '../stores';
@@ -92,6 +93,10 @@ export function useTaskEvents(): { errors: string[]; retry: () => void } {
       const task = payload as Task;
       if (task && typeof task.id === 'string' && typeof task.updatedAt === 'string') {
         const previous = useTaskStore.getState().tasks[task.id];
+        if(previous&&previous.state!==task.state){
+          if(task.state==='COMPLETED')alertUser('completion');
+          if(task.state==='FAILED'||task.state==='BLOCKED')alertUser('failure');
+        }
         useTaskStore.getState().upsert(task);
         if (previous === undefined || previous.state !== task.state || previous.updatedAt !== task.updatedAt) {
           useTaskStore.getState().bumpDetails(task.id);
@@ -123,6 +128,7 @@ export function useTaskEvents(): { errors: string[]; retry: () => void } {
     const stopQuestions = window.conductor.on('question.requested', (payload) => {
       const request = payload as import('@shared/domain').AgentQuestionRequest;
       if (request && typeof request.id === 'string') {
+        alertUser('question');
         useQuestionStore.getState().push(request);
         if (typeof request.taskId === 'string') useTaskStore.getState().bumpDetails(request.taskId);
       }
@@ -131,7 +137,7 @@ export function useTaskEvents(): { errors: string[]; retry: () => void } {
     const stopApprovals = window.conductor.on('approval.requested', (payload) => {
       const request = payload as ApprovalRequest;
       if (request && typeof request.id === 'string') {
-        if (request.status === 'pending') useApprovalStore.getState().push(request);
+        if (request.status === 'pending') {alertUser('approval');useApprovalStore.getState().push(request);}
         else useApprovalStore.getState().remove(request.id);
         useTaskStore.getState().bumpDetails(request.taskId);
       }

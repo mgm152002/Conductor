@@ -181,6 +181,18 @@ export class PermissionService {
     private readonly now: () => number = () => Date.now(),
   ) {}
 
+  /** Organization policy ceiling: every grant reads as at most this profile. */
+  private ceiling: { cap: (profile: PermissionProfile) => PermissionProfile; assert: (profile: PermissionProfile) => void } | undefined;
+
+  setPolicyCeiling(ceiling: { cap: (profile: PermissionProfile) => PermissionProfile; assert: (profile: PermissionProfile) => void }): void {
+    this.ceiling = ceiling;
+  }
+
+  /** Throws when the organization policy does not allow `profile`. */
+  assertProfileAllowed(profile: PermissionProfile): void {
+    this.ceiling?.assert(profile);
+  }
+
   // ---- Profiles / grants ----
 
   /**
@@ -239,7 +251,8 @@ export class PermissionService {
          ORDER BY granted_at DESC, rowid DESC`,
       )
       .all(subject.type, subject.id) as GrantRow[];
-    return rows.map(grantRowToGrant);
+    const cap = this.ceiling?.cap;
+    return rows.map(grantRowToGrant).map((grant) => cap === undefined ? grant : { ...grant, profile: cap(grant.profile) });
   }
 
   /**

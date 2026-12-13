@@ -1,3 +1,7 @@
+import {usePreferences} from '../stores/preferences';
+import {useHostContextStore} from '../stores/host-context-store';
+import {useThemeStore} from '../stores/theme-store';
+import type { Task } from '@shared/domain';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
@@ -14,6 +18,12 @@ import {
   BrainIcon, GradCapIcon, HomeIcon, ListChecksIcon, PlugIcon, SettingsIcon, ShapesIcon, SparklesIcon, UsageIcon, WorkflowIcon,
 } from './ui/icons';
 import type { NavEntryId } from '../navigation';
+import { SESSION_COMMANDS, SESSION_COMMAND_DESCRIPTIONS, type SessionCommand } from '@shared/conversation';
+
+const SESSION_LABELS: Record<SessionCommand, string> = { compact: 'Compact conversation', clear: 'Clear agent session', restart: 'Restart agent' };
+import { useProjectActions } from './desk/repo-actions';
+import { useArchivedProjectIds, usePickerProjects } from '../hooks/useProjectPicker';
+import { useT } from '../lib/i18n';
 
 /** The same icons the sidebar uses for each destination. */
 const NAV_ICONS: Record<NavEntryId, typeof FolderIcon> = {
@@ -51,55 +61,85 @@ function PaletteBody({ onClose }: { onClose: () => void }): React.JSX.Element {
   const navigate = useNavigate();
   const { openThread, newThread } = useThreadNavigation();
   const workspaces = useWorkspaceStore((s) => s.workspaces);
+  // "New thread in …" offers visible projects, favorites first; archived projects' threads are left out.
+  const pickerProjects = usePickerProjects();
+  const archivedProjects = useArchivedProjectIds();
+  const t = useT();
   const tasks = useTaskStore((s) => s.tasks);
   const chats = useChatStore((s) => s.threads);
   const [query, setQuery] = useState('');
+  const local=useHostContextStore(s=>s.active===null);
+  const [results,found]=useState<{tasks:Task[];chats:string[]}>({tasks:[],chats:[]});
+  const phrase=query.trim().replace(/^"|"$/g,'');
+  useEffect(()=>{
+    found({tasks:[],chats:[]});
+    if(!local||phrase.length<2||!window.conductor.desk)return;
+    let alive=true;
+    const timer=setTimeout(()=>{void window.conductor.desk.search(phrase).then(r=>{if(alive)found(r);}).catch(()=>{});},260);
+    return ()=>{alive=false;clearTimeout(timer);};
+  },[local,phrase]);
   const [index, setIndex] = useState(0);
   const list = useRef<HTMLDivElement>(null);
 
+  const project=useWorkspaceStore(s=>s.activeWorkspaceId);
+  const actions=useProjectActions(project??'');
+  const bindings=usePreferences(s=>s.bindings);
   const commands = useMemo<Command[]>(() => {
     const projectName = new Map(workspaces.map((workspace) => [workspace.id, workspace.name]));
     const ui = useUiStore.getState();
     const result: Command[] = [
-      { id: 'new-thread', group: 'Actions', label: 'New thread', hint: '⌘N', keywords: 'work task start', icon: <SquarePenIcon size={15} />, run: () => { void newThread(); } },
-      { id: 'new-chat', group: 'Actions', label: 'New chat', keywords: 'conversation ask', icon: <MessageIcon size={15} />, run: () => { useChatStore.getState().select(null); navigate('/home'); } },
-      { id: 'add-project', group: 'Actions', label: 'Add project', keywords: 'folder workspace', icon: <FolderPlusIcon size={15} />, run: () => { ui.setAddProjectOpen(true); } },
-      { id: 'toggle-panel', group: 'Actions', label: ui.panelCollapsed ? 'Show sidebar' : 'Hide sidebar', hint: '⌘B', keywords: 'sidebar panel', icon: <PanelLeftIcon size={15} />, run: () => { ui.setPanelCollapsed(!ui.panelCollapsed); } },
-      ...workspaces.map((workspace): Command => ({
-        id: `new-in:${workspace.id}`, group: 'Actions', label: `New thread in ${workspace.name}`, keywords: `project ${workspace.rootPath}`,
+      ...(local&&document.querySelector('[data-area="conversation"]')?(actions??[]).map((action,i):Command=>({id:'run:'+i,group:'Actions',label:'Run '+action.name,hint:i<9?'⌘⇧'+(i+1):'',keywords:action.command,icon:<TerminalIcon size={15}/>,run:()=>document.dispatchEvent(new CustomEvent('conductor:action',{detail:i}))})):[]),
+      ...(local?[{id:'troubleshoot',group:'Actions' as const,label:'Troubleshoot Conductor',keywords:'diagnostics health logs triage',icon:<TerminalIcon size={15}/>,run:()=>{
+        void window.conductor.desk.health().then(async data=>{
+          const id=useWorkspaceStore.getState().activeWorkspaceId;
+          if(localStorage.getItem('conductor.drafts.local.new')){ui.setNotice('Stash or send your existing new-thread draft before starting troubleshooting.');return;}
+          ui.setComposerSeed({workspaceId:id??'',text:'Help me troubleshoot Conductor. Ask me for the symptoms and reproduction steps first. Use the version and host diagnostics below to narrow down likely causes. Keep the investigation read-only and ask before changing settings or files.\n\n'+Object.entries(data).map(([k,v])=>k+' — '+v).join('\n')});
+          await newThread();
+        }).catch(e=>ui.setNotice(String(e)));
+      }}]:[]),
+      { id:'theme',group:'Actions',label:t('palette.toggleTheme'),icon:<SparklesIcon size={15}/>,run:()=>{const s=useThemeStore.getState();s.setScheme(s.appearance==='dark'?'light':'dark');}},
+      ...(document.querySelector('[data-area="conversation"]')?['files','git','terminal','browser','reviews','side','find'].filter(key=>local||key==='side'||key==='find').map((key):Command=>({id:'tool:'+key,group:'Actions',label:'Toggle '+key,icon:<TerminalIcon size={15}/>,run:()=>document.dispatchEvent(new CustomEvent('conductor:tool',{detail:key}))})):[]),
+      ...(document.querySelector('[data-area="conversation"]')?SESSION_COMMANDS.map((name):Command=>({id:'session:'+name,group:'Actions',label:SESSION_LABELS[name],keywords:'/'+name+' '+SESSION_COMMAND_DESCRIPTIONS[name],icon:<TerminalIcon size={15}/>,run:()=>document.dispatchEvent(new CustomEvent('conductor:session',{detail:name}))})):[]),
+      { id: 'new-thread', group: 'Actions', label: t('nav.newThread'), hint:bindings.new, keywords: 'work task start', icon: <SquarePenIcon size={15} />, run: () => { void newThread(); } },
+      { id: 'new-chat', group: 'Actions', label: t('nav.newChat'), keywords: 'conversation ask', icon: <MessageIcon size={15} />, run: () => { useChatStore.getState().select(null); navigate('/home'); } },
+      { id: 'add-project', group: 'Actions', label: t('nav.addProject'), keywords: 'folder workspace', icon: <FolderPlusIcon size={15} />, run: () => { ui.setAddProjectOpen(true); } },
+      { id: 'toggle-panel', group: 'Actions', label: ui.panelCollapsed ? t('nav.showSidebar') : t('nav.hideSidebar'), hint:bindings.sidebar, keywords: 'sidebar panel', icon: <PanelLeftIcon size={15} />, run: () => { ui.setPanelCollapsed(!ui.panelCollapsed); } },
+      ...pickerProjects.map((workspace): Command => ({
+        id: `new-in:${workspace.id}`, group: 'Actions', label: t('palette.newThreadIn', { name: workspace.name }), keywords: `project ${workspace.rootPath}`,
         icon: <FolderIcon size={15} />, run: () => { void newThread(workspace.id); },
       })),
-      { id: 'go:work', group: 'Go to', label: 'Work', keywords: 'threads projects', icon: <TerminalIcon size={15} />, run: () => { navigate('/work'); } },
-      { id: 'go:agents', group: 'Go to', label: 'Agents', keywords: 'sandbox bots browser', icon: <SparklesIcon size={15} />, run: () => { navigate('/agents'); } },
-      { id: 'go:home', group: 'Go to', label: 'Chat', keywords: 'home conversations', icon: <MessageIcon size={15} />, run: () => { navigate('/home'); } },
+      { id: 'go:work', group: 'Go to', label: t('nav.work'), keywords: 'threads projects', icon: <TerminalIcon size={15} />, run: () => { navigate('/work'); } },
+      { id: 'go:agents', group: 'Go to', label: t('nav.agents'), keywords: 'sandbox bots browser', icon: <SparklesIcon size={15} />, run: () => { navigate('/agents'); } },
+      { id: 'go:home', group: 'Go to', label: t('nav.chat'), keywords: 'home conversations', icon: <MessageIcon size={15} />, run: () => { navigate('/home'); } },
       ...NAV_ENTRIES.filter((entry) => entry.id !== 'home').map((entry): Command => ({
-        id: `go:${entry.id}`, group: 'Go to', label: entry.id === 'connected-apps' ? 'Connections' : entry.label,
-        ...(entry.id === 'settings' ? { hint: '⌘,' } : {}),
+        id: `go:${entry.id}`, group: 'Go to', label: entry.id === 'connected-apps' ? t('nav.connections') : entry.id === 'settings' ? t('nav.settings') : entry.label,
+        ...(entry.id === 'settings' ? { hint:bindings.settings } : {}),
         keywords: entry.id === 'connected-apps' ? 'connected apps mcp agents cli' : entry.id === 'usage' ? 'cost tokens limits' : '',
         icon: (() => { const Icon = NAV_ICONS[entry.id]; return <Icon size={15} />; })(), run: () => { navigate(entry.path); },
       })),
-      ...groupThreads(Object.values(tasks)).map((thread): Command => ({
+      ...groupThreads([...new Map([...results.tasks,...Object.values(tasks)].map(t=>[t.id,t])).values()]).filter((thread)=>!archivedProjects.has(thread.root.workspaceId)).map((thread): Command => ({
         id: `thread:${thread.key}`, group: 'Threads', label: threadTitle(thread.root),
+        keywords:[thread.key,thread.root.prUrl,thread.root.prNumber?'#'+thread.root.prNumber:'',...thread.tasks.map(t=>t.objective),results.tasks.some(t=>(t.threadId??t.id)===thread.key)?phrase:''].join(' '),
         hint: [projectName.get(thread.root.workspaceId), relativeTime(thread.latest.updatedAt)].filter(Boolean).join('  '),
-        icon: <TerminalIcon size={15} />, run: () => { void openThread(thread.latest); },
+        icon: <TerminalIcon size={15} />, run: () => { useTaskStore.getState().upsert(thread.latest);void openThread(thread.latest); },
       })),
       ...chats.map((chat): Command => ({
-        id: `chat:${chat.id}`, group: 'Chats', label: chat.title, hint: relativeTime(chat.updatedAt),
+        id: `chat:${chat.id}`, group: 'Chats', keywords:results.chats.includes(chat.id)?phrase:'',label: chat.title, hint: relativeTime(chat.updatedAt),
         icon: <MessageIcon size={15} />, run: () => { useChatStore.getState().select(chat.id); navigate('/home'); },
       })),
     ];
     return result;
-  }, [workspaces, tasks, chats, navigate, newThread, openThread]);
+  }, [workspaces,pickerProjects,archivedProjects,t,tasks,chats,navigate,newThread,openThread,results,phrase,local,bindings,actions]);
 
   const groups = useMemo(() => {
-    const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+    const terms = query.startsWith('"')?[phrase.toLowerCase()]:query.toLowerCase().split(/\s+/).filter(Boolean);
     const filtered = terms.length === 0 ? commands : commands.filter((command) => matches(command, terms));
     return GROUP_ORDER.map((group) => {
       const items = filtered.filter((command) => command.group === group);
       const limit = terms.length === 0 ? IDLE_LIMIT[group] : undefined;
       return { group, items: limit !== undefined ? items.slice(0, limit) : items.slice(0, 30) };
     }).filter((entry) => entry.items.length > 0);
-  }, [commands, query]);
+  }, [commands,query,phrase]);
   const flat = useMemo(() => groups.flatMap((entry) => entry.items), [groups]);
   const active = flat[Math.min(index, flat.length - 1)];
 

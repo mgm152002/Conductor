@@ -17,6 +17,7 @@ import type { TaskEventEmitter } from './event-emitter';
 import type { PlanDecomposition } from './planner';
 import type { Task, DagWorkflow } from '@shared/domain';
 import type { QueuedMessage, QueuedMessageMode } from '@shared/message-queue';
+import type { AdapterSessionHandle, AgentAdapter } from '@shared/adapter';
 
 interface TaskRunnerDeps {
   attachments?: AttachmentService;
@@ -240,9 +241,10 @@ export class TaskRunner {
    * `queue` stores it durably; it dispatches FIFO as a follow-up once the
    * working task settles. `steer` stores it, cancels the working task, waits
    * for its drive loop to exit, then dispatches it ahead of queued messages.
-   * Adapters have no mid-run input channel, so steering is interrupt+resume:
-   * the follow-up continues the thread (provider session resumed when the
-   * same agent continues, earlier turns passed as reference otherwise).
+   * When the running adapter takes input mid-turn (`steerInPlace`), the
+   * message goes straight into that session. Otherwise steering is
+   * interrupt+resume: the follow-up continues the thread (provider session
+   * resumed when the same agent continues, earlier turns passed as reference).
    */
   async enqueueMessage(input: {
     taskId: string; objective: string; mode: QueuedMessageMode;
@@ -259,9 +261,10 @@ export class TaskRunner {
     }
     const attachmentIds = [...(input.attachmentIds ?? [])];
     if (attachmentIds.length > 0 && !this.deps.attachments) throw new Error('Attachments are not available. Remove the files and try again.');
-    this.deps.attachments?.validate(attachmentIds);
+    const refs=this.deps.attachments?.validate(attachmentIds);
     const entry: QueuedMessage = {
       id: randomUUID(), anchorTaskId: anchor.id, threadId: anchor.threadId ?? anchor.id,
+      ...(refs?.length?{attachments:refs.map(attachmentSummary)}:{}),
       objective, mode: input.mode, status: 'pending', createdAt: new Date().toISOString(),
     };
     this.deps.store.db.prepare(
@@ -280,11 +283,38 @@ export class TaskRunner {
   /** Pending (and currently dispatching) messages for a thread, in dispatch order. */
   listQueuedMessages(threadId: string): QueuedMessage[] {
     const rows = this.deps.store.db.prepare(
-      `SELECT id, anchor_task_id, thread_id, objective, mode, status, dispatched_task_id, created_at
+      `SELECT id, anchor_task_id, thread_id, objective, mode, status, dispatched_task_id, created_at,attachment_ids
        FROM task_message_queue WHERE thread_id = ? AND status IN ('pending', 'dispatching')
        ORDER BY (mode = 'steer') DESC, created_at ASC, rowid ASC`,
     ).all(threadId) as QueueRow[];
-    return rows.map(rowToQueuedMessage);
+    return rows.map(row=>{
+      const item=rowToQueuedMessage(row);
+      if(row.attachment_ids!=='[]'){
+        try{
+          const refs=this.deps.attachments?.validate(JSON.parse(row.attachment_ids));
+          if(refs?.length)item.attachments=refs.map(attachmentSummary);
+        }catch{ /* A missing file must not prevent queue recovery. */ }
+      }
+      return item;
+    });
+  }
+
+  async editQueuedMessage(id:string,objective:string,sendNow:boolean,attachmentIds?:string[]):Promise<void>{
+    if(attachmentIds?.length&&!this.deps.attachments)throw new Error('Attachments unavailable.');
+    if(attachmentIds)this.deps.attachments?.validate(attachmentIds);
+    const db=this.deps.store.db;
+    const row=db.prepare("SELECT thread_id FROM task_message_queue WHERE id=? AND status='pending'").get(id) as {thread_id:string}|undefined;
+    if(!row) throw new Error('That message is no longer waiting.');
+    const newest=db.prepare('SELECT id,state FROM tasks WHERE thread_id=? OR id=? ORDER BY created_at DESC,rowid DESC LIMIT 1').get(row.thread_id,row.thread_id) as {id:string;state:Task['state']};
+    db.prepare("UPDATE task_message_queue SET objective=?,attachment_ids=coalesce(?,attachment_ids),mode=CASE WHEN ? THEN 'steer' ELSE mode END,updated_at=? WHERE id=? AND status='pending'")
+      .run(objective,attachmentIds?JSON.stringify(attachmentIds):null,Number(sendNow),new Date().toISOString(),id);
+    this.emitQueue(row.thread_id);
+    if(!sendNow)return;
+    if(!isTerminal(newest.state)){
+      await this.deps.orchestrator.cancelTask(newest.id);
+      await this.waitForIdle(newest.id);
+    }
+    await this.dispatchQueued(row.thread_id);
   }
 
   async cancelQueuedMessage(id: string): Promise<void> {
@@ -295,9 +325,82 @@ export class TaskRunner {
   }
 
   private async steer(entry: QueuedMessage): Promise<void> {
+    if (await this.steerInPlace(entry)) return;
     await this.deps.orchestrator.cancelTask(entry.anchorTaskId);
     await this.waitForIdle(entry.anchorTaskId);
     await this.dispatchQueued(entry.threadId);
+  }
+
+  /** The one live adapter session of a working task, when it has exactly one. */
+  private liveSession(taskId: string): { adapter: AgentAdapter; handle: AdapterSessionHandle; stepId: string | null } | undefined {
+    const rows = this.deps.store.db.prepare(
+      "SELECT id, adapter_id, external_ref, resumable, step_id FROM agent_sessions WHERE task_id = ? AND status IN ('starting', 'live')",
+    ).all(taskId) as { id: string; adapter_id: string; external_ref: string | null; resumable: number; step_id: string | null }[];
+    if (rows.length !== 1) return undefined;
+    const row = rows[0]!;
+    let adapter: AgentAdapter;
+    try { adapter = this.deps.registry.resolve(row.adapter_id); } catch { return undefined; }
+    const handle: AdapterSessionHandle = {
+      sessionId: row.id, adapterId: row.adapter_id, resumable: row.resumable === 1,
+      ...(row.external_ref !== null ? { externalRef: row.external_ref } : {}),
+    };
+    return { adapter, handle, stepId: row.step_id };
+  }
+
+  /**
+   * Whether a steer sent now would reach the working task's agent mid-turn
+   * (no restart). The composer uses this to say "Steer" or "Interrupt".
+   */
+  canSteerInPlace(taskId: string): boolean {
+    const task = this.deps.orchestrator.getTask(taskId);
+    if (task === undefined || isTerminal(task.state)) return false;
+    const live = this.liveSession(taskId);
+    if (live?.adapter.steerInPlace === undefined) return false;
+    try { return live.adapter.canSteerInPlace?.(live.handle) ?? true; } catch { return false; }
+  }
+
+  /**
+   * Deliver a steer into the running session when its adapter can take input
+   * mid-turn. The message then belongs to the anchor task: it is recorded as
+   * a user message in that task's timeline and leaves the queue. Attachments
+   * or a different agent need a fresh turn, so those fall back.
+   */
+  private async steerInPlace(entry: QueuedMessage): Promise<boolean> {
+    const row = this.deps.store.db.prepare('SELECT agent_id, attachment_ids FROM task_message_queue WHERE id = ?')
+      .get(entry.id) as { agent_id: string | null; attachment_ids: string } | undefined;
+    if (row === undefined || row.attachment_ids !== '[]') return false;
+    const live = this.liveSession(entry.anchorTaskId);
+    if (live === undefined || live.adapter.steerInPlace === undefined) return false;
+    if (row.agent_id !== null && row.agent_id !== live.handle.adapterId) return false;
+    if (live.adapter.canSteerInPlace?.(live.handle) === false) return false;
+    const now = new Date().toISOString();
+    const claimed = this.deps.store.db.prepare(
+      "UPDATE task_message_queue SET status = 'dispatching', updated_at = ? WHERE id = ? AND status = 'pending'",
+    ).run(now, entry.id);
+    if (claimed.changes === 0) return true; // already handled (sent now, cancelled)
+    let delivered = false;
+    try { delivered = await live.adapter.steerInPlace(live.handle, entry.objective); } catch { delivered = false; }
+    if (!delivered) {
+      this.deps.store.db.prepare("UPDATE task_message_queue SET status = 'pending', updated_at = ? WHERE id = ? AND status = 'dispatching'")
+        .run(new Date().toISOString(), entry.id);
+      return false;
+    }
+    const at = new Date().toISOString();
+    this.deps.store.db.prepare("UPDATE task_message_queue SET status = 'dispatched', dispatched_task_id = ?, updated_at = ? WHERE id = ?")
+      .run(entry.anchorTaskId, at, entry.id);
+    const eventId = randomUUID();
+    const payload = { steer: true, text: entry.objective, phase: 'execution' };
+    this.deps.store.db.prepare("INSERT INTO task_events (id, task_id, step_id, kind, payload, created_at) VALUES (?, ?, ?, 'log', ?, ?)")
+      .run(eventId, entry.anchorTaskId, live.stepId, JSON.stringify(payload), at);
+    this.deps.audit.append({ actor: 'user', action: 'task.steer.in_place', target: entry.anchorTaskId, redactedPayload: { adapterId: live.handle.adapterId, queueId: entry.id } });
+    try {
+      this.deps.emitter.emit('task.stream', {
+        taskId: entry.anchorTaskId, ...(live.stepId !== null ? { stepId: live.stepId } : {}), kind: 'log', at,
+        event: { id: eventId, taskId: entry.anchorTaskId, ...(live.stepId !== null ? { stepId: live.stepId } : {}), kind: 'log', payload, createdAt: at },
+      });
+    } catch { /* renderer is optional */ }
+    this.emitQueue(entry.threadId);
+    return true;
   }
 
   /** Dispatch after a drive settles; blocked/interrupted work keeps its queue waiting. */
@@ -406,7 +509,11 @@ export class TaskRunner {
   }
 }
 
+function attachmentSummary({id,name,kind,mimeType,sizeBytes}:import('@shared/attachments').AttachmentSummary){
+  return {id,name,kind,mimeType,sizeBytes};
+}
 interface QueueRow {
+  attachment_ids:string;
   id: string;
   anchor_task_id: string;
   thread_id: string;

@@ -56,6 +56,8 @@ export interface ChatHandoff {
 export type ChatActivityStatus = 'neutral' | 'running' | 'completed' | 'failed';
 
 export interface ChatActivity {
+  screenshots?:string[];
+  imagePath?:string;
   id: string;
   /** Stable provider tool id; start/completion updates share this key. */
   key?: string;

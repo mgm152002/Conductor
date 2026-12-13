@@ -229,6 +229,7 @@ export interface UsageSummaryOptions {
    * tokens. Without a price for a model, that usage contributes tokens but no
    * cost — harness-reported cost is never used as a fallback.
    */
+  summaryModel?:(model:string)=>string|null;
   pricing?: PriceLookup;
   /** Why a CLI's latest quota probe reported nothing, keyed by adapter id. */
   limitStatuses?: Readonly<Record<string, UsageLimitStatus>>;
@@ -261,10 +262,12 @@ export function usageSummary(
   const byProjectMap = new Map<string, Aggregate>();
   const byModelMap = new Map<string, Aggregate>();
   for (const group of groups) {
+    const display=options.summaryModel?.(group.model);
+    if(display===null)continue;
     addTo(totalsMap, group, 'all', options.pricing);
     addTo(byAgentMap, group, group.adapter, options.pricing);
     addTo(byProjectMap, group, group.workspace, options.pricing);
-    addTo(byModelMap, group, `${group.adapter} · ${group.model === '' ? 'default model' : group.model}`, options.pricing);
+    addTo(byModelMap, group, `${group.adapter} · ${group.model === '' ? 'default model' : display??group.model}`, options.pricing);
   }
   const totals = totalsMap.get('all') ?? emptyAggregate('all');
   const byAgent = [...byAgentMap.values()].sort((a, b) => b.total - a.total);
@@ -328,6 +331,7 @@ export function usageSummary(
   const typeTokens = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
   let typeCost: { input: number; cacheRead: number; cacheWrite: number; output: number } | undefined;
   for (const group of dayGroups) {
+    if(options.summaryModel?.(group.model)===null)continue;
     const entry = dayMap.get(group.day) ?? { day: group.day, byClient: {} };
     const slot = entry.byClient[group.adapter] ?? { tokens: 0 };
     slot.tokens += group.total ?? 0;

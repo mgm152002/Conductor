@@ -8,6 +8,7 @@ import type {
 } from '@shared/adapter';
 import { assertNoRawSecret } from '../secrets/secrets-proxy';
 import { quotaSampleFromCodexRateLimits } from '../usage/quota';
+import { contextSample, type ContextSample } from '@shared/context-usage';
 import { CliNotFoundError, defaultCliEnvironment, discoverOnPath, type CliEnvironment } from './local-cli-adapter';
 import type { ObjectiveInput } from './objective-cli-adapter';
 import { QUESTION_MCP_KEY, VISUAL_OUTPUT_INSTRUCTION, attachmentPromptFields, codexMcpEnvironment, codexMcpOverrides, effortFor, mcpInstruction } from './objective-cli-adapter';
@@ -66,6 +67,11 @@ interface Live {
   completion: Promise<AdapterResult>;
   threadId?: string;
   turnId?: string | undefined;
+  /** A turn is running (between turn/start and turn/completed). */
+  turnActive?: boolean;
+  completedTurnId?: string | undefined;
+  /** Sends `turn/steer` into the running turn; set once the RPC channel is up. */
+  steer?: ((text: string) => Promise<boolean>) | undefined;
   cancelled: boolean;
   /** Fires decline/cancel for outstanding approvals when the session ends. */
   abortApprovals: Set<() => void>;
@@ -156,7 +162,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
   private workingModel: string | undefined;
 
   constructor(
-    private readonly config: { id: string; name: string; command: string; capabilities: CapabilityDescriptor[]; autoApprove?: () => boolean },
+    private readonly config: { screenshots?:import('../desk/screenshots').Screenshots; id: string; name: string; command: string; capabilities: CapabilityDescriptor[]; autoApprove?: () => boolean },
     private readonly approver: ToolApprover,
     private readonly env: CliEnvironment = defaultCliEnvironment(),
     private readonly beforeStart?: (id: string) => void,
@@ -259,6 +265,17 @@ export class CodexAppServerAdapter implements AgentAdapter {
       pending.set(id, { resolve, reject, timer });
       send({ id, method, params });
     });
+    // Steer: add the user's message to the running turn (app-server
+    // `turn/steer`, guarded by the active turn id) instead of interrupting it.
+    live.steer = async (text: string): Promise<boolean> => {
+      if (live.done || live.cancelled || live.turnActive !== true || live.threadId === undefined || live.turnId === undefined) return false;
+      try {
+        await request('turn/steer', { threadId: live.threadId, input: [{ type: 'text', text, text_elements: [] }], expectedTurnId: live.turnId });
+        return true;
+      } catch {
+        return false;
+      }
+    };
 
     let turnDone: ((outcome: { status: string; error?: string }) => void) | undefined;
     const turnErrors: string[] = [];
@@ -466,7 +483,12 @@ export class CodexAppServerAdapter implements AgentAdapter {
           // the completed reply supersedes it rather than being followed by it.
           const itemId = str(item?.['id']);
           if (itemId !== undefined) { pushDelta(itemId, mapped?.['type'] === 'reasoning' ? 'reasoning' : 'reply', true); deltaText.delete(itemId); deltaPushed.delete(itemId); deltaLastPush.delete(itemId); clearDeltaTimer(itemId); }
-          if (mapped !== null) this.emit(live, { type: 'item.completed', item: mapped });
+          if (mapped !== null) {
+            if(item?.type==='mcpToolCall'||item?.type==='imageView'){
+              Object.assign(mapped,this.config.screenshots?.capture(obj(item.result)?.content,data.rootPath,item.type==='imageView'?str(item.path):undefined));
+            }
+            this.emit(live,{type:'item.completed',item:mapped});
+          }
           break;
         }
         case 'item/agentMessage/delta': {
@@ -492,6 +514,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
         }
         case 'turn/completed': {
           const turn = obj(params['turn']);
+          live.turnActive = false;
+          live.completedTurnId = str(turn?.['id']);
           const status = str(turn?.['status']) ?? 'completed';
           const error = str(obj(turn?.['error'])?.['message']);
           turnDone?.({ status, ...(error !== undefined ? { error } : turnErrors.length > 0 ? { error: turnErrors[turnErrors.length - 1]! } : {}) });
@@ -506,6 +530,14 @@ export class CodexAppServerAdapter implements AgentAdapter {
             reasoning_output_tokens: n('reasoningOutputTokens'), total_tokens: n('totalTokens') };
           this.push(live, 'log', { usage: { inputTokens: n('inputTokens'), cachedInputTokens: n('cachedInputTokens'), outputTokens: n('outputTokens'),
             reasoningTokens: n('reasoningOutputTokens'), totalTokens: n('totalTokens'), ...(threadModel ? { model: threadModel } : {}) } });
+          const context = codexContextUsage(params);
+          if (context !== undefined) this.push(live, 'log', { context, source: 'Codex' });
+          break;
+        }
+        case 'codex/event/token_count': {
+          // Older app-server builds forward the raw core event.
+          const context = codexContextUsage(params);
+          if (context !== undefined) this.push(live, 'log', { context, source: 'Codex' });
           break;
         }
         case 'account/rateLimits/updated':
@@ -611,6 +643,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
       ];
       const started = obj(await request('turn/start', { threadId, input, ...(model ? { model } : {}), ...(effort ? { effort } : {}) }));
       live.turnId = str(obj(started?.['turn'])?.['id']);
+      // turn/completed may race ahead of the turn/start response.
+      live.turnActive = live.turnId !== undefined && live.turnId !== live.completedTurnId;
       return outcome;
     };
 
@@ -688,6 +722,18 @@ export class CodexAppServerAdapter implements AgentAdapter {
     return result;
   }
 
+  canSteerInPlace(handle: AdapterSessionHandle): boolean {
+    const live = this.sessions.get(handle.sessionId);
+    return live !== undefined && !live.done && !live.cancelled && live.turnActive === true && live.steer !== undefined;
+  }
+
+  /** Deliver a user message into the running Codex turn (`turn/steer`). */
+  async steerInPlace(handle: AdapterSessionHandle, text: string): Promise<boolean> {
+    const live = this.sessions.get(handle.sessionId);
+    if (live?.steer === undefined || text.trim() === '') return false;
+    return live.steer(text);
+  }
+
   async cancel(handle: AdapterSessionHandle): Promise<void> {
     const live = this.sessions.get(handle.sessionId);
     if (live === undefined || live.done) return;
@@ -701,4 +747,21 @@ export class CodexAppServerAdapter implements AgentAdapter {
     await live.completion;
     clearTimeout(timer);
   }
+}
+
+/**
+ * Context-window usage from a Codex token-count notification: the last
+ * request's total is what the context holds now. Accepts the app-server shape
+ * (`tokenUsage.{last,modelContextWindow}`) and the core event shape
+ * (`msg.info.{last_token_usage,model_context_window}`).
+ */
+export function codexContextUsage(params: Record<string, unknown>): ContextSample | undefined {
+  const o = (v: unknown): Record<string, unknown> | null => (v !== null && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : null);
+  const usage = o(params['tokenUsage']);
+  if (usage !== null) {
+    return contextSample(o(usage['last'])?.['totalTokens'], usage['modelContextWindow']);
+  }
+  const info = o(o(params['msg'])?.['info']) ?? o(params['info']);
+  if (info === null) return undefined;
+  return contextSample(o(info['last_token_usage'])?.['total_tokens'], info['model_context_window']);
 }

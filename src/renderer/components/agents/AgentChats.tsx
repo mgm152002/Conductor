@@ -26,6 +26,7 @@ import { message } from './AgentDialog';
 import { MessageActions } from '../chat/MessageActions';
 import { useElementHeight } from '../../hooks/useElementHeight';
 import { useMentions, type MentionCommand } from '../mentions/useMentions';
+import { usePickerProjects } from '../../hooks/useProjectPicker';
 
 // The two conversation panes of the Agents screen: a 1:1 chat with one agent
 // (its own thread, continued message by message) and a group chat, where a
@@ -265,7 +266,11 @@ function useConversationProject(conversationId: string): { projectId: string | n
 
 /** "No project" or a project, shown above the message box. */
 function ProjectPicker({ value, onChange, locked }: { value: string | null; onChange: (id: string | null) => void; locked: boolean }): React.JSX.Element {
-  const workspaces = useWorkspaceStore((s) => s.workspaces);
+  const all = useWorkspaceStore((s) => s.workspaces);
+  // Archived projects are left out (unless already chosen); favorites first.
+  const visible = usePickerProjects();
+  const current = all.find((workspace) => workspace.id === value);
+  const workspaces = current !== undefined && !visible.includes(current) ? [current, ...visible] : visible;
   return (
     <MenuSelect
       label="Project"

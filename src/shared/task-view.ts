@@ -43,6 +43,31 @@ export interface TaskDetails {
   plan?: TaskPlanView | null;
   /** Token usage recorded for this task. */
   usage?: TaskUsage;
+  /** Set while the task waits for an agent's usage limit to reset. */
+  limitWait?: LimitWait;
+  /** Latest context-window usage the agent reported for this task. */
+  context?: ContextUsage;
+}
+
+/** A task parked until an agent's usage limit resets. */
+export interface LimitWait {
+  adapterId: string;
+  /** ISO time the limit resets. */
+  resetsAt: string;
+  /** Whether the thread resumes by itself at the reset. */
+  autoResume: boolean;
+}
+
+/**
+ * How full the agent's context window is, normalized across CLIs. The window
+ * size is only present when the agent (or its model) reports one.
+ */
+export interface ContextUsage {
+  usedTokens: number;
+  windowTokens?: number;
+  adapterId?: string;
+  /** ISO time of the report. */
+  at: string;
 }
 
 export interface ArtifactPreview {
@@ -83,6 +108,7 @@ export interface WorkspaceChanges {
   isRepository: boolean;
   /** True when these changes come from the thread's own Git worktree. */
   worktree?: boolean;
+  shared?: boolean;
   /** The thread worktree's branch, e.g. `conductor/<thread>`. */
   branch?: string;
   /**

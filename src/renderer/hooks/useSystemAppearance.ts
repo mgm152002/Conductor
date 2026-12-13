@@ -1,3 +1,4 @@
+import {usePreferences} from '../stores/preferences';
 import { useEffect } from 'react';
 import type { Appearance } from '@shared/ipc-contract';
 import { BUILT_IN_THEMES, GRAPHITE_DARK_THEME_COLORS, GRAPHITE_LIGHT_THEME_COLORS, getThemeColorsForAppearance, type ThemeColorRole } from '@shared/theme-palettes';
@@ -15,7 +16,7 @@ function isAppearance(value: unknown): value is Appearance {
 }
 
 /** camelCase role → the --app-theme-* variable the stylesheet maps from. */
-const roleVariable = (role: ThemeColorRole): string => {
+export const roleVariable = (role: ThemeColorRole): string => {
   const special: Partial<Record<ThemeColorRole, string>> = { terminalSelection: '--app-theme-terminal-selection-background' };
   return special[role] ?? `--app-theme-${role.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`;
 };
@@ -37,6 +38,7 @@ export function applyTheme(themeId: ThemeId, appearance: Appearance): void {
 export function useSystemAppearance(): Appearance {
   const appearance = useThemeStore((state) => state.appearance);
   const themeId = useThemeStore((state) => state.themeId);
+  const {width,scale,font,accent,reduceMotion,contrast,light,dark,overrides}=usePreferences();
   const setAppearance = useThemeStore((state) => state.setAppearance);
 
   useEffect(() => {
@@ -67,8 +69,17 @@ export function useSystemAppearance(): Appearance {
 
   // Apply whenever the shown appearance or the theme changes.
   useEffect(() => {
-    applyTheme(themeId, appearance);
-  }, [themeId, appearance]);
+    applyTheme((appearance==='dark'?dark:light)||themeId, appearance);
+    const root=document.documentElement;
+    for(const [role,color] of Object.entries(overrides[appearance]))root.style.setProperty(roleVariable(role as ThemeColorRole),color);
+    root.style.setProperty('--chat-max',width+'px');
+    root.style.setProperty('--font-sans',font?'"'+font+'", system-ui':'');
+    root.style.setProperty('--primary',accent);
+    root.style.setProperty('--ring',accent);
+    root.style.fontSize=scale+'%';
+    root.toggleAttribute('data-reduce-motion',reduceMotion);
+    root.toggleAttribute('data-contrast',contrast);
+  }, [themeId, appearance,width,scale,font,accent,reduceMotion,contrast,light,dark,overrides]);
 
   return appearance;
 }

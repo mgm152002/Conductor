@@ -1,14 +1,25 @@
 import { useState } from 'react';
 import {
-  SNOOZE_PRESETS, customSnoozeUntil, snoozePresetUntil, type SnoozePresetId,
+  SNOOZE_PRESETS, customSnoozeUntil, durationSnoozeUntil, normalizeSnoozeMinutes, snoozeDurationParts, snoozePresetUntil, type SnoozePresetId,
 } from '../../lib/thread-tiers';
+import { usePreferences } from '../../stores/preferences';
+import { useT, type Translate } from '../../lib/i18n';
+import { formatDateTime } from '../../lib/time';
 import { cn } from '../../lib/cn';
 import { Button, Dialog, inputClassName } from '../ui/primitives';
 import { ClockIcon } from '../ui/icons';
 
 // Lets the user choose when a snoozed thread wakes up: a preset duration, a
 // custom date/time, or no timer at all. Confirming hands the ISO wake time
-// (or undefined for "until I wake it") to `onSnooze`.
+// (or undefined for "until I wake it") to `onSnooze`. Durations the user
+// added in Settings (the `snoozes` preference) are offered after the
+// built-in presets.
+
+/** Label for a user-defined preset, e.g. "For 2 h". */
+export function snoozeMinutesLabel(t: Translate, minutes: number): string {
+  const { count, unit } = snoozeDurationParts(minutes);
+  return t(unit === 'days' ? 'snooze.forDays' : unit === 'hours' ? 'snooze.forHours' : 'snooze.forMinutes', { count });
+}
 
 function toLocalInputValue(date: Date): string {
   const pad = (n: number): string => String(n).padStart(2, '0');
@@ -21,7 +32,10 @@ export function SnoozePickerDialog({ open, onClose, onSnooze }: {
   /** `until` is an ISO-8601 wake time, or undefined to snooze indefinitely. */
   onSnooze: (until: string | undefined) => void;
 }): React.JSX.Element {
-  const [preset, setPreset] = useState<SnoozePresetId>('tomorrow');
+  const t = useT();
+  const customPresets = normalizeSnoozeMinutes(usePreferences((s) => s.snoozes));
+  // A built-in preset id, or `minutes:N` for a user-defined duration.
+  const [preset, setPreset] = useState<SnoozePresetId | `minutes:${number}`>('tomorrow');
   const [custom, setCustom] = useState('');
   const [error, setError] = useState<string | null>(null);
   const useCustom = custom !== '';
@@ -32,7 +46,7 @@ export function SnoozePickerDialog({ open, onClose, onSnooze }: {
       if (until === null) { setError('Pick a wake time in the future.'); return; }
       onSnooze(until);
     } else {
-      onSnooze(snoozePresetUntil(preset));
+      onSnooze(preset.startsWith('minutes:') ? durationSnoozeUntil(Number(preset.slice(8))) : snoozePresetUntil(preset as SnoozePresetId));
     }
     onClose();
   };
@@ -41,14 +55,18 @@ export function SnoozePickerDialog({ open, onClose, onSnooze }: {
     <Dialog
       open={open}
       onClose={onClose}
-      title="Snooze thread"
+      title={t('snooze.title')}
       footer={<>
-        <Button size="md" variant="ghost" onClick={onClose}>Cancel</Button>
-        <Button size="md" variant="primary" onClick={confirm}><ClockIcon size={13} /> Snooze</Button>
+        <Button size="md" variant="ghost" onClick={onClose}>{t('snooze.cancel')}</Button>
+        <Button size="md" variant="primary" onClick={confirm}><ClockIcon size={13} /> {t('snooze.confirm')}</Button>
       </>}
     >
       <div role="radiogroup" aria-label="Snooze duration" className="flex flex-col gap-1">
-        {SNOOZE_PRESETS.map((option) => {
+        {[...SNOOZE_PRESETS, ...customPresets.map((minutes) => ({
+          id: `minutes:${minutes}` as const,
+          label: snoozeMinutesLabel(t, minutes),
+          hint: t('snooze.wakesIn', { when: formatDateTime(durationSnoozeUntil(minutes), { weekday: 'short', hour: 'numeric', minute: '2-digit' }) }),
+        }))].map((option) => {
           const selected = !useCustom && preset === option.id;
           return (
             <button
@@ -80,7 +98,7 @@ export function SnoozePickerDialog({ open, onClose, onSnooze }: {
           onChange={(event) => { setCustom(event.target.value); setError(null); }}
         />
       </label>
-      {useCustom ? <p className="mt-1.5 text-2xs text-muted-foreground">Wakes {new Date(custom).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</p> : null}
+      {useCustom ? <p className="mt-1.5 text-2xs text-muted-foreground">{t('snooze.wakesIn', { when: formatDateTime(custom, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) })}</p> : null}
       {error !== null ? <p role="alert" className="mt-2 text-xs text-destructive-foreground">{error}</p> : null}
     </Dialog>
   );

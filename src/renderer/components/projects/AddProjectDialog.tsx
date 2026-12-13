@@ -1,8 +1,10 @@
+import {useHostContextStore} from '../../stores/host-context-store';
 import { useEffect, useId, useState } from 'react';
 import { useUiStore, useWorkspaceStore } from '../../stores';
 import { useThreadNavigation } from '../../hooks/useThreadNavigation';
 import { Button, Dialog, inputClassName } from '../ui/primitives';
 import { FolderOpenIcon } from '../ui/icons';
+import { CloneProgress } from './CloneProgress';
 
 function basename(path: string): string {
   const parts = path.replace(/\/+$/, '').split('/');
@@ -17,6 +19,9 @@ export function AddProjectDialog(): React.JSX.Element {
   const open = useUiStore((s) => s.addProjectOpen);
   const setOpen = useUiStore((s) => s.setAddProjectOpen);
   const { newThread } = useThreadNavigation();
+  const local=useHostContextStore(s=>s.active===null);
+  const [operation,choose]=useState<'folder'|'clone'|'init'|'scratch'>('folder');
+  const [url,setUrl]=useState('');
   const [rootPath, setRootPath] = useState('');
   const [name, setName] = useState('');
   const [nameTouched, setNameTouched] = useState(false);
@@ -29,7 +34,7 @@ export function AddProjectDialog(): React.JSX.Element {
 
   useEffect(() => {
     if (!open) return;
-    setRootPath(''); setName(''); setNameTouched(false); setIndex(true); setError(null); setBusy(false);
+    choose('folder');setUrl('');setRootPath(''); setName(''); setNameTouched(false); setIndex(true); setError(null); setBusy(false);
   }, [open]);
 
   async function browse(): Promise<void> {
@@ -37,7 +42,7 @@ export function AddProjectDialog(): React.JSX.Element {
       const picked = await window.conductor.system.pickDirectory({ title: 'Choose a project folder' });
       if (picked === null) return;
       setRootPath(picked);
-      if (!nameTouched) setName(basename(picked));
+      if (!nameTouched&&operation!=='clone') setName(basename(picked));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not open the folder picker');
     }
@@ -45,12 +50,23 @@ export function AddProjectDialog(): React.JSX.Element {
 
   async function submit(event: React.FormEvent): Promise<void> {
     event.preventDefault();
-    const path = rootPath.trim();
-    const label = name.trim() || basename(path);
-    if (path === '' || label === '') return;
+    let path = rootPath.trim();
+    const label=name.trim()||(operation==='scratch'?'Scratch':operation==='clone'?basename(url.trim()).replace(/\.git$/,''):basename(path));
+    if ((operation!=='scratch'&&path==='')||!label||busy) return;
     setBusy(true);
     setError(null);
     try {
+      if(operation==='clone'){
+        // The clone runs in the background (progress toast); the project is
+        // registered when it finishes, so the dialog can close right away.
+        await window.conductor.desk.clone({op:'start',url:url.trim(),folder:path,index,...(name.trim()?{name:name.trim()}:{})});
+        setOpen(false);
+        return;
+      }
+      if(operation!=='folder'){
+        path=await window.conductor.desk.project(operation==='scratch'?{op:'scratch'}:operation==='init'?{op:'init',folder:path}:{op:'clone',url:url.trim(),folder:path});
+        setRootPath(path);choose('folder');
+      }
       const workspace = await window.conductor.workspace.create({ name: label, rootPath: path });
       useWorkspaceStore.getState().upsert(workspace);
       if (index) {
@@ -69,16 +85,21 @@ export function AddProjectDialog(): React.JSX.Element {
     }
   }
 
-  return (
-    <Dialog open={open} onClose={() => { setOpen(false); }} title="Add project" description="A project is a folder Conductor's agents work in. Threads, memory and context are scoped to it.">
+  return (<>
+    <CloneProgress />
+    <Dialog open={open} onClose={() => { if(!busy)setOpen(false); }} title="Add project" description="A project is a folder Conductor's agents work in. Threads, memory and context are scoped to it.">
       <form className="flex flex-col gap-3" onSubmit={(event) => { void submit(event); }} aria-label="Create workspace">
-        <div className="flex flex-col gap-1.5">
-          <label htmlFor={pathId} className="text-xs font-medium text-foreground">Folder</label>
+        {local&&<select aria-label="Project source" className={inputClassName} value={operation} disabled={busy} onChange={e=>{choose(e.target.value as typeof operation);setRootPath('');setName('');setNameTouched(false);}}>
+          <option value="folder">Open folder</option><option value="init">Initialize Git in folder</option><option value="clone">Clone repository</option><option value="scratch">Managed scratch folder</option>
+        </select>}
+        {operation==='clone'&&<input className={inputClassName} type="url" placeholder="HTTPS repository URL" value={url} onChange={e=>setUrl(e.target.value)} required/>}
+        {operation==='scratch'?<p className="text-xs text-muted-foreground">Conductor will keep the files in a dedicated local project folder.</p>:<div className="flex flex-col gap-1.5">
+          <label htmlFor={pathId} className="text-xs font-medium text-foreground">{operation==='clone'?'Parent folder':'Folder'}</label>
           <div className="flex gap-2">
-            <input id={pathId} className={`${inputClassName} font-mono text-xs`} placeholder="/Users/you/code/project" value={rootPath} onChange={(e) => { setRootPath(e.target.value); if (!nameTouched) setName(basename(e.target.value)); }} spellCheck={false} autoComplete="off" />
+            <input id={pathId} className={`${inputClassName} font-mono text-xs`} placeholder="/Users/you/code/project" value={rootPath} onChange={(e) => { setRootPath(e.target.value); if (!nameTouched&&operation!=='clone') setName(basename(e.target.value)); }} spellCheck={false} autoComplete="off" />
             <Button size="md" variant="outline" onClick={() => { void browse(); }}><FolderOpenIcon size={14} />Browse…</Button>
           </div>
-        </div>
+        </div>}
         <div className="flex flex-col gap-1.5">
           <label htmlFor={nameId} className="text-xs font-medium text-foreground">Name</label>
           <input id={nameId} className={inputClassName} value={name} onChange={(e) => { setName(e.target.value); setNameTouched(true); }} maxLength={255} autoComplete="off" />
@@ -92,10 +113,10 @@ export function AddProjectDialog(): React.JSX.Element {
         </label>
         {error !== null ? <p role="alert" className="text-xs text-destructive-foreground">{error}</p> : null}
         <div className="mt-2 flex justify-end gap-2">
-          <Button size="md" variant="ghost" onClick={() => { setOpen(false); }}>Cancel</Button>
-          <Button size="md" variant="primary" type="submit" disabled={busy || rootPath.trim() === ''}>{busy ? 'Adding…' : 'Add project'}</Button>
+          <Button size="md" variant="ghost" disabled={busy} onClick={() => { setOpen(false); }}>Cancel</Button>
+          <Button size="md" variant="primary" type="submit" disabled={busy || (operation!=='scratch'&&!rootPath.trim()) || (operation==='clone'&&!url.trim())}>{busy ? 'Adding…' : 'Add project'}</Button>
         </div>
       </form>
     </Dialog>
-  );
+  </>);
 }

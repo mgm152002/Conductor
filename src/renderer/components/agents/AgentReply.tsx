@@ -81,7 +81,7 @@ export function AgentReply({ agent, task, onText, previousRun, onRun, onFork, na
         {visible.length > 0 ? <MessagesTimeline items={visible} live={live} /> : null}
         {details !== null ? <div className="mt-3 empty:hidden"><DeliveredFiles taskId={task.id} artifacts={details.artifacts} /></div> : null}
         {live ? (
-          <WorkingIndicator className="mt-1" label={current !== undefined ? 'Working' : 'Thinking'} />
+          <WorkingIndicator className="mt-1" label={current !== undefined || visible.length > 0 ? 'Working' : 'Thinking'} since={task.createdAt} />
         ) : null}
         {!live && visible.length === 0 && capacity === undefined && details !== null && !details.artifacts.some((artifact) => artifact.delivered === true) ? <p className="text-xs text-muted-foreground">No reply.</p> : null}
         <div className="mt-2 empty:hidden"><PendingApprovalPanel task={task} /></div>

@@ -5,7 +5,8 @@ import type { PermissionService } from '../domain/permission-service';
 import type { ManagedStorage } from '../storage/managed-storage';
 import { MAX_VIEWABLE_BYTES, type FileBytes } from '@shared/file-preview';
 import { fileMimeType } from '../artifacts/file-preview';
-import type { ArtifactPreview, ArtifactSummary, TaskDetails, TaskVerification } from '@shared/task-view';
+import type { ArtifactPreview, ArtifactSummary, ContextUsage, LimitWait, TaskDetails, TaskVerification } from '@shared/task-view';
+import { contextFromEvent } from '@shared/context-usage';
 import type { Task, TaskEvent, TaskStep } from '@shared/domain';
 import { redact } from '../ipc/redaction';
 import { taskUsage } from '../usage/usage';
@@ -33,7 +34,9 @@ export class TaskQueries {
     private readonly planView?: (taskId: string) => TaskPlanView | null,
     private readonly attachments?: AttachmentService,
     /** Public model prices for token-cost estimates in usage totals. */
-    private readonly pricing?: PriceLookup) {}
+    private readonly pricing?: PriceLookup,
+    /** The usage-limit wait a task is parked on, if any. */
+    private readonly limitWait?: (taskId: string) => LimitWait | undefined) {}
 
   list(input: {workspaceId?:string;limit?:number} = {}): Task[] {
     const rows = this.store.db.prepare(`SELECT id FROM tasks ${input.workspaceId ? 'WHERE workspace_id = ?' : ''}
@@ -103,10 +106,38 @@ export class TaskQueries {
     const approvals = approvalIds.map((r)=>this.permissions.getApproval(r.id)!);
     const plan = this.planView?.(id) ?? null;
     const usage = taskUsage(this.store, id, this.pricing);
+    const limitWait = this.limitWait?.(id);
+    const context = this.contextUsage(id, steps);
     // `events` are already redacted above; avoid walking & regex-scanning all
     // 500–3,000 events a second time on every details read.
-    const redactedMeta = redact({task,steps,artifacts:[...artifacts.values()],attachments:this.attachments?.listTask(id) ?? [],approvals,verification,plan,usage}) as Omit<TaskDetails, 'events'>;
+    const redactedMeta = redact({task,steps,artifacts:[...artifacts.values()],attachments:this.attachments?.listTask(id) ?? [],approvals,verification,plan,usage,
+      ...(limitWait !== undefined ? { limitWait } : {}), ...(context !== undefined ? { context } : {})}) as Omit<TaskDetails, 'events'>;
     return { ...redactedMeta, events };
+  }
+
+  /**
+   * The latest context-window report, read outside the event page so long
+   * runs keep it. A window size from an earlier report is kept when the latest
+   * one omits it.
+   */
+  private contextUsage(id: string, steps: TaskStep[]): ContextUsage | undefined {
+    const rows = this.store.db.prepare(
+      `SELECT step_id, payload, created_at FROM task_events WHERE task_id=? AND kind='stream' AND instr(payload,'"context"')>0
+       ORDER BY rowid DESC LIMIT 20`,
+    ).all(id) as { step_id: string | null; payload: string; created_at: string }[];
+    let latest: ContextUsage | undefined;
+    for (const row of rows) {
+      let usage: ContextUsage | undefined;
+      try { usage = contextFromEvent({ kind: 'stream', payload: JSON.parse(row.payload) as unknown, createdAt: row.created_at }); } catch { continue; }
+      if (usage === undefined) continue;
+      if (latest === undefined) {
+        const adapterId = steps.find((step) => step.id === row.step_id)?.assignedAdapterId;
+        latest = { ...usage, ...(adapterId !== undefined ? { adapterId } : {}) };
+      }
+      if (latest.windowTokens !== undefined) break;
+      if (usage.windowTokens !== undefined) { latest = { ...latest, windowTokens: usage.windowTokens }; break; }
+    }
+    return latest;
   }
 
   /** A task output's bytes, for the in-app viewer and Download. */

@@ -1,3 +1,4 @@
+import {useHostContextStore} from '../../stores/host-context-store';
 import { useState } from 'react';
 import { useTaskStore } from '../../stores';
 import { Alert, Button, Dialog, inputClassName } from '../ui/primitives';
@@ -18,6 +19,7 @@ export function RenameThreadDialog({ threadId, currentTitle, open, onClose }: Re
   const [title, setTitle] = useState(currentTitle);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const local=useHostContextStore(s=>s.active===null);
   const clean = title.trim().replace(/\s+/g, ' ');
 
   async function save(): Promise<void> {
@@ -67,6 +69,7 @@ export function RenameThreadDialog({ threadId, currentTitle, open, onClose }: Re
             className={inputClassName}
           />
         </label>
+        {local&&<Button disabled={busy} variant="outline" onClick={()=>{setBusy(true);setError(null);void window.conductor.desk.title(threadId).then(setTitle).catch(e=>setError(String(e))).finally(()=>setBusy(false));}}>Suggest a title</Button>}
         {error !== null ? <Alert>{error}</Alert> : null}
       </form>
     </Dialog>

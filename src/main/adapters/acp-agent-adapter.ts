@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { GatedAgentAdapter, objectivePrompt, pinnedEffort, pinnedModel, type GatedAdapterConfig, type GatedLive, type Launch } from './gated-agent-adapter';
 import type { CliEnvironment } from './local-cli-adapter';
 import { isAccept, isSensitivePath, type GateRequest, type QuestionAsker, type ToolApprovalDecision, type ToolApprover } from './tool-gate';
+import { contextSample } from '@shared/context-usage';
 
 // Agents driven over the Agent Client Protocol (JSON-RPC 2.0, one JSON object
 // per line on stdio; https://agentclientprotocol.com):
@@ -508,6 +509,7 @@ export class AcpAgentAdapter extends GatedAgentAdapter {
       const key = str(update['toolCallId']);
       const detail = acpToolDetail(update);
       live.events.push('log', {
+        ...this.config.screenshots?.capture(update['content']),
         ...(label !== undefined ? { message: label } : {}),
         ...(kind !== undefined ? { kind } : {}),
         ...(detail !== undefined ? { detail } : {}),
@@ -586,11 +588,14 @@ export class AcpAgentAdapter extends GatedAgentAdapter {
           flushThought();
           live.events.push('log', { message: acpPlanLabel(update), kind: 'plan', source: name });
           break;
-        case 'usage_update':
+        case 'usage_update': {
           // Context-window usage only. The ACP `cost` amount is deliberately
           // ignored: cost is estimated from recorded tokens at public prices,
           // never taken from the harness report.
+          const context = contextSample(update['used'], update['size']);
+          if (context !== undefined) live.events.push('log', { context, source: name });
           break;
+        }
         default:
           break; // thoughts, plans, commands, modes, usage
       }

@@ -41,6 +41,11 @@ export function detectDocumentFormat(name: string, bytes: Uint8Array): DetectedD
   const b = Buffer.from(bytes);
   const starts = (hex: string): boolean => b.subarray(0, hex.length / 2).equals(Buffer.from(hex, 'hex'));
   const image = (mimeType: string): DetectedDocumentFormat => ({ kind: 'image', mimeType });
+  const media=(mimeType:string):DetectedDocumentFormat=>({kind:'media',mimeType});
+  if(starts('1a45dfa3')&&b.subarray(0,128).includes(Buffer.from('webm')))return media('video/webm');
+  if(starts('52494646')&&b.toString('ascii',8,12)==='WAVE')return media('audio/wav');
+  if(starts('494433')||starts('fffb')||starts('fff3')||starts('fff2'))return media('audio/mpeg');
+  if(starts('4f676753'))return media('audio/ogg');
   if (starts('89504e470d0a1a0a')) return image('image/png');
   if (starts('ffd8ff')) return image('image/jpeg');
   if (/^GIF8[79]a/.test(b.subarray(0, 6).toString('ascii'))) return image('image/gif');
@@ -51,6 +56,8 @@ export function detectDocumentFormat(name: string, bytes: Uint8Array): DetectedD
   if (b.toString('ascii', 4, 8) === 'ftyp') {
     const brand = b.toString('ascii', 8, 12);
     if (/^(heic|heix|hevc|hevx|mif1|msf1)$/.test(brand)) return image('image/heic');
+    if(brand==='M4A ')return media('audio/mp4');
+    if(/^(isom|mp4[12]|iso[2-9]|avc1|qt {2}|M4V )$/.test(brand))return media('video/mp4');
     if (/^(avif|avis)$/.test(brand)) return image('image/avif');
   }
   if (b.subarray(0, 1024).includes(Buffer.from('%PDF-'))) return types['.pdf']!;
@@ -251,6 +258,7 @@ export async function formatDocument(bytes: Uint8Array, attachment: AttachmentSu
           return { attachment, format: 'pdf', pages, pageCount: pdf.numPages, truncated };
         } finally { await loading.destroy(); }
       }
+      case 'media':return {attachment,format:'media',mimeType:detected.mimeType,dataBase64:buffer.toString('base64'),truncated:false};
       case 'image': {
         let imageBytes = buffer;
         if (detected.mimeType === 'image/heic' || detected.mimeType === 'image/heif' || detected.mimeType === 'image/tiff') {

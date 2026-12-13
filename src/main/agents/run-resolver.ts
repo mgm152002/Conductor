@@ -1,7 +1,7 @@
 import type { Difficulty, ResolvedRun, RunChoice, RunOptions } from '@shared/agent-models';
 import { AGENT_PREFERENCE_ORDER } from '@shared/agent-preference';
 import { defaultModelKey, fallbackModelKey, isValidModelId } from '@shared/model-defaults';
-import type { Task } from '@shared/domain';
+import type { PermissionProfile, Task } from '@shared/domain';
 import type { Store } from '../db/types';
 import type { SettingsService } from '../domain/settings-service';
 import { NO_VALUE } from '../domain/settings-service';
@@ -49,10 +49,24 @@ export function parseRunOptions(raw: unknown): RunOptions {
     }
   }
   return {
+    ...(typeof r.sharedCheckout==='string'&&/^[a-f0-9]{64}$/.test(r.sharedCheckout)?{sharedCheckout:r.sharedCheckout}:{}),
+    ...(typeof r.startCommit==='string'&&/^[a-f0-9]{40}$|^[a-f0-9]{64}$/.test(r.startCommit)?{startCommit:r.startCommit}:{}),
     ...(main ? { main } : {}),
     ...(mainAgentId !== undefined ? { mainAgentId } : {}),
+    ...(isPermissionProfile(r['permissionMode']) ? { permissionMode: r['permissionMode'] } : {}),
     ...(Object.keys(agents).length > 0 ? { agents } : {}),
   };
+}
+
+const PROFILE_RANK: Readonly<Record<PermissionProfile, number>> = { read_only: 0, assisted_execution: 1, trusted_automation: 2 };
+
+function isPermissionProfile(value: unknown): value is PermissionProfile {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(PROFILE_RANK, value);
+}
+
+/** The stricter of two permission profiles. */
+export function capPermission(mode: PermissionProfile, ceiling: PermissionProfile): PermissionProfile {
+  return PROFILE_RANK[mode] <= PROFILE_RANK[ceiling] ? mode : ceiling;
 }
 
 export class RunResolver {
@@ -78,6 +92,26 @@ export class RunResolver {
     const row = this.store.db.prepare('SELECT run_options FROM tasks WHERE id = ?').get(taskId) as { run_options: string | null } | undefined;
     if (row?.run_options == null) return {};
     try { return parseRunOptions(JSON.parse(row.run_options)); } catch { return {}; }
+  }
+
+  /**
+   * The permission mode a task runs with: its own composer choice, else the
+   * nearest earlier turn's choice (follow-ups inherit the parent's mode),
+   * else the global profile, always capped at the global profile.
+   */
+  permissionMode(task: Pick<Task, 'id'>, ceiling: PermissionProfile): PermissionProfile {
+    let id: string | null = task.id;
+    for (let depth = 0; id !== null && depth < 200; depth += 1) {
+      const row = this.store.db.prepare('SELECT run_options, parent_task_id FROM tasks WHERE id = ?').get(id) as { run_options: string | null; parent_task_id: string | null } | undefined;
+      if (row === undefined) break;
+      if (row.run_options !== null) {
+        let chosen: PermissionProfile | undefined;
+        try { chosen = parseRunOptions(JSON.parse(row.run_options)).permissionMode; } catch { chosen = undefined; }
+        if (chosen !== undefined) return capPermission(chosen, ceiling);
+      }
+      id = row.parent_task_id;
+    }
+    return ceiling;
   }
 
   private setting(agentId: string): RunChoice | undefined {

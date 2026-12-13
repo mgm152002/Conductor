@@ -59,6 +59,14 @@ export interface FakeAdapterScript {
   resumable?: boolean;
   /** Milliseconds to delay each stream event (default 0 — synchronous). */
   streamDelayMs?: number;
+  /**
+   * Mid-turn input: `true` exposes `steerInPlace` and accepts every message,
+   * `'reject'` exposes it but refuses (the session cannot take input now).
+   * Absent: the fake has no `steerInPlace`, like adapters without the channel.
+   */
+  steerable?: boolean | 'reject';
+  /** Hold `await` until `release()` or `cancel()`, so a run stays in flight. */
+  holdAwait?: boolean;
 }
 
 export interface FakeAdapterOptions {
@@ -91,6 +99,8 @@ export interface FakeAdapterCalls {
   cancelled: AdapterSessionHandle[];
   resumed: AgentSession[];
   livenessProbes: AgentSession[];
+  /** Messages delivered through `steerInPlace`, in order. */
+  steered: { sessionId: string; text: string }[];
 }
 
 export class FakeAdapter implements AgentAdapter {
@@ -102,13 +112,19 @@ export class FakeAdapter implements AgentAdapter {
     cancelled: [],
     resumed: [],
     livenessProbes: [],
+    steered: [],
   };
+  /** Present only when the script makes the fake steerable. */
+  readonly steerInPlace?: (handle: AdapterSessionHandle, text: string) => Promise<boolean>;
+  private readonly holds: (() => void)[] = [];
+  private readonly cancelledSessions = new Set<string>();
 
   private readonly script: Required<
     Pick<FakeAdapterScript, 'events' | 'liveness' | 'livenessDefault' | 'resumable' | 'streamDelayMs'>
   > &
     FakeAdapterScript;
   private readonly result: AdapterResult;
+  private readonly holdAwait: boolean;
   private livenessCursor = 0;
   private sessionCounter = 0;
 
@@ -126,6 +142,15 @@ export class FakeAdapter implements AgentAdapter {
         : {}),
     };
     this.result = script.result ?? { status: 'succeeded', exitCode: 0 };
+    this.holdAwait = script.holdAwait === true;
+    if (script.steerable !== undefined && script.steerable !== false) {
+      const accept = script.steerable === true;
+      this.steerInPlace = async (handle, text) => {
+        if (!accept || this.cancelledSessions.has(handle.sessionId)) return false;
+        this.calls.steered.push({ sessionId: handle.sessionId, text });
+        return true;
+      };
+    }
 
     const baseRecord: AdapterRecord = {
       id: 'fake-adapter',
@@ -196,14 +221,22 @@ export class FakeAdapter implements AgentAdapter {
 
   async await(handle: AdapterSessionHandle): Promise<AdapterResult> {
     this.crashIf('await');
-    void handle;
     this.calls.awaited += 1;
-    return this.result;
+    if (this.holdAwait && !this.cancelledSessions.has(handle.sessionId)) {
+      await new Promise<void>((resolve) => { this.holds.push(resolve); });
+    }
+    return this.cancelledSessions.has(handle.sessionId) ? { status: 'cancelled' } : this.result;
   }
 
   async cancel(handle: AdapterSessionHandle): Promise<void> {
     this.crashIf('cancel');
     this.calls.cancelled.push(handle);
+    if (this.holdAwait) { this.cancelledSessions.add(handle.sessionId); this.release(); }
+  }
+
+  /** Let every held `await` finish with the scripted result. */
+  release(): void {
+    for (const resolve of this.holds.splice(0)) resolve();
   }
 
   async resume(session: AgentSession): Promise<AdapterSessionHandle> {

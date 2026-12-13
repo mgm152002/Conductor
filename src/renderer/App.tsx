@@ -6,6 +6,7 @@ import type { NavEntryId } from './navigation';
 import { WorkScreen } from './screens/WorkScreen';
 import { HomeScreen } from './screens/HomeScreen';
 import { Spinner } from './components/ui/icons';
+import { AutoSettle } from './hooks/useAutoSettle';
 
 // Fast first paint: only the two surfaces a session can land on (Chat and
 // Work) ship in the entry bundle. Every other destination is a separate
@@ -61,6 +62,7 @@ function AppRoutes(): React.JSX.Element {
   const close = (): void => { void navigate(`${behind.pathname}${behind.search}`); };
   return (
     <>
+      <AutoSettle />
       <Routes location={behind}>
         <Route element={<AppLayout />}>
           <Route index element={<Navigate to={DEFAULT_PATH} replace />} />

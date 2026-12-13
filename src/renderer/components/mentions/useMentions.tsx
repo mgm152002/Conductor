@@ -1,3 +1,4 @@
+import type { PullRequestRecord } from '@shared/github-contract';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { Skill, Task } from '@shared/domain';
@@ -11,6 +12,7 @@ import { activeToken, markdownDraftFile, rankMentions, referenceFileName, replac
 import { cn } from '../../lib/cn';
 import { BotIcon, CommandIcon, FileTextIcon, MessageIcon, SparklesIcon, WorkflowIcon } from '../ui/icons';
 import type { AttachmentDraft } from '../attachments/useAttachmentDraft';
+import { useArchivedProjectIds, usePickerProjects } from '../../hooks/useProjectPicker';
 
 // The @ / menu shared by every message box. `@` references a project file
 // (its path goes into the message), another work thread, agent chat or quick
@@ -23,6 +25,8 @@ export interface MentionCommand {
   /** Text left in the box when chosen (e.g. "/learn " to keep typing); empty by default. */
   insertion?: string;
   run?: () => void;
+  /** Shown for discoverability when unavailable in the current context (e.g. thread-only commands on a new draft). */
+  disabled?: boolean;
 }
 
 type OptionIcon = 'file' | 'thread' | 'agent' | 'chat' | 'skill' | 'command';
@@ -36,6 +40,7 @@ interface MentionOption {
   insertion: string;
   /** Extra work after inserting: attaching a file or transcript, or running a command. */
   after?: (() => Promise<void> | void) | undefined;
+  disabled?: boolean | undefined;
 }
 
 const ICONS: Record<OptionIcon, (props: { size: number; className?: string }) => React.JSX.Element> = {
@@ -136,7 +141,15 @@ export function useMentions(options: UseMentionsOptions): {
   const [files, setFiles] = useState<string[]>([]);
   const [skills, setSkills] = useState<Skill[]>([]);
   const needFiles = open && token.trigger === '@' && workspaceId != null;
-  const needSkills = open && token.trigger === '/';
+  const needSkills = open && (token.trigger === '/'||token.trigger==='$');
+  const needPr=open&&token.trigger==='#';
+  const [prs,setPrs]=useState<PullRequestRecord[]>([]);
+  useEffect(()=>{
+    if(!needPr||!workspaceId)return;
+    let alive=true;
+    void window.conductor.github.listPrs(workspaceId).then(list=>{if(alive)setPrs(list);}).catch(()=>{});
+    return ()=>{alive=false;};
+  },[needPr,workspaceId]);
   const needConversations = open && token.trigger === '@' && attachments !== undefined;
   const [loaded, setLoaded] = useState<{ tasks: Task[]; chats: ChatThread[] }>({ tasks: [], chats: [] });
   useEffect(() => {
@@ -162,6 +175,9 @@ export function useMentions(options: UseMentionsOptions): {
   const sandboxAgents = useSandboxAgentStore((s) => s.agents);
   const storeChats = useChatStore((s) => s.threads);
   const workspaces = useWorkspaceStore((s) => s.workspaces);
+  // @project offers visible projects, favorites first; archived projects' threads are left out.
+  const pickerProjects = usePickerProjects();
+  const archivedProjects = useArchivedProjectIds();
   // The store's (live) copies win over the fetched list.
   const allTasks = useMemo(() => {
     const merged = new Map<string, Task>(loaded.tasks.map((task) => [task.id, task]));
@@ -181,15 +197,18 @@ export function useMentions(options: UseMentionsOptions): {
   const items = useMemo((): MentionOption[] => {
     if (!open) return [];
     const query = token.query;
-    if (token.trigger === '/') {
-      const commandItems = rankMentions(commands, query, (c) => c.name, 8).map((command): MentionOption => ({
-        key: `command:${command.name}`, group: 'Commands', label: `/${command.name}`, detail: command.description, icon: 'command', insertion: command.insertion ?? '', ...(command.run !== undefined ? { after: command.run } : {}),
+    if(token.trigger==='#')return rankMentions(prs,query,p=>p.number+' '+p.title,12).map(p=>({key:p.id,group:'Pull requests',label:'#'+p.number+' '+p.title,detail:p.branch,icon:'thread',insertion:p.url}));
+    if (token.trigger === '/'||token.trigger==='$') {
+      const commandItems = rankMentions(commands, query, (c) => c.name, 12).map((command): MentionOption => ({
+        key: `command:${command.name}`, group: 'Commands', label: `/${command.name}`, detail: command.description, icon: 'command', insertion: command.insertion ?? '',
+        ...(command.run !== undefined ? { after: command.run } : {}),
+        ...(command.disabled === true ? { disabled: true } : {}),
       }));
       const skillItems = attachments === undefined ? [] : rankMentions(skills, query, (s) => s.name, 8).map((skill): MentionOption => ({
         key: `skill:${skill.id}`, group: 'Skills', label: skill.name, detail: 'Attach this skill’s steps', icon: 'skill', insertion: `/${skill.name.replace(/\s+/g, '-')}`,
         after: async () => { const { name, markdown } = await skillMarkdown(skill.id); await attach(markdownDraftFile(referenceFileName('skill', name), markdown)); },
       }));
-      return [...commandItems, ...skillItems];
+      return token.trigger==='$'?skillItems:[...commandItems, ...skillItems];
     }
     const empty = query.trim() === '';
     const fileItems = rankMentions(files, query, (path) => path, empty ? 6 : 10, true).map((path): MentionOption => {
@@ -200,7 +219,7 @@ export function useMentions(options: UseMentionsOptions): {
       };
     });
     const referenceable = attachments !== undefined;
-    const threads = referenceable ? groupThreads(allTasks).filter((thread) => thread.key !== currentThreadKey) : [];
+    const threads = referenceable ? groupThreads(allTasks).filter((thread) => thread.key !== currentThreadKey && !archivedProjects.has(thread.root.workspaceId)) : [];
     const projectName = (workspaceId: string): string | undefined => workspaces.find((w) => w.id === workspaceId)?.name;
     const agentName = (threadKey: string): string | undefined => {
       const agentId = agentThreads[threadKey];
@@ -222,13 +241,17 @@ export function useMentions(options: UseMentionsOptions): {
       key: `chat:${chat.id}`, group: 'Chats', label: chat.title, icon: 'chat', insertion: `@${chat.title}`,
       after: async () => { const transcript = await chatTranscript(chat.id); await attach(markdownDraftFile(referenceFileName('chat', transcript.title), transcript.markdown)); },
     }));
-    return [...fileItems, ...workThreads, ...agentChats, ...chatItems];
-  }, [open, token?.trigger, token?.query, commands, skills, files, allTasks, workspaces, agentThreads, sandboxAgents, chats, currentThreadKey, currentChatId, attachments, attachFilesFrom, attach]);
+    const projects=rankMentions(pickerProjects,query,w=>w.name,6).map((w):MentionOption=>({key:'project:'+w.id,group:'Projects',label:w.name,detail:w.rootPath,icon:'file',insertion:'@'+w.name+' ('+w.rootPath+')'}));
+    return [...fileItems, ...projects,...workThreads, ...agentChats, ...chatItems];
+  }, [open, prs,token?.trigger, token?.query, commands, skills, files, allTasks, workspaces, pickerProjects, archivedProjects, agentThreads, sandboxAgents, chats, currentThreadKey, currentChatId, attachments, attachFilesFrom, attach]);
 
-  useEffect(() => { setActive(0); }, [token?.trigger, token?.query]);
+  useEffect(() => {
+    const first = items.findIndex((item) => item.disabled !== true);
+    setActive(first >= 0 ? first : 0);
+  }, [token?.trigger, token?.query, items]);
 
   const choose = useCallback((option: MentionOption) => {
-    if (token === null) return;
+    if (token === null || option.disabled === true) return;
     const next = replaceToken(text, token, option.insertion);
     setText(next.text);
     requestAnimationFrame(() => {
@@ -247,12 +270,21 @@ export function useMentions(options: UseMentionsOptions): {
     if (items.length === 0) return false;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
-      setActive((current) => (current + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length);
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      setActive((current) => {
+        for (let offset = 1; offset <= items.length; offset += 1) {
+          const candidate = (current + step * offset + items.length) % items.length;
+          if (items[candidate]?.disabled !== true) return candidate;
+        }
+        return current;
+      });
       return true;
     }
     if ((event.key === 'Enter' && !event.shiftKey) || event.key === 'Tab') {
+      const selected = items[Math.min(active, items.length - 1)];
+      if (selected === undefined || selected.disabled === true) return false;
       event.preventDefault();
-      choose(items[Math.min(active, items.length - 1)]!);
+      choose(selected);
       return true;
     }
     return false;
@@ -311,10 +343,18 @@ function MentionMenu({ anchor, items, active, onHover, onChoose, empty }: {
             <div
               id={`mention-${index}`}
               role="option"
-              aria-selected={index === active}
-              onMouseEnter={() => { onHover(index); }}
-              onClick={() => { onChoose(item); }}
-              className={cn('flex h-8 cursor-pointer items-center gap-2 rounded-lg px-2.5 text-[13px]', index === active ? 'bg-accent text-foreground' : 'text-foreground/85')}
+              aria-selected={item.disabled !== true && index === active}
+              aria-disabled={item.disabled === true || undefined}
+              onMouseEnter={() => { if (item.disabled !== true) onHover(index); }}
+              onClick={() => { if (item.disabled !== true) onChoose(item); }}
+              className={cn(
+                'flex h-8 items-center gap-2 rounded-lg px-2.5 text-[13px]',
+                item.disabled === true
+                  ? 'cursor-not-allowed opacity-45 text-muted-foreground'
+                  : index === active
+                    ? 'cursor-pointer bg-accent text-foreground'
+                    : 'cursor-pointer text-foreground/85',
+              )}
             >
               <Icon size={14} className="shrink-0 text-muted-foreground" />
               <span className="min-w-0 shrink truncate">{item.label}</span>

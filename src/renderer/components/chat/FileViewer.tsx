@@ -1,3 +1,4 @@
+import { MediaPlayer } from '../attachments/MediaPlayer';
 import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { buildVisualSrcDoc, normalizeSvgForImage } from '../../lib/visuals';
 import type { PdfAttachmentPreview } from '@shared/attachments';
@@ -232,6 +233,7 @@ export function FilePreviewBody({ preview, fileName, contents = new Map(), onDow
   const fallback = (message: string): React.JSX.Element => <PreviewFallback message={message} onDownload={onDownload} />;
   return (
     <div className="flex flex-col gap-3">
+      {preview.format==='media'&&<MediaPlayer preview={preview}/>}
       {preview.format === 'pdf' ? <PdfPages preview={preview} /> : null}
       {preview.format === 'markdown' ? (
         <div className="min-w-0 rounded-xl border border-border bg-card p-4 sm:p-6">

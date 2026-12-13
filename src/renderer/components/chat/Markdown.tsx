@@ -1,3 +1,6 @@
+import remarkMath from 'remark-math';
+import rehypeKatex from 'rehype-katex';
+import 'katex/dist/katex.min.css';
 import { Suspense, lazy, memo, createContext, useContext, isValidElement, type ReactNode } from 'react';
 import type { Element } from 'hast';
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
@@ -30,7 +33,7 @@ const InPreContext = createContext(false);
 const ListDepthContext = createContext(0);
 
 /** Hoisted plugin array so react-markdown keeps one unified processor across renders. */
-const REMARK_PLUGINS = [remarkGfm];
+const REMARK_PLUGINS = [remarkGfm,remarkMath];
 
 // Matches a reference-style link/footnote definition like `[id]: https://...`.
 // Documents using reference definitions are parsed as a single block so
@@ -96,7 +99,7 @@ export function splitMarkdownBlocks(source: string): string[] {
 const MarkdownBlock = memo(function MarkdownBlock({ text, embeddedImages }: { text: string; embeddedImages?: readonly string[] | undefined }): React.JSX.Element {
   return (
     <ReactMarkdown
-      remarkPlugins={REMARK_PLUGINS}
+      remarkPlugins={REMARK_PLUGINS} rehypePlugins={[rehypeKatex]}
       skipHtml={true}
       urlTransform={embeddedImages !== undefined
         ? (url, key) => {
@@ -322,6 +325,13 @@ const components: Components = {
   },
   table: ({ node: _node, children, className, ...props }) => (
     <div className="my-1 max-w-full overflow-x-auto rounded-xl border border-border">
+      <div className="flex justify-end px-2 py-1 text-xs text-muted-foreground"><select aria-label="Copy table" value="" onChange={e=>{
+        const table=e.currentTarget.parentElement?.nextElementSibling as HTMLTableElement;
+        const rows=Array.from(table.rows,r=>Array.from(r.cells,c=>c.innerText));
+        const format=e.target.value;
+        const result=format==='HTML'?table.outerHTML:format==='CSV'?rows.map(row=>row.map(cell=>'"'+cell.replaceAll('"','""')+'"').join(',')).join('\n'):format==='Markdown'?rows.flatMap((row,i)=>['| '+row.map(c=>c.replaceAll('|','\\|')).join(' | ')+' |',...(i===0?['| '+'--- | '.repeat(row.length)]:[])]).join('\n'):table.innerText;
+        void navigator.clipboard.writeText(result);
+      }}><option disabled value="">Copy table</option>{['CSV','Markdown','HTML','Text'].map(f=><option key={f}>{f}</option>)}</select></div>
       <table className={cn('w-full border-collapse text-left text-xs', className)} {...props}>
         {children}
       </table>

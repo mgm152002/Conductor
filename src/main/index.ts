@@ -1,3 +1,4 @@
+import { registerDesk } from "./desk/register";
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isApplicationUrl } from './navigation-policy';
@@ -5,12 +6,15 @@ import { app, BrowserWindow, shell } from 'electron';
 import { bootstrap, type AppServices } from './bootstrap';
 import { createElectronHost } from './electron-host';
 import { registerThemeRelay } from './ipc/theme';
+import { installPromptLinks } from './desktop-conversation';
 
 // electron-vite injects these at build time; in dev the renderer is served by
 // the dev server, in production it is loaded from the packaged bundle.
 const RENDERER_DEV_URL = process.env['ELECTRON_RENDERER_URL'];
+// conductor://prompt links and single-instance hand-off; registered before ready.
+const promptLinks = installPromptLinks();
 
-function createMainWindow(): BrowserWindow {
+function createMainWindow(initialTask?:string,detached=false): BrowserWindow {
   const window = new BrowserWindow({
     width: 1280,
     height: 832,
@@ -20,6 +24,7 @@ function createMainWindow(): BrowserWindow {
     backgroundColor: '#0b0b0d',
     titleBarStyle: 'hiddenInset',
     webPreferences: {
+      additionalArguments:detached?['--conductor-thread-window']:[],
       preload: join(__dirname, '../preload/index.js'),
       // Hardened boundary — the renderer gets no Node handle and runs
       // sandboxed with a dedicated origin. Loosening any of these is a
@@ -44,7 +49,11 @@ function createMainWindow(): BrowserWindow {
     if (!isApplicationUrl(url, applicationUrl)) { event.preventDefault(); openInBrowser(url); }
   });
 
-  if (RENDERER_DEV_URL !== undefined) {
+  if(initialTask){
+    const url=new URL(applicationUrl);
+    url.hash='/work?thread='+encodeURIComponent(initialTask);
+    void window.loadURL(url.href);
+  } else if (RENDERER_DEV_URL !== undefined) {
     void window.loadURL(RENDERER_DEV_URL);
   } else {
     void window.loadFile(join(__dirname, '../renderer/index.html'));
@@ -54,11 +63,32 @@ function createMainWindow(): BrowserWindow {
 }
 
 app.whenReady().then(async () => {
+  if (!promptLinks.primary) return;
   // Compose the main-process services (store, domain, validated IPC router)
   // before opening the window so the renderer's first bridge calls resolve.
   const services: AppServices = await bootstrap(createElectronHost());
 
   let window = createMainWindow();
+  promptLinks.attach(services, () => window);
+  const children=new Map<string,BrowserWindow>();
+  registerDesk(services, () => [window,...children.values()], (sender,taskId)=>{
+    if(sender!==window){
+      if(window.isDestroyed())window=createMainWindow(taskId);
+      else services.router.emit(window.webContents,'desk.focus',taskId);
+      window.show();
+      window.focus();
+      sender.close();
+      return;
+    }
+    const existing=children.get(taskId);
+    if(existing){existing.show();existing.focus();return;}
+    const child=createMainWindow(taskId,true);
+    children.set(taskId,child);
+    const stop=services.taskEvents.subscribe((channel,payload)=>{
+      if(!child.isDestroyed())services.router.emit(child.webContents,channel,payload);
+    });
+    child.once('closed',()=>{stop();children.delete(taskId);});
+  });
 
   // Resolve the live renderer target each time so it survives window recreation
   // on `activate`. Shared by the theme relay and the task-event emitter.
@@ -110,7 +140,7 @@ app.whenReady().then(async () => {
   });
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
+    if (window.isDestroyed()) {
       window = createMainWindow();
     }
   });

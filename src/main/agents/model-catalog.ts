@@ -2,6 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { createInterface } from 'node:readline';
 import type { AgentModelCatalog, AgentModelOption } from '@shared/agent-models';
+import { baseAdapterId } from '@shared/agent-accounts';
 import { childEnv } from '../catalog/search-path';
 import { defaultCliEnvironment, discoverOnPath } from '../adapters/local-cli-adapter';
 import type { Registry } from '../registry/registry';
@@ -138,13 +139,13 @@ export class ModelCatalogService {
 
   /** The cached catalog, if one was loaded recently (never blocks). */
   cached(agentId: string): AgentModelCatalog | undefined {
-    if (agentId === 'claude-code') return CLAUDE;
+    if (baseAdapterId(agentId) === 'claude-code') return { ...CLAUDE, agentId };
     return this.cache.get(agentId)?.catalog;
   }
 
   /** Load (or reuse) an agent's catalog. Never throws; errors are in `error`. */
   async get(agentId: string, refresh = false): Promise<AgentModelCatalog> {
-    if (agentId === 'claude-code') return CLAUDE;
+    if (baseAdapterId(agentId) === 'claude-code') return { ...CLAUDE, agentId };
     const hit = this.cache.get(agentId);
     if (!refresh && hit !== undefined && Date.now() - hit.at < TTL_MS) return hit.catalog;
     const running = this.inFlight.get(agentId);
@@ -168,9 +169,10 @@ export class ModelCatalogService {
     const command = obj(this.registry.resolve(agentId).record.config)?.['command'];
     const binary = typeof command === 'string' ? discoverOnPath(command, defaultCliEnvironment()) : undefined;
     if (binary === undefined) return none('This agent is not installed.');
+    const base = baseAdapterId(agentId);
     try {
-      switch (agentId) {
-        case 'codex': return await codexCatalog(binary);
+      switch (base) {
+        case 'codex': return { ...(await codexCatalog(binary)), agentId };
         case 'antigravity': return await antigravityCatalog(binary);
         case 'opencode':
         case 'kiro': return await acpCatalog(agentId, binary);

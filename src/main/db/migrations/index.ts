@@ -1775,6 +1775,105 @@ const migration048: Migration = {
   },
 };
 
+// Migration 49 — background watches on pull requests. A watched PR is polled
+// by the main process; its last observed snapshot (checks, reviews,
+// comments, mergeability, state) is kept so changes can be posted to the
+// PR's thread. `failures`/`next_check_at` drive backoff on API errors.
+const migration049: Migration = {
+  version: 49,
+  name: 'github_pr_watches',
+  up({ db }: Tx): void {
+    db.exec(`
+      CREATE TABLE github_pr_watches (
+        workspace_id TEXT NOT NULL,
+        number INTEGER NOT NULL,
+        snapshot_json TEXT,
+        failures INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT,
+        last_checked_at TEXT,
+        next_check_at TEXT,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, number)
+      );
+    `);
+  },
+};
+
+// Migration 50 — multi-repository projects and per-repository PR links.
+// `workspace_repositories` lists the repositories of a project whose root is
+// not itself a repository (auto-detected one level below the root, or added
+// explicitly); a project with no rows is a single-repository project. A
+// thread of such a project can open one PR per repository: the thread's
+// single PR mirror on `tasks` keeps the latest, `github_thread_prs` keeps
+// them all (numbers are only unique per GitHub repository).
+const migration050: Migration = {
+  version: 50,
+  name: 'multi_repo_projects',
+  up({ db }: Tx): void {
+    db.exec(`
+      CREATE TABLE workspace_repositories (
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        path TEXT NOT NULL,
+        source TEXT NOT NULL CHECK (source IN ('detected', 'explicit')),
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, name),
+        UNIQUE (workspace_id, path)
+      );
+      CREATE TABLE github_thread_prs (
+        id TEXT PRIMARY KEY NOT NULL,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        thread_key TEXT NOT NULL,
+        repo_name TEXT NOT NULL,
+        repo_full_name TEXT NOT NULL,
+        number INTEGER NOT NULL,
+        url TEXT NOT NULL,
+        title TEXT NOT NULL,
+        branch TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('open', 'closed', 'merged')),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (workspace_id, repo_full_name, number)
+      );
+      CREATE INDEX idx_github_thread_prs_thread ON github_thread_prs (thread_key);
+    `);
+  },
+};
+
+// Migration 51 — T3-style dynamic subagent delegations. Each row links a parent
+// task/thread to an independent child thread started via `delegate_task`,
+// tracking role, target agent/model, checkout isolation, nesting depth, and
+// whether the child's result has already been delivered back to the parent.
+const migration051: Migration = {
+  version: 51,
+  name: 'delegated_tasks',
+  up({ db }: Tx): void {
+    db.exec(`
+      CREATE TABLE delegated_tasks (
+        id TEXT PRIMARY KEY NOT NULL,
+        parent_task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        parent_thread_key TEXT NOT NULL,
+        child_task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id) ON DELETE CASCADE,
+        child_thread_key TEXT NOT NULL,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        role TEXT NOT NULL,
+        agent_id TEXT,
+        model TEXT,
+        effort TEXT,
+        isolation TEXT NOT NULL CHECK (isolation IN ('shared', 'worktree')),
+        mode TEXT NOT NULL CHECK (mode IN ('async', 'wait')),
+        depth INTEGER NOT NULL DEFAULT 1,
+        delivered_at TEXT,
+        created_at TEXT NOT NULL,
+        completed_at TEXT
+      );
+      CREATE INDEX idx_delegated_tasks_parent ON delegated_tasks (parent_thread_key, created_at);
+      CREATE INDEX idx_delegated_tasks_child ON delegated_tasks (child_thread_key);
+    `);
+  },
+};
+
 /** All migrations in version order. Must be a gapless 1..N sequence. */
 export const MIGRATIONS: readonly Migration[] = [
   migration001,
@@ -1825,4 +1924,7 @@ export const MIGRATIONS: readonly Migration[] = [
   migration046,
   migration047,
   migration048,
+  migration049,
+  migration050,
+  migration051,
 ];

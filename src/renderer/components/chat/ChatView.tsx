@@ -1,4 +1,8 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Desk } from '../desk/Desk';
+import { usePreferences } from '../../stores/preferences';
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { threadIdle, threadSections } from '../../lib/rewind';
+import { EditPrompt } from './EditPrompt';
 import type { Task, Workspace } from '@shared/domain';
 import type { TaskDetails } from '@shared/task-view';
 import { useTaskStore, useUiStore, useWorkspaceStore } from '../../stores';
@@ -21,6 +25,7 @@ import { Composer } from './Composer';
 import { DetailsPanel } from './DetailsPanel';
 import { MessagesTimeline } from './MessagesTimeline';
 import { PendingApprovalPanel } from './PendingApprovalPanel';
+import { LimitWaitBanner } from './LimitWaitBanner';
 import { PendingQuestionPanel } from './PendingQuestionPanel';
 import { AgentSetupNotice } from './AgentSetupNotice';
 import { Mem0OfflineNotice } from './Mem0OfflineNotice';
@@ -63,6 +68,8 @@ function StatusLine({ task, details, items }: { task: Task; details: TaskDetails
       <WorkingIndicator label={label} elapsed={formatDuration(elapsed)} detail={source} />
     );
   }
+  // A usage-limit wait has its own banner above the composer.
+  if (task.state === 'RECOVERABLE_INTERRUPTION' && details?.limitWait !== undefined) return null;
   if (task.state === 'BLOCKED' || task.state === 'RECOVERABLE_INTERRUPTION') {
     // The reason is usually already in the timeline as an error; don't repeat it.
     const shown = task.recommendedNextAction !== undefined && items.some((item) => item.kind === 'error' && item.text === task.recommendedNextAction);
@@ -81,8 +88,12 @@ function StatusLine({ task, details, items }: { task: Task; details: TaskDetails
 }
 
 /** One message in the thread: the user's request, the agent's work and reply, and its status. */
-const Turn = memo(function Turn({ task, isLatest, onDetails, onLoaded, previousRun, onRun, onFork }: {
+const Turn = memo(function Turn({ task, isLatest, onDetails, onLoaded, previousRun, onRun, onFork, onEdit, editor }: {
   task: Task; isLatest: boolean; onDetails?: ((taskId: string) => void) | undefined; onLoaded: () => void;
+  /** Edit this message's prompt (supersedes it and later turns); absent when not allowed. */
+  onEdit?: ((taskId: string) => void) | undefined;
+  /** Replaces the prompt bubble while it is being edited. */
+  editor?: React.ReactNode;
   /** Start a new thread from this message; absent for read-only history. */
   onFork?: ((taskId: string) => void) | undefined;
   /** The previous turn's CLI/model, so a switch between turns shows a handoff divider like chat. */
@@ -121,6 +132,7 @@ const Turn = memo(function Turn({ task, isLatest, onDetails, onLoaded, previousR
   // artifact block, or when the fallback below builds one from plain text.
   // The backend's stored output copy ("Document") would only duplicate it.
   const generatedInChat = !live && replyText !== '' && (hasArtifactBlock(replyText) || (requestedKind !== null && !hasDeliveredFileLink(replyText)));
+  const handleEdit = useMemo(() => (onEdit !== undefined ? () => { onEdit(task.id); } : undefined), [onEdit, task.id]);
   const handleFork = useMemo(
     () => (onFork !== undefined ? () => { onFork(task.id); } : undefined),
     [onFork, task.id],
@@ -130,9 +142,9 @@ const Turn = memo(function Turn({ task, isLatest, onDetails, onLoaded, previousR
     [onDetails, task.id],
   );
   return (
-    <section aria-label={`Message: ${task.objective.slice(0, 60)}`} className="group/turn flex flex-col gap-5">
+    <section id={"turn-"+task.id} data-turn={task.id} aria-label={`Message: ${task.objective.slice(0, 60)}`} className="group/turn flex flex-col gap-5">
       {error !== null ? <Alert action={<Button size="xs" variant="ghost" onClick={refresh}>Retry details</Button>}>{error}</Alert> : null}
-      <MessagesTimeline items={items} live={live} />
+      <MessagesTimeline taskId={task.id} items={items} live={live} onEdit={handleEdit} editor={editor} />
       {!live && replyText !== '' && requestedKind !== null && !hasArtifactBlock(replyText) && !hasDeliveredFileLink(replyText)
         ? <GeneratedArtifact spec={synthesizeSpec(requestedKind, task.objective, replyText)} />
         : null}
@@ -198,6 +210,7 @@ function Thread({ focused, project }: { focused: Task; project: Workspace | unde
     });
   }, []);
   const detailsOpen = useUiStore((s) => s.detailsOpen);
+  const noFloat = !usePreferences(s=>s.showDetails) || detailsOpen;
   const openDetails = useUiStore((s) => s.openDetails);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -232,6 +245,11 @@ function Thread({ focused, project }: { focused: Task; project: Workspace | unde
     useTaskStore.getState().focus(taskId);
     openDetails('files');
   }, [openDetails]);
+  // Edit and rewind: one prompt at a time, only while the thread is idle.
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [openVersions, setOpenVersions] = useState<ReadonlySet<string>>(new Set());
+  const handleTurnEdit = useCallback((taskId: string) => { setEditingId(taskId); }, []);
+  const canEdit = threadIdle(latest) && editingId === null;
   const handleTurnFork = useCallback((taskId: string) => {
     useUiStore.getState().setForkFrom(taskId);
   }, []);
@@ -241,15 +259,9 @@ function Thread({ focused, project }: { focused: Task; project: Workspace | unde
   const forkedFrom = isForkRoot(root) ? root.parentTaskId : undefined;
 
   return (
-    <div className="thread-layout relative flex min-h-0 min-w-0 flex-1">
-      <div className="flex min-w-0 flex-1 flex-col">
-        <ChatHeader project={project} task={latest} title={turns[0] ?? latest} />
-        {/* Inside the column so the compact (narrow-window) variant is in
-            flow under the header; the floating variant positions itself
-            against .thread-layout from here. */}
-        {/* Wide windows: Floating details card (environment and
-            subagents). Narrow ones keep the in-flow strip and the plan dock. */}
-        {!detailsOpen ? <ThreadDetailsFloat task={latest} project={project} details={latestDetails} /> : null}
+    <Desk task={latest} turns={turns}
+      header={<ChatHeader project={project} task={latest} title={turns[0] ?? latest} />}
+      details={<ThreadDetailsFloat task={latest} project={project} details={latestDetails} />}>
         <div className="relative flex min-h-0 flex-1 flex-col">
         <div
           ref={scroller}
@@ -258,45 +270,86 @@ function Thread({ focused, project }: { focused: Task; project: Workspace | unde
             stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
           }}
           // Room on the right for the floating details card, so it never covers the chat.
-          className={cn('min-h-0 flex-1 overflow-y-auto', !detailsOpen && '@min-[60rem]:pr-[300px]')}
+          className={cn('min-h-0 flex-1 overflow-y-auto', !noFloat && '@min-[60rem]:pr-[300px]')}
         >
           {/* Bottom padding keeps the last message clear of the floating composer. */}
           <div className="mx-auto flex w-full max-w-(--chat-max) flex-col gap-8 px-5 pt-6" style={{ paddingBottom: dockHeight + 24 }}>
             {forkedFrom !== undefined ? <ForkedHistory sourceId={forkedFrom} onLoaded={follow} depth={0} /> : null}
             {/* Interactive agent UI in this thread answers through the docked composer. */}
             <ReplyContext.Provider value={replyToThread}>
-            {turns.map((turn, index) => (
-              <Turn
-                key={turn.id}
-                task={turn}
-                isLatest={index === turns.length - 1}
-                onLoaded={follow}
-                onDetails={handleTurnDetails}
-                onFork={handleTurnFork}
-                previousRun={index > 0 ? turnRuns.get(turns[index - 1]!.id) : undefined}
-                onRun={reportRun}
-              />
+            {threadSections(turns).map((section) => section.kind === 'earlier' ? (
+              <EarlierVersion key={section.id} count={section.tasks.length} open={openVersions.has(section.id)}
+                toggle={() => { setOpenVersions((current) => { const next = new Set(current); if (!next.delete(section.id)) next.add(section.id); return next; }); }}>
+                {section.tasks.map((turn) => <Turn key={turn.id} task={turn} isLatest={false} onLoaded={follow} onDetails={handleTurnDetails} />)}
+              </EarlierVersion>
+            ) : (
+              <Fragment key={section.task.id}>
+                <Turn
+                  task={section.task}
+                  isLatest={section.index === turns.length - 1}
+                  onLoaded={follow}
+                  onDetails={handleTurnDetails}
+                  onFork={handleTurnFork}
+                  onEdit={canEdit ? handleTurnEdit : undefined}
+                  editor={editingId === section.task.id ? <EditPrompt task={section.task} laterTurns={section.laterTurns} onClose={() => { setEditingId(null); }} /> : undefined}
+                  previousRun={section.index > 0 ? turnRuns.get(turns[section.index - 1]!.id) : undefined}
+                  onRun={reportRun}
+                />
+                {section.task.contextBoundary !== undefined ? <SessionBoundary kind={section.task.contextBoundary} /> : null}
+              </Fragment>
             ))}
             </ReplyContext.Provider>
           </div>
         </div>
         {/* The composer floats over the end of the conversation; messages
             scroll underneath it, blurred by its glass. */}
-        <div ref={dock} className={cn('pointer-events-none absolute inset-x-0 bottom-0 px-5 [&>*]:pointer-events-auto', !detailsOpen && '@min-[60rem]:pr-[320px]')}>
+        <div ref={dock} className={cn('pointer-events-none absolute inset-x-0 bottom-0 px-5 [&>*]:pointer-events-auto', !noFloat && '@min-[60rem]:pr-[320px]')}>
           <AgentSetupNotice />
           <Mem0OfflineNotice />
+          <LimitWaitBanner task={latest} details={latestDetails} />
           <PendingApprovalPanel task={latest} />
           <PendingQuestionPanel scopeId={latest.id} />
-          <Composer task={latest} replyRef={composerReply} currentAgentId={[...(latestDetails?.steps ?? [])].reverse().find((s) => s.assignedAdapterId !== undefined)?.assignedAdapterId} />
+          <Composer
+            task={latest}
+            replyRef={composerReply}
+            currentAgentId={
+              [...(latestDetails?.steps ?? [])].reverse().find((s) => s.assignedAdapterId !== undefined)?.assignedAdapterId
+              ?? [...turns].reverse().map((turn) => turnRuns.get(turn.id)?.agentId).find((id): id is string => id !== undefined)
+            }
+          />
         </div>
         </div>
-      </div>
       {detailsOpen ? (
         inspected.id === latest.id
           ? <DetailsPanel task={latest} details={latestDetails} />
           : <InspectedDetailsPanel task={inspected} />
       ) : null}
+    </Desk>
+  );
+}
+
+/** Turns replaced by an edit: kept, folded behind a toggle. */
+function EarlierVersion({ count, open, toggle, children }: { count: number; open: boolean; toggle: () => void; children: React.ReactNode }): React.JSX.Element {
+  return (
+    <div className="flex flex-col gap-5">
+      <button type="button" aria-expanded={open} onClick={toggle} className="flex cursor-pointer items-center gap-3 text-xs text-muted-foreground hover:text-foreground">
+        <span className="h-px flex-1 bg-border" />
+        <span>{open ? 'Hide earlier version' : `Show earlier version (${count} message${count === 1 ? '' : 's'})`}</span>
+        <span className="h-px flex-1 bg-border" />
+      </button>
+      {open ? <div className="flex flex-col gap-8 opacity-60">{children}</div> : null}
     </div>
+  );
+}
+
+/** Where /clear or /compact ended the agent's session. */
+function SessionBoundary({ kind }: { kind: 'clear' | 'compact' }): React.JSX.Element {
+  return (
+    <p role="separator" className="flex items-center gap-3 text-xs text-muted-foreground">
+      <span className="h-px flex-1 bg-border" />
+      <span>{kind === 'clear' ? 'Agent session cleared · the next message starts fresh' : 'Conversation compacted · later messages continue from this summary'}</span>
+      <span className="h-px flex-1 bg-border" />
+    </p>
   );
 }
 

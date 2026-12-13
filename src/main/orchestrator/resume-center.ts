@@ -281,9 +281,26 @@ export class ResumeCenter {
    * empty snapshot (never undefined) before the first boot sweep.
    */
   snapshot(): ResumeSnapshot {
-    return (
-      this.lastSnapshot ?? { generatedAt: new Date().toISOString(), items: [] }
-    );
+    if (this.lastSnapshot === undefined) {
+      return { generatedAt: new Date().toISOString(), items: [] };
+    }
+    const items = this.lastSnapshot.items.filter((item) => {
+      const live = this.stateMachine.getTask(item.taskId);
+      return live !== undefined && !TERMINAL.includes(live.state);
+    });
+    if (items.length !== this.lastSnapshot.items.length) {
+      this.lastSnapshot = { ...this.lastSnapshot, items };
+    }
+    return this.lastSnapshot;
+  }
+
+  /** Drop a task from the cached snapshot after it has been discarded, resumed, or restarted. */
+  dismiss(taskId: string): void {
+    if (this.lastSnapshot === undefined) return;
+    const items = this.lastSnapshot.items.filter((item) => item.taskId !== taskId);
+    if (items.length !== this.lastSnapshot.items.length) {
+      this.lastSnapshot = { ...this.lastSnapshot, items };
+    }
   }
 
   /**

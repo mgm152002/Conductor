@@ -301,3 +301,17 @@ describe('chat timeline', () => {
     expect(recentActivities(items, 0)).toEqual([]);
   });
 });
+
+it('keeps tool screenshots with their activity between streamed replies',()=>{
+  const hash='f'.repeat(64);
+  const items=buildTimeline(task,details([
+    stdout({type:'item.completed',item:{id:'a',type:'agent_message',text:'Checking the page.'}}),
+    stdout({type:'item.started',item:{id:'b',type:'mcp_tool_call',tool:'screenshot'}}),
+    stdout({type:'item.completed',item:{id:'b',type:'mcp_tool_call',tool:'screenshot',screenshots:[hash,'bad']}}),
+    streamLog({key:'c',message:'Inspect preview',kind:'read',status:'running'}),
+    streamLog({key:'c',screenshots:[hash],status:'completed'}),
+    stdout({type:'item.completed',item:{id:'d',type:'agent_message',text:'Finished.'}}),
+  ]));
+  expect(items.map(i=>i.kind)).toEqual(['user','assistant','work','assistant']);
+  expect(items[2]).toMatchObject({entries:[{screenshots:[hash]},{screenshots:[hash]}]});
+});

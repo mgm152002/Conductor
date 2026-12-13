@@ -120,4 +120,14 @@ export interface AgentAdapter {
   // session/capability is resumable). Absence means the adapter cannot resume
   // and the task must restart from its last checkpoint.
   resume?(session: AgentSession): Promise<AdapterSessionHandle>;
+
+  // Optional: deliver a user message into the running invocation without
+  // stopping it (Codex `turn/steer`, Claude Code stream-json stdin). Resolves
+  // `true` once the agent accepted it, `false` when this session cannot take
+  // input right now (the caller then interrupts and sends a follow-up).
+  steerInPlace?(handle: AdapterSessionHandle, text: string): Promise<boolean>;
+
+  // Optional: whether `steerInPlace` can currently reach this session. Absent
+  // means "yes" whenever `steerInPlace` exists.
+  canSteerInPlace?(handle: AdapterSessionHandle): boolean;
 }

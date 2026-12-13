@@ -8,6 +8,9 @@
 // are unaffected; the preload imports them from here instead.
 
 export const EVENT_CHANNELS = [
+  // A conductor://prompt link opened: prefill a new draft for review (never sent automatically).
+  'prompt.link',
+  'desk.focus',
   'chat.updated',
   'task.updated',
   'task.stream',
@@ -30,6 +33,10 @@ export const EVENT_CHANNELS = [
   // Connector state changes (sync started/finished, health, revocation,
   // deletion) so the Connections screen stays live. Payload: ConnectorEvent.
   'connector.updated',
+  // Background clone progress and outcome. Payload: CloneJob (shared/desk).
+  'desk.clone',
+  // Dynamic subagent delegation started, updated, or finished. Payload: DelegationChangedEvent.
+  'delegation.changed',
 ] as const;
 
 export type EventChannel = (typeof EVENT_CHANNELS)[number];

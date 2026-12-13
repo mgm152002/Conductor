@@ -19,6 +19,7 @@ import { RUNNABLE_AGENT_IDS } from '../adapters/objective-cli-adapter';
 import { CodexAppServerAdapter } from '../adapters/codex-app-server-adapter';
 import type { ToolApprover } from '../adapters/tool-gate';
 import { ClaudeCodeAdapter } from '../adapters/claude-code-adapter';
+import { accountEnvironment } from '../adapters/account-environment';
 import { AntigravityAdapter } from '../adapters/antigravity-adapter';
 import { ACP_AGENTS, AcpAgentAdapter } from '../adapters/acp-agent-adapter';
 import type { AgentAdapter } from '@shared/adapter';
@@ -84,7 +85,8 @@ export class CliRegistrar {
     /** The user's "auto-approve everything" toggle, read per tool call. */
     private readonly autoApprove?: () => boolean,
     /** Asks the user questions an agent raises mid-run (Codex, ACP agents). */
-    private readonly questioner?: import('../adapters/tool-gate').QuestionAsker) {
+    private readonly questioner?: import('../adapters/tool-gate').QuestionAsker,
+    private readonly screenshots?:import('../desk/screenshots').Screenshots) {
     this.registry = registry;
     this.env = env;
   }
@@ -144,7 +146,7 @@ export class CliRegistrar {
 
   /** The adapter that asks per tool call for this agent, if it has one. */
   private gatedAdapter(entry: CatalogEntry, command: string, approver: ToolApprover, capabilities: CapabilityDescriptor[]): AgentAdapter | undefined {
-    const config = { id: entry.id, name: entry.displayName, command, capabilities, ...(this.autoApprove !== undefined ? { autoApprove: this.autoApprove } : {}) };
+    const config = { id: entry.id, name: entry.displayName, command, capabilities, ...(this.screenshots?{screenshots:this.screenshots}:{}), ...(this.autoApprove !== undefined ? { autoApprove: this.autoApprove } : {}) };
     switch (entry.id) {
       case 'codex': return new CodexAppServerAdapter(config, approver, this.env, this.beforeStart, this.questioner);
       case 'claude-code': return new ClaudeCodeAdapter(config, approver, this.env, this.beforeStart, undefined, this.questioner);
@@ -153,6 +155,30 @@ export class CliRegistrar {
       case 'kiro': return new AcpAgentAdapter(config, ACP_AGENTS[entry.id]!, approver, this.env, this.beforeStart, this.questioner);
       default: return undefined;
     }
+  }
+
+  /**
+   * An additional Claude Code or Codex instance for a separate account. It is
+   * the same adapter as the catalog's, given the account's environment
+   * (isolated config folder, overrides, launch options). Only its pinned
+   * capability is advertised, flagged `fallbackTarget: false`, so it runs only
+   * when chosen explicitly and never takes over another agent's work.
+   */
+  accountAdapter(base: 'claude-code' | 'codex', id: string, name: string, launch: { env: Readonly<Record<string, string>>; args: readonly string[] }): AgentAdapter {
+    if (this.toolApprover === undefined) throw new Error('Agent accounts need tool approvals.');
+    const capabilities: CapabilityDescriptor[] = [{
+      id: `objective.fulfill.${id}`, title: `Work with ${name}`,
+      inputSchema: { type: 'object' }, outputSchema: { type: 'object' },
+      streaming: true, cancellable: true, resumable: false, toolApprovals: true, fallbackTarget: false,
+      requiredPermissions: [{ kind: 'command_exec' }, { kind: 'filesystem_read' }, { kind: 'filesystem_write' }],
+      costHint: 'medium', latencyHint: 'medium',
+    }];
+    const config = { id, name, command: base === 'codex' ? 'codex' : 'claude', capabilities,
+      ...(this.screenshots ? { screenshots: this.screenshots } : {}), ...(this.autoApprove !== undefined ? { autoApprove: this.autoApprove } : {}) };
+    const env = accountEnvironment(this.env, launch.env, launch.args);
+    return base === 'codex'
+      ? new CodexAppServerAdapter(config, this.toolApprover, env, this.beforeStart, this.questioner)
+      : new ClaudeCodeAdapter(config, this.toolApprover, env, this.beforeStart, undefined, this.questioner);
   }
 
   /**

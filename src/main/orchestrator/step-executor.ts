@@ -24,6 +24,7 @@ import type {
   AgentAdapter,
 } from '@shared/adapter';
 import type {
+  AdapterRecord,
   PermissionRequirement,
   Task,
   TaskStep,
@@ -156,6 +157,12 @@ export interface StepExecutorOptions {
    * Undefined means any available CLI, in the shared preference order.
    */
   fallbackOrder?: (task: Task) => readonly string[] | undefined;
+  /**
+   * When an agent is out of quota and nothing can take over, the ISO time its
+   * limit resets, if known. A known reset parks the task in
+   * RECOVERABLE_INTERRUPTION (reason `usage-limit`) instead of failing it.
+   */
+  limitResetAt?: (adapterId: string) => string | undefined;
 }
 
 /** Default number of steps of one task that run at once. */
@@ -170,6 +177,7 @@ export const DEFAULT_BASE_BACKOFF_MS = 100;
 export type ExecuteStepsOutcome =
   | 'verifying' // every step succeeded (or was already succeeded); → VERIFYING
   | 'waiting_for_approval' // a step gated on approval; suspended in WAITING_FOR_APPROVAL
+  | 'waiting_for_limit' // an agent is out of quota until a known reset; RECOVERABLE_INTERRUPTION
   | 'failed_to_verifying' // a step failed; task moved to VERIFYING to adjudicate
   | 'cancelled' // the task was cancelled before/while stepping
   | 'already_terminal'; // the task was terminal when execution was asked to run
@@ -201,6 +209,9 @@ export class StepExecutor {
   private readonly onStepSettled: ((taskId: string, stepId: string) => void) | undefined;
   private readonly fallbackModel: StepExecutorOptions['fallbackModel'];
   private readonly fallbackOrder: StepExecutorOptions['fallbackOrder'];
+  private readonly limitResetAt: StepExecutorOptions['limitResetAt'];
+  /** Steps parked on a usage limit during the current executeSteps run, per task. */
+  private readonly limitWaits = new Map<string, Map<string, { adapterId: string; resetsAt: string }>>();
 
   constructor(
     private readonly store: Store,
@@ -228,6 +239,7 @@ export class StepExecutor {
     this.onStepSettled = options.onStepSettled;
     this.fallbackModel = options.fallbackModel;
     this.fallbackOrder = options.fallbackOrder;
+    this.limitResetAt = options.limitResetAt;
   }
 
   /** Tell observers that a step reached a final status. */
@@ -311,6 +323,8 @@ export class StepExecutor {
     );
     const running = new Map<string, Promise<void>>();
     let failedStepId: string | undefined;
+    const failedIds = new Set<string>();
+    this.limitWaits.delete(taskId);
     let thrown: { error: unknown } | undefined;
     let gated: TaskStep | undefined;
     const ready = (): TaskStep[] => steps.filter((s) => status.get(s.id) === 'pending'
@@ -334,7 +348,7 @@ export class StepExecutor {
           const run = this.runStep(current, step).then(
             (result) => {
               status.set(step.id, result);
-              if (result === 'failed') failedStepId ??= step.id;
+              if (result === 'failed') { failedStepId ??= step.id; failedIds.add(step.id); }
             },
             (error: unknown) => {
               status.set(step.id, 'failed');
@@ -362,6 +376,11 @@ export class StepExecutor {
       const gate = this.approvalGateFor(gated);
       if (gate.requiresApproval) return this.gateOnApproval(afterRun, gated, gate.requirements);
       return this.executeSteps(taskId);
+    }
+    const waits = this.limitWaits.get(taskId);
+    this.limitWaits.delete(taskId);
+    if (waits !== undefined && failedIds.size > 0 && [...failedIds].every((id) => waits.has(id))) {
+      return this.parkOnLimit(taskId, waits);
     }
     const unfinished = steps.filter((s) => status.get(s.id) === 'pending');
     if (failedStepId !== undefined || unfinished.length > 0) {
@@ -394,6 +413,33 @@ export class StepExecutor {
     this.emitTaskUpdated(taskId);
     const after = this.stateMachine.getTask(taskId);
     return { outcome: 'verifying', state: after?.state ?? 'VERIFYING' };
+  }
+
+  /**
+   * Park a task whose failed steps are all out of quota until a known reset:
+   * RUNNING → RECOVERABLE_INTERRUPTION with reason `usage-limit`. The
+   * transition payload is the durable record the limit-recovery service reads
+   * to resume the task at `resetsAt` (also after a restart).
+   */
+  private parkOnLimit(taskId: string, waits: ReadonlyMap<string, { adapterId: string; resetsAt: string }>): ExecuteStepsResult {
+    const entries = [...waits.entries()];
+    // Several parked steps resume together once the latest reset has passed.
+    const [stepId, wait] = entries.reduce((a, b) => (Date.parse(b[1].resetsAt) > Date.parse(a[1].resetsAt) ? b : a));
+    this.stateMachine.transition({
+      taskId,
+      to: 'RECOVERABLE_INTERRUPTION',
+      stepId,
+      eventPayload: { reason: 'usage-limit', adapterId: wait.adapterId, resetsAt: wait.resetsAt },
+    });
+    this.store.db.prepare('UPDATE tasks SET recommended_next_action = ? WHERE id = ?')
+      .run(`${this.agentName(wait.adapterId)} reached its usage limit. This thread continues when the limit resets.`, taskId);
+    this.audit.append({
+      actor: 'orchestrator', action: 'task.step.limit_wait', target: taskId,
+      redactedPayload: { stepIds: entries.map(([id]) => id), adapterId: wait.adapterId, resetsAt: wait.resetsAt },
+    });
+    this.emitTaskUpdated(taskId);
+    const after = this.stateMachine.getTask(taskId);
+    return { outcome: 'waiting_for_limit', state: after?.state ?? 'RECOVERABLE_INTERRUPTION' };
   }
 
   // ---- Approval gating (Requirement 9.2) ----
@@ -630,6 +676,16 @@ export class StepExecutor {
         if (retryableOnAnotherAgent(failure)
           && await this.repointToFallback(task, step, tried, failure, failureDetail)) {
           return this.runStep(task, this.stepRow(step.id) ?? step, tried, fallbackModelTried);
+        }
+        // Out of quota with nothing to take over: when the reset time is
+        // known, keep the step pending so the task can wait for the reset.
+        const resetsAt = failure === 'quota_exhausted' ? this.limitResetAt?.(step.assignedAdapterId) : undefined;
+        if (resetsAt !== undefined) {
+          const waits = this.limitWaits.get(task.id) ?? new Map<string, { adapterId: string; resetsAt: string }>();
+          waits.set(step.id, { adapterId: step.assignedAdapterId, resetsAt });
+          this.limitWaits.set(task.id, waits);
+          this.markStep(step.id, 'pending');
+          return 'failed';
         }
         this.markStep(step.id, result.status === 'cancelled' ? 'cancelled' : 'failed');
         return 'failed';
@@ -1041,7 +1097,7 @@ export class StepExecutor {
     const next = this.registry.listAdapters()
       .filter((a) => a.available
         && !tried.has(a.id)
-        && a.capabilities.some((c) => c.id === `objective.fulfill.${a.id}`)
+        && isFallbackTarget(a)
         && (order === undefined || order.includes(a.id)))
       .sort((a, b) => rank(a.id) - rank(b.id) || compareAgentPreference(a.id, b.id))[0];
     if (next === undefined) return false;
@@ -1141,4 +1197,15 @@ export class StepExecutor {
     }
     this.emitter.emit('task.updated', task);
   }
+}
+
+/**
+ * Whether an adapter may take over a step automatically. Custom ACP profiles
+ * (`acp-*`, user-registered) and capabilities flagged `fallbackTarget: false`
+ * run only when chosen explicitly.
+ */
+export function isFallbackTarget(adapter: AdapterRecord): boolean {
+  if (adapter.id.startsWith('acp-')) return false;
+  const capability = adapter.capabilities.find((c) => c.id === `objective.fulfill.${adapter.id}`);
+  return capability !== undefined && capability.fallbackTarget !== false;
 }

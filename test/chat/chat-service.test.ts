@@ -987,3 +987,14 @@ describe('activity positions when a later message replaces the reply', () => {
     });
   });
 });
+
+describe('mergeFinalReply', () => {
+  it('replaces a streamed Antigravity reply that only differs by a trailing newline', async () => {
+    const { mergeFinalReply } = await import('@main/domain/chat-service');
+    const streamed = 'Hi! How can I help you today?\n';
+    expect(mergeFinalReply(streamed, 'Hi! How can I help you today?')).toBe('Hi! How can I help you today?');
+    expect(mergeFinalReply('Hi! How', 'Hi! How can I help you today?')).toBe('Hi! How can I help you today?');
+    expect(mergeFinalReply('', 'Done.')).toBe('Done.');
+    expect(mergeFinalReply('First part.', 'Second part.')).toBe('First part.\nSecond part.');
+  });
+});

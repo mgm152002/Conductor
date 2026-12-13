@@ -1,7 +1,7 @@
 // @-mentions and /-commands in the message boxes: finding the token being
 // typed at the caret, ranking candidates, and replacing the token.
 
-export type MentionTrigger = '@' | '/';
+export type MentionTrigger = '@' | '/' | '#' | '$';
 
 export interface ActiveToken {
   trigger: MentionTrigger;
@@ -23,10 +23,10 @@ export function activeToken(text: string, caret: number): ActiveToken | null {
   let index = caret - 1;
   while (index >= 0 && !/\s/.test(text[index]!)) {
     const char = text[index]!;
-    if (char === '@' || char === '/') {
+    if (char === '@' || char === '/' || char === '#' || char === '$') {
       const before = index === 0 ? '' : text[index - 1]!;
       const query = text.slice(index + 1, caret);
-      if (char === '@' && (before === '' || /\s/.test(before))) return { trigger: '@', query, start: index, end: caret };
+      if (char !== '/' && (before === '' || /\s/.test(before))) return { trigger: char, query, start: index, end: caret };
       if (char === '/' && (before === '' || before === '\n') && !query.includes('/')) return { trigger: '/', query, start: index, end: caret };
     }
     index -= 1;

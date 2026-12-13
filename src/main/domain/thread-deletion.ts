@@ -6,7 +6,11 @@ import type { Store } from '../db/types';
 import type { ManagedStorage } from '../storage/managed-storage';
 import type { AuditLog } from './audit-log';
 import { Mem0Error } from './mem0-client';
-import { removeWorktree } from './worktree';
+import { checkoutId,sharedCheckout } from './checkout';
+import { existsSync } from 'node:fs';
+import { worktreePathFor,removeWorktree } from './worktree';
+import { runWorktreeCleanup } from './repo-config';
+import { dropTurnRefs } from '../desk/turns';
 
 // Deleting a conversation thread removes every message (task) in it and what
 // Conductor stored for those tasks: steps, events, checkpoints, sessions,
@@ -55,6 +59,10 @@ export async function deleteThread(deps: ThreadDeletionDeps, threadId: string): 
 
   // Read and remove copy paths before owner cascades erase the links.
   const root = store.db.prepare('SELECT root_path FROM workspaces WHERE id=?').get(workspaceId) as { root_path: string } | undefined;
+  const ownsTree=!sharedCheckout(store,threadId);
+  // Steps with turn snapshots, whose keep-alive refs go with the thread.
+  const snapshotSteps=(store.db.prepare(`SELECT DISTINCT step_id FROM task_events WHERE task_id IN (${taskIds.map(()=>'?').join(',')})
+    AND kind='log' AND step_id IS NOT NULL AND json_extract(payload,'$.turnSnapshot.stash') IS NOT NULL`).all(...taskIds) as {step_id:string}[]).map(r=>r.step_id);
   for (const taskId of taskIds) {
     deps.attachments?.cleanup({ taskId });
     if (deps.attachments && root) {
@@ -85,7 +93,16 @@ export async function deleteThread(deps: ThreadDeletionDeps, threadId: string): 
   });
 
   // The thread's worktree goes with it; its branch stays for recovery.
-  if (root) await removeWorktree(root.root_path, threadId).catch(() => undefined);
+  let cleanup:{ok:boolean;message:string}|undefined;
+  if (root&&ownsTree) {
+    const path=worktreePathFor(root.root_path,threadId);
+    if(existsSync(path)&&!store.db.prepare("SELECT 1 FROM tasks WHERE json_extract(run_options,'$.sharedCheckout')=? LIMIT 1").get(checkoutId(path))){
+      // The repository's cleanup commands run in the worktree first.
+      cleanup=await runWorktreeCleanup(root.root_path,path);
+      await removeWorktree(root.root_path,threadId).catch(()=>undefined);
+    }
+  }
+  if (root) await dropTurnRefs(root.root_path,snapshotSteps);
 
   let removedOutputs = 0;
   for (const id of artifactIds) {
@@ -93,7 +110,7 @@ export async function deleteThread(deps: ThreadDeletionDeps, threadId: string): 
   }
   deps.audit.append({
     actor: 'user', action: 'thread.deleted', target: threadId,
-    redactedPayload: { workspaceId, title: rows[0]!.objective.trim().slice(0, 120), tasks: taskIds.length, outputs: removedOutputs },
+    redactedPayload: { workspaceId, title: rows[0]!.objective.trim().slice(0, 120), tasks: taskIds.length, outputs: removedOutputs, ...(cleanup ? { cleanup: cleanup.message } : {}) },
   });
   let memoryCleanupPending = false;
   try { await deps.flushMemories?.(); }

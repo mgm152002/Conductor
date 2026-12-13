@@ -266,7 +266,8 @@ export async function listWorkspaceChanges(root: string): Promise<WorkspaceChang
     };
   });
   files.sort((a, b) => a.path.localeCompare(b.path));
-  return { files, isRepository: true, ...(base !== null ? { baseBranch: base.name } : {}) };
+  const branch=(await git(root,['branch','--show-current'])).stdout.trim();
+  return { files, isRepository: true, ...(branch?{branch}:{}),...(base !== null ? { baseBranch: base.name } : {}) };
 }
 
 /** Resolve the request path inside the workspace and reject traversal/symlinks. */

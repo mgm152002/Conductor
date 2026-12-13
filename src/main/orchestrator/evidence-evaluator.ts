@@ -4,11 +4,11 @@ import type { Store } from '../db/types';
 import type { CriterionEvaluator } from './verifier';
 import { responseText } from '../adapters/objective-cli-adapter';
 import { isCodexProtocol } from './thread-context';
-import { worktreePathFor } from '../domain/worktree';
+import {existingCheckout} from '../domain/checkout';
 
 /** Explicit evidence rules; only the successful final session can verify its step. */
 export function evidenceEvaluator(store: Store): CriterionEvaluator {
-  return ({task,criterion,index}) => {
+  return async ({task,criterion,index}) => {
     const steps = store.db.prepare('SELECT id,status,assigned_adapter_id FROM task_steps WHERE task_id=? ORDER BY ordinal').all(task.id) as {id:string;status:string;assigned_adapter_id:string|null}[];
     const fail = (detail:string) => ({criterion,index,satisfied:false,detail});
     if (steps.length === 0 || steps.some((s)=>s.status!=='succeeded')) return fail('At least one execution step did not succeed.');
@@ -38,9 +38,9 @@ export function evidenceEvaluator(store: Store): CriterionEvaluator {
     }
     if (/^file:/i.test(rule)) {
       const row=store.db.prepare('SELECT root_path FROM workspaces WHERE id=?').get(task.workspaceId) as {root_path:string};
-      // The agent worked in the thread's worktree when one exists.
-      const candidate = worktreePathFor(row.root_path, task.threadId ?? task.id);
-      const root=realpathSync(existsSync(candidate) ? candidate : row.root_path); const path=resolve(root,rule.slice(rule.indexOf(':')+1).trim());
+      const tree=await existingCheckout(store,row.root_path,task.threadId??task.id).catch(()=>undefined);
+      if(!tree)return fail('The task checkout is unavailable.');
+      const root=realpathSync(tree.path); const path=resolve(root,rule.slice(rule.indexOf(':')+1).trim());
       if (!existsSync(path)) return fail('Expected file does not exist.');
       const ownerRelative=relative(root,realpathSync(path));
       if (ownerRelative==='..' || ownerRelative.startsWith('../') || isAbsolute(ownerRelative)) return fail('File criterion must stay within the workspace, including symlinks.');

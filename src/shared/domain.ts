@@ -87,6 +87,13 @@ export interface Task {
   prNumber?: number;
   prUrl?: string;
   prState?: 'open' | 'closed' | 'merged';
+  /**
+   * Set when the user edited this turn or an earlier one: the id of the turn
+   * that replaced it. Kept in history, hidden behind "show earlier version".
+   */
+  supersededBy?: string;
+  /** /clear or /compact ended the provider session after this turn. */
+  contextBoundary?: 'clear' | 'compact';
   createdAt: string;
   updatedAt: string;
 }
@@ -200,6 +207,12 @@ export interface CapabilityDescriptor {
    * profile must still permit the requirements.
    */
   toolApprovals?: boolean;
+  /**
+   * `false` keeps this capability out of automatic agent fallback: it is only
+   * used when selected explicitly (e.g. user-defined custom ACP profiles).
+   * Absent means eligible.
+   */
+  fallbackTarget?: boolean;
   costHint?: CostHint;
   latencyHint?: LatencyHint;
 }

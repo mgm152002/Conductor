@@ -11,6 +11,7 @@ import type { Task } from '@shared/domain';
 import type { TaskDetails } from '@shared/task-view';
 import { parseArtifactSpec } from '@shared/generated-artifacts';
 import type { FileBytes, FilePreview } from '@shared/file-preview';
+import type { DelegationLineage } from '@shared/delegation';
 import { buildTimeline, latestActivity } from '../../renderer/lib/timeline';
 import { isWorkingState, threadTitle } from '../../renderer/lib/thread-status';
 import { phoneChatVisuals, phoneUserText, phoneVisuals, visualDocument, type PhoneVisual, type VisualKind } from './phone-visuals';
@@ -34,8 +35,12 @@ export interface SandboxEndpointLike { baseUrl: string; apiKey: string }
 
 /** Actions a signed-in phone may call. */
 export const PHONE_CHANNELS: ReadonlySet<string> = new Set([
-  'task.list', 'task.get', 'task.details', 'task.thread', 'task.create', 'task.enqueue', 'task.cancel', 'task.queueList', 'task.queueCancel',
+  'task.list', 'task.get', 'task.details', 'task.thread', 'task.create', 'task.enqueue', 'task.cancel', 'task.queueList', 'task.queueEdit', 'task.queueCancel',
+  'task.steerSupport', 'task.suggestNext', 'task.rewind', 'task.restorable', 'task.session',
   'task.listActive', 'task.retry', 'task.renameThread', 'task.deleteThread',
+  'delegation.list', 'delegation.childKeys', 'delegation.send', 'delegation.cancel',
+  'github.stacks', 'github.threadPrs', 'github.status',
+  'permission.getProfile',
   'approval.list', 'approval.resolve', 'question.list', 'question.answer',
   'usage.summary', 'workspace.list', 'registry.listAdapters', 'agents.list', 'agents.models',
   'agents.sandbox.list', 'agents.sandbox.threads', 'agents.workspace',
@@ -105,7 +110,11 @@ export interface PhoneServerDeps {
 interface Session { hash: string; lastSeen: number; label: string }
 interface Watch { agentId: string; session: string; expires: number }
 interface TurnFile { id: string; name: string; mimeType?: string; sizeBytes?: number }
-interface Turn { id: string; state: string; working: boolean; activity?: string; files: TurnFile[]; messages: Array<{ role: 'user' | 'agent' | 'error'; text: string; html?: string; at: string }> }
+interface TurnShot { ref: string; label: string }
+type TurnMessage =
+  | { role: 'user' | 'agent' | 'error'; text: string; html?: string; at: string }
+  | { role: 'delegation'; delegationId: string; childTaskId: string; childThreadKey: string; title: string; roleName: string; agentName?: string; model?: string; isolation: string; at: string };
+interface Turn { id: string; state: string; working: boolean; createdAt: string; activity?: string; files: TurnFile[]; screenshots?: TurnShot[]; messages: TurnMessage[] }
 
 const SESSION_HMAC_KEY = randomBytes(32);
 const sha = (value: string): string => createHmac('sha256', SESSION_HMAC_KEY).update(value).digest('hex');
@@ -382,6 +391,18 @@ export class PhoneServer {
         this.send(res, 200, { ok: true, value: task === undefined ? null : await this.turnView(task) });
         return;
       }
+      case '/api/screenshot': {
+        const reqBody = body as { ref?: unknown; taskId?: unknown } | null;
+        if (typeof reqBody?.ref !== 'string' || reqBody.ref.trim() === '') { this.send(res, 400, { error: 'Bad request.' }); return; }
+        const ref = reqBody.ref.trim();
+        const payload = /^[a-f0-9]{64}$/.test(ref)
+          ? { hash: ref }
+          : { path: ref, ...(typeof reqBody.taskId === 'string' ? { taskId: reqBody.taskId } : {}) };
+        const shot = await this.call<{ dataUrl?: string; dataBase64?: string; mimeType?: string }>('desk.screenshot', payload);
+        if (shot === undefined) { this.send(res, 404, { error: 'Screenshot unavailable.' }); return; }
+        this.send(res, 200, { ok: true, value: shot });
+        return;
+      }
       case '/api/file':
       case '/api/preview': {
         try {
@@ -555,20 +576,27 @@ export class PhoneServer {
 
   /** Threads in the same tiers as the desktop's Work board, plus agent chats. */
   private async work(workspaceId?: string): Promise<unknown> {
-    const [approvals = [], questions = [], agentThreads = {}, workspaces = [], groupInfo] = await Promise.all([
+    const [approvals = [], questions = [], agentThreads = {}, workspaces = [], groupInfo, childKeys = [], archivedRaw] = await Promise.all([
       this.call<Array<{ taskId: string; status: string }>>('approval.list'),
       this.call<Array<{ taskId: string; status: string }>>('question.list'),
       this.call<Record<string, string>>('agents.sandbox.threads'),
       this.call<Array<{ id: string; name: string }>>('workspace.list'),
       this.call<{ groupThreads?: Record<string, string> }>('agents.group.list'),
+      this.call<string[]>('delegation.childKeys'),
+      this.call<unknown>('settings.get', { key: 'projects.archived', scope: 'global' }),
     ]);
     const tasks = await this.loadTasks(agentThreads);
     const inGroup = groupInfo?.groupThreads ?? {};
+    const delegatedChildSet = new Set(childKeys);
+    const archivedSet = new Set(Array.isArray(archivedRaw) ? archivedRaw.filter((v): v is string => typeof v === 'string') : []);
     const prefs = this.deps.tiers?.get() ?? {};
     const byTask = new Map(tasks.map((task) => [task.id, threadKey(task)]));
     const waiting = new Set(approvals.filter((a) => a.status === 'pending').map((a) => byTask.get(a.taskId) ?? a.taskId));
     const asking = new Set(questions.filter((q) => q.status === 'pending').map((q) => byTask.get(q.taskId) ?? q.taskId));
-    const all = groupThreads(tasks).filter((thread) => workspaceId === undefined || thread.root.workspaceId === workspaceId).sort((a, b) => b.latest.updatedAt.localeCompare(a.latest.updatedAt));
+    const all = groupThreads(tasks)
+      .filter((thread) => !delegatedChildSet.has(thread.key) && !archivedSet.has(thread.root.workspaceId))
+      .filter((thread) => workspaceId === undefined || thread.root.workspaceId === workspaceId)
+      .sort((a, b) => b.latest.updatedAt.localeCompare(a.latest.updatedAt));
     const project = new Map(workspaces.map((w) => [w.id, w.name]));
     const signals = (key: string) => ({ hasPendingApproval: waiting.has(key), hasPendingQuestion: asking.has(key) });
     const groups = groupThreadsByTier(all.filter((thread) => agentThreads[thread.key] === undefined), prefs, (thread) => signals(thread.key));
@@ -694,23 +722,85 @@ export class PhoneServer {
     const details = await this.call<TaskDetails>('task.details', { id: task.id });
     const items = details === undefined ? [] : buildTimeline(task, details);
     const messages: Turn['messages'] = [];
+    const screenshots: TurnShot[] = [];
+    const seenShots = new Set<string>();
     for (const item of items) {
       if (item.kind === 'user') messages.push({ role: 'user', text: phoneUserText(item.text), at: item.at });
       else if (item.kind === 'assistant') { const text = phoneVisuals(item.text, this.registerVisual); messages.push({ role: 'agent', text, html: phoneMarkdown(text), at: item.at }); }
       else if (item.kind === 'error') messages.push({ role: 'error', text: item.text, at: item.at });
+      else if (item.kind === 'delegation') {
+        messages.push({
+          role: 'delegation',
+          delegationId: item.delegationId,
+          childTaskId: item.childTaskId,
+          childThreadKey: item.childThreadKey,
+          title: item.title,
+          roleName: item.role,
+          ...(item.agentName !== undefined ? { agentName: item.agentName } : {}),
+          ...(item.model !== undefined ? { model: item.model } : {}),
+          isolation: item.isolation,
+          at: item.at,
+        });
+      } else if (item.kind === 'work') {
+        for (const entry of item.entries) {
+          for (const hash of entry.screenshots ?? []) {
+            if (!seenShots.has(hash)) {
+              seenShots.add(hash);
+              screenshots.push({ ref: hash, label: entry.label || 'Screenshot' });
+            }
+          }
+          if (entry.imagePath && !seenShots.has(entry.imagePath)) {
+            seenShots.add(entry.imagePath);
+            screenshots.push({ ref: entry.imagePath, label: entry.label || 'Image' });
+          }
+        }
+      }
     }
     const working = isWorkingState(task.state);
     const activity = working ? latestActivity(items)?.label : undefined;
     const files = (details?.artifacts ?? []).filter((artifact) => artifact.name !== undefined && artifact.name !== '')
       .map((artifact): TurnFile => ({ id: artifact.id, name: artifact.name!, ...(artifact.mimeType !== undefined ? { mimeType: artifact.mimeType } : {}), ...(artifact.sizeBytes !== undefined ? { sizeBytes: artifact.sizeBytes } : {}) }));
-    return { id: task.id, state: task.state, working, ...(activity !== undefined ? { activity } : {}), files, messages };
+    return {
+      id: task.id, state: task.state, working, createdAt: task.createdAt,
+      ...(activity !== undefined ? { activity } : {}),
+      files,
+      ...(screenshots.length > 0 ? { screenshots } : {}),
+      messages,
+    };
   }
 
-  /** A thread as plain turns for the phone: what was asked, what came back. */
-  private async threadView(threadId: string): Promise<{ turns: Turn[]; workspaceId: string | null }> {
+  /** A thread as plain turns for the phone: what was asked, what came back, plus subagents & inline approvals/questions. */
+  private async threadView(threadId: string): Promise<{
+    turns: Turn[];
+    workspaceId: string | null;
+    lineage?: DelegationLineage;
+    steerInPlace?: boolean;
+    pendingApprovals?: unknown[];
+    pendingQuestions?: unknown[];
+  }> {
     const list = await this.call<Task[]>('task.thread', { threadId });
     const tasks = (list ?? []).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-    return { turns: await Promise.all(tasks.map((task) => this.turnView(task))), workspaceId: tasks[0]?.workspaceId ?? null };
+    const taskIds = new Set(tasks.map((t) => t.id));
+    const latest = tasks[tasks.length - 1];
+    const [turns, lineage, steerSupport, approvals = [], questions = []] = await Promise.all([
+      Promise.all(tasks.map((task) => this.turnView(task))),
+      this.call<DelegationLineage>('delegation.list', { threadKey: threadId }),
+      latest !== undefined && isWorkingState(latest.state)
+        ? this.call<{ inPlace: boolean }>('task.steerSupport', { taskId: latest.id })
+        : Promise.resolve(undefined),
+      this.call<Array<{ taskId: string; status: string }>>('approval.list'),
+      this.call<Array<{ taskId: string; status: string }>>('question.list'),
+    ]);
+    const pendingApprovals = approvals.filter((a) => a.status === 'pending' && taskIds.has(a.taskId));
+    const pendingQuestions = questions.filter((q) => q.status === 'pending' && taskIds.has(q.taskId));
+    return {
+      turns,
+      workspaceId: tasks[0]?.workspaceId ?? null,
+      ...(lineage !== undefined ? { lineage } : {}),
+      ...(steerSupport !== undefined ? { steerInPlace: steerSupport.inPlace } : {}),
+      ...(pendingApprovals.length > 0 ? { pendingApprovals } : {}),
+      ...(pendingQuestions.length > 0 ? { pendingQuestions } : {}),
+    };
   }
 
   // ---- remote host status & SSE stream -----------------------------------------------
@@ -804,7 +894,7 @@ export class PhoneServer {
       mode: this.deps.allowFullRpc === true ? 'headless' : 'desktop',
       devices: this.devices,
       remoteClients: this.sseClients.size,
-      activeTasks: activeTasks.length,
+      activeTasks: activeTasks.filter((t) => isWorkingState(t.state) || t.state === 'WAITING_FOR_APPROVAL').length,
       pendingApprovals: approvals.filter((a) => a.status === 'pending').length,
       pendingQuestions: questions.filter((q) => q.status === 'pending').length,
       adapters: adapters.map((a) => ({ id: a.id, name: a.name, available: a.available })),

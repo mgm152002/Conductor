@@ -1,3 +1,4 @@
+import { MediaPlayer } from '../attachments/MediaPlayer';
 import { Suspense, lazy, useEffect, useState } from 'react';
 import { ATTACHMENT_KIND_LABELS, formatAttachmentSize, type AttachmentPreview, type AttachmentSummary, type PdfAttachmentPreview } from '@shared/attachments';
 
@@ -81,6 +82,7 @@ export function AttachmentPreviewDialog({ attachment, onClose }: AttachmentPrevi
     <div className="max-h-[65vh] overflow-auto break-words" tabIndex={0} aria-label="Attachment contents">
       {!loaded && <p role="status" className="text-sm text-muted-foreground">Loading preview…</p>}
       {loaded?.error && <Alert>{loaded.error}</Alert>}
+      {preview?.format==='media'&&<MediaPlayer preview={preview}/>}
       {preview?.format === 'image' && (imageError === attachment?.id || !preview.dataUrl.startsWith('data:image/')
         ? <Alert>This image cannot be displayed.</Alert>
         : <img src={preview.dataUrl} alt={attachment?.name ?? 'Attachment'} className="mx-auto max-h-[60vh] max-w-full object-contain" onError={() => setImageError(attachment?.id ?? null)} />)}

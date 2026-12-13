@@ -1,3 +1,4 @@
+import {LocalProfiles} from './desk/profiles';
 import { AttachmentService } from './attachments/attachment-service';
 import { registerAttachmentHandlers } from './ipc/register-attachments';
 import { mkdirSync, readFileSync } from 'node:fs';
@@ -16,12 +17,21 @@ import { TaskCanceller } from './orchestrator/cancellation';
 import { Orchestrator } from './orchestrator/orchestrator';
 import { ResumeCenter } from './orchestrator/resume-center';
 import { ResumeService } from './orchestrator/resume-service';
+import { LimitRecovery, LIMIT_AUTO_RESUME_KEY, limitResetAt } from './orchestrator/limit-recovery';
+import { SubagentService } from './orchestrator/subagent-service';
+import { orchestrationGuidance } from '@shared/delegation';
+import { AUTO_CONTINUE_AFTER_RESTART_KEY, continueAfterRestart } from './orchestrator/restart-continuation';
 import { IpcRouter } from './ipc/router';
 import { registerDomainHandlers } from './ipc/register-domain';
+import { registerConversationHandlers } from './ipc/register-conversation';
+import { ConversationControl } from './orchestrator/conversation-control';
+import { TurnRestore } from './domain/turn-restore';
+import { DictationService } from './domain/dictation-service';
 import { IpcTaskEventEmitter } from './ipc/task-event-emitter';
 import { IpcExternalFlowEmitter } from './ipc/external-flow-emitter';
 import { DiskManagedStorage } from './storage/managed-storage';
 import { CliCatalog } from './catalog/cli-catalog';
+import { Screenshots } from './desk/screenshots';
 import { CliRegistrar } from './catalog/registrar';
 import { ConnectorService } from './connectors/connector-service';
 import { IngestionWorker } from './connectors/ingestion-worker';
@@ -29,6 +39,9 @@ import { lastAdapterFor, replyFor, resumeTargetFor, threadHistory } from './orch
 import { WorkingStyleService } from './domain/working-style-service';
 import { syncSkillFiles } from './domain/skill-files';
 import { setAgentRoster } from './adapters/agent-roster';
+import { ManagedPolicy, policyCandidates } from './policy/managed-policy';
+import { AgentAccounts } from './desk/accounts';
+import { ACCOUNT_KINDS, accountAdapterId, accountLaunchEnv } from '@shared/agent-accounts';
 import { WorkingStyleWriter } from './domain/working-style-writer';
 import { captureFinishedTask, composeStepWorkingStyle, isWatchedStep, recordAnsweredQuestion, safeWorkingStyleRunInput } from './domain/working-style-capture';
 import { startInterview as startWorkingStyleInterview } from './domain/working-style-interview';
@@ -63,6 +76,7 @@ import { evidenceEvaluator } from './orchestrator/evidence-evaluator';
 import { registerKnowledgeHandlers } from './ipc/register-knowledge';
 import { GitHubService } from './domain/github-service';
 import { registerGitHubHandlers } from './ipc/register-github';
+import { PrWatcher, queueThreadFollowUp } from './domain/pr-watcher';
 import { registerUpdateHandlers } from './ipc/register-update';
 import { UpdateService } from './domain/update-service';
 import { registerAutomationHandlers } from './ipc/register-automation';
@@ -99,7 +113,11 @@ import { REMOTE_CONDUCTOR_SCHEMAS } from '@shared/remote-conductor';
 import { IpcSuggestionEmitter, registerIntegrationHandlers } from './ipc/register-integrations';
 import { ToolApprovalBroker } from './orchestrator/tool-approvals';
 import { AgentQuestionBroker } from './orchestrator/agent-questions';
+import {resolveShared} from './domain/checkout';
 import { ensureWorktree } from './domain/worktree';
+import { ensureThreadRepositories, repositoriesForRoot, syncDetectedRepositories } from './domain/multi-repo';
+import { runWorktreeSetup } from './domain/repo-config';
+import { recordTurn } from './desk/turns';
 import { AgentPlanner } from './plan/agent-planner';
 import { ModelCatalogService } from './agents/model-catalog';
 import { RunResolver } from './agents/run-resolver';
@@ -114,6 +132,7 @@ import { deleteThread } from './domain/thread-deletion';
 import { buildTimeline } from '../renderer/lib/timeline';
 import { ChatService } from './domain/chat-service';
 import { AgentTitleGenerator, ThreadTitleService, TITLE_TIMEOUT_MS } from './domain/thread-title-service';
+import { PromptSuggestionService } from './domain/prompt-suggestion-service';
 import { AgentPrDescriptionGenerator } from './domain/pr-description';
 import { IconService } from './domain/icon-service';
 import { defaultModelKey } from '@shared/model-defaults';
@@ -149,6 +168,13 @@ const HEADLESS_MARKETPLACE: MarketplaceCatalog = {
 };
 
 export interface AppServices {
+  screenshots:Screenshots;
+  localProfiles:LocalProfiles;
+  agentAccounts:AgentAccounts;
+  policy:ManagedPolicy;
+  /** Folder holding conductor.db and the app's JSON state files. */
+  dataDir:string;
+  threadTitles:ThreadTitleService;
   chat: ChatService;
   chatEvents: IpcChatEventEmitter;
   store: SqliteStore;
@@ -213,6 +239,13 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
   // in-flight adapter sessions through the registry), and the lifecycle layer
   // that createTask / beginExecution / listActive / cancelTask run through.
   const registry = new Registry();
+  // Organization policy (optional, read-only): provider, permission-ceiling and
+  // locked-settings restrictions, enforced here in main. Invalid fails closed.
+  const policy = ManagedPolicy.load(policyCandidates(dataDir, process.env, !host.isPackaged));
+  if (policy.error !== undefined) console.warn('Managed policy:', policy.error);
+  registry.setPolicy((id) => policy.providerBlocked(id));
+  settings.setPolicy((key) => policy.locked(key));
+  permissions.setPolicyCeiling({ cap: (profile) => policy.capProfile(profile), assert: (profile) => { policy.assertProfileAllowed(profile); } });
   const stateMachine = new TaskStateMachine(store, audit);
   const canceller = new TaskCanceller(store, stateMachine, registry, audit);
 
@@ -487,6 +520,20 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
   // transparently delegate work to a Cloud host while staying in the Local UI.
   // eslint-disable-next-line prefer-const
   let remoteDelegationRef: RemoteDelegationService | undefined;
+  // Suggested next prompt for idle Work threads, generated by the same pinned
+  // background call as titles; never for threads delegated to a remote host.
+  const promptSuggestions = new PromptSuggestionService({
+    store,
+    getTask: (taskId) => stateMachine.getTask(taskId),
+    generate: (prompt, description, pin) => titleGenerator.generateText(prompt, description, pin),
+    pinFor: (task) => {
+      const { mainAgentId } = runResolver.options(task.id);
+      if (mainAgentId === undefined) return undefined;
+      const run = runResolver.resolve(task, { role: 'main', agents: [mainAgentId] }).runs[mainAgentId];
+      return { agentId: mainAgentId, ...(run?.model !== undefined ? { model: run.model } : {}), ...(run?.effort !== undefined ? { effort: run.effort } : {}) };
+    },
+    isRemote: (task) => remoteDelegationRef?.resolveHost([`thread:${task.threadId ?? task.id}`]) !== undefined,
+  });
   // eslint-disable-next-line prefer-const
   let remoteConductorRef: RemoteConductorService | undefined;
 
@@ -541,13 +588,29 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
     const key = task.threadId ?? task.id;
     const cached = worktrees.get(key);
     if (cached !== undefined) return cached;
-    const pending = ensureWorktree(root, key).then((info) => info.path).catch(() => root);
+    const options=runResolver.options(key);
+    // Multi-repository projects get a thread folder with a worktree per
+    // repository; repositories are (re)detected when a thread starts.
+    const checkout=async()=>{
+      const repos=task.id===key?await syncDetectedRepositories(store,task.workspaceId,root).catch(()=>repositoriesForRoot(store,root)):repositoriesForRoot(store,root);
+      return repos.length?ensureThreadRepositories(root,key,repos,options.startCommit):ensureWorktree(root,key,options.startCommit);
+    };
+    const pending = (options.sharedCheckout?resolveShared(root,options.sharedCheckout):checkout()).then(async info=>{
+      // A worktree created just now runs the repository's setup commands
+      // (`.conductor/config.json`); the result is reported in the thread.
+      if('created' in info&&info.created)await runWorktreeSetup({store,notify:(id)=>{const t=stateMachine.getTask(id);if(t)taskEvents.emit('task.updated',t);}},task.id,root,info.path).catch(()=>undefined);
+      return info.path;
+    }).finally(()=>{
+      // Only share concurrent setup. Recheck the checkout on later turns.
+      worktrees.delete(key);
+    });
     worktrees.set(key, pending);
     return pending;
   };
 
   const executionInput = async (task: Task, step: { description: string; requiredCapability: string }): Promise<Record<string, unknown>> => {
-    const mode = permissions.grantsFor({type:'agent',id:'orchestrator'})[0]?.profile ?? 'read_only';
+    // The thread's own mode (composer), inherited by follow-ups, capped at the global profile.
+    const mode = runResolver.permissionMode(task, permissions.grantsFor({type:'agent',id:'orchestrator'})[0]?.profile ?? 'read_only');
     const difficulty = assessDifficulty(task.objective);
     const targetAgent = step.requiredCapability.startsWith('objective.fulfill.')
       ? step.requiredCapability.slice('objective.fulfill.'.length) : undefined;
@@ -580,8 +643,19 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
   const usage = new UsageRecorder(store);
   const quota = new QuotaRecorder(store);
   const quotaPolling = new QuotaPollingService({ quota });
-  const modelPricing = new ModelPricingService();
+  const modelPricing = new ModelPricingService({rulesFile:join(dataDir,'model-prices.json')});
   const agentName = (id: string): string => (registry.has(id) ? registry.resolve(id).record.name : id);
+
+  // T3-style dynamic subagent orchestration: injects `orchestrator_capabilities`,
+  // `delegate_task`, `task_status`, and `task_cancel` as a loopback MCP server
+  // into every Work thread step so agents delegate dynamically on demand.
+  const subagentSessions = new Map<string, () => void>();
+  // eslint-disable-next-line prefer-const
+  let subagentsRef: SubagentService | undefined;
+  const disposeSubagentSession = (taskId: string): void => {
+    subagentSessions.get(taskId)?.();
+    subagentSessions.delete(taskId);
+  };
 
   // Plan mode: a chosen agent writes requirements and a task list; each task
   // runs on its agent and independent tasks run in parallel.
@@ -615,10 +689,13 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
       historicalPerformance: (adapterId, capabilityId) => learningLoop.routingScore(adapterId, capabilityId),
       fallbackModel: (id) => runResolver.fallbackModel(id),
       fallbackOrder: (task) => sandboxAgents.fallbackOrder(task),
+      limitResetAt: (adapterId) => limitResetAt(store, adapterId),
       executionInput,
       resolveInput: async (step, base) => {
         const task = stateMachine.getTask(step.taskId);
         if (!task) throw new Error('Task no longer exists');
+        // Turn diffs: snapshot the checkout as this step starts.
+        if (typeof base['rootPath'] === 'string') await recordTurn(store, task.id, step.id, base['rootPath']).catch(() => undefined);
         const persistent = capContext(await persistentContext.resolveContent({ workspaceId: task.workspaceId, taskId: task.id }, task.contextRefs), CONTEXT_BUDGET[assessDifficulty(task.objective)]);
         // Re-resolve immediately before the adapter starts so a skill edited
         // between planning and execution is applied at its current version.
@@ -645,19 +722,35 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
           hadGuidance: !!prepared.guidance || sandboxRun !== undefined,
           contextData: prepared.contextData,
         }, style);
+        const subagentSession = sandboxRun === undefined && subagentsRef !== undefined && typeof base['rootPath'] === 'string'
+          ? await subagentsRef.openMcpSession({
+              parentTask: task,
+              parentRootPath: base['rootPath'],
+              parentMode: (base['mode'] as import('@shared/domain').PermissionProfile | undefined) ?? 'read_only',
+              ...(step.assignedAdapterId !== undefined ? { parentAgentId: step.assignedAdapterId } : {}),
+            }).catch(() => undefined)
+          : undefined;
+        if (subagentSession !== undefined) {
+          disposeSubagentSession(task.id);
+          subagentSessions.set(task.id, subagentSession.dispose);
+        }
+        const subagentGuide = subagentSession !== undefined && subagentsRef !== undefined
+          ? orchestrationGuidance(subagentsRef.isChildThread(task.threadId ?? task.id))
+          : undefined;
+        const combinedGuidance = [styled.guidance, subagentGuide].filter((part) => part !== undefined && part !== '').join('\n\n');
+        const stepMcpServers = [
+          ...(base['mode'] !== 'read_only' ? await mcp.forAgents() : []),
+          ...(sandboxRun !== undefined ? [sandboxRun.server] : []),
+          ...(subagentSession !== undefined ? [{ key: subagentSession.key, url: subagentSession.url, tools: [...subagentSession.tools] }] : []),
+        ];
         return {
           ...base,
           // Resolve Keychain-backed MCP credentials only now, immediately
           // before adapter start. They are never serialized into task_steps.
-          ...(base['mode'] !== 'read_only' || sandboxRun !== undefined ? {
-            mcpServers: [
-              ...(base['mode'] !== 'read_only' ? await mcp.forAgents() : []),
-              ...(sandboxRun !== undefined ? [sandboxRun.server] : []),
-            ],
-          } : {}),
+          ...(stepMcpServers.length > 0 ? { mcpServers: stepMcpServers } : {}),
           ...(sandboxRun !== undefined ? { sandboxOnly: true, sandboxQuestions: watched } : {}),
           contextData: styled.contextData,
-          ...(styled.guidance !== undefined ? { guidance: styled.guidance } : {}),
+          ...(combinedGuidance !== '' ? { guidance: combinedGuidance } : {}),
         };
       },
       onStepSettled: (taskId) => {
@@ -665,7 +758,10 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
         const task = stateMachine.getTask(taskId);
         // The step's sandbox gateway closes; the sandbox idles out later so a
         // follow-up in the same thread keeps its browser and files.
-        if (task !== undefined && ['COMPLETED', 'FAILED', 'CANCELLED', 'BLOCKED', 'RECOVERABLE_INTERRUPTION'].includes(task.state)) sandboxAgents.release(task);
+        if (task !== undefined && ['COMPLETED', 'FAILED', 'CANCELLED', 'BLOCKED', 'RECOVERABLE_INTERRUPTION'].includes(task.state)) {
+          sandboxAgents.release(task);
+          disposeSubagentSession(taskId);
+        }
         if (task !== undefined) taskEvents.emit('task.updated', task);
       },
     },
@@ -686,6 +782,8 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
     ensureThreadTitle: (task) => threadTitles.ensure(task),
     generatePrDescription: (context) => prDescriptions.generate(context),
     openExternal: (url) => host.openExternal(url),
+    // "Work on PR": a new thread whose worktree starts at the fetched PR head.
+    startThread: ({ workspaceId, objective, startCommit }) => runner.create({ workspaceId, objective, runOptions: { startCommit } }),
   });
 
   // Task continuity / Resume Center: boot reconciliation (task 11.1). It shares
@@ -721,6 +819,7 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
   // Antigravity via a PreToolUse hook).
   const toolApprovals = new ToolApprovalBroker(store, permissions, (taskId) => {
     taskEvents.emit('task.updated', orchestrator.getTask(taskId));
+    subagentsRef?.onInteractionChanged(taskId);
   });
   sandboxApprover = (request, signal) => toolApprovals.request(request, signal);
   // Agent questions (Codex requestUserInput, MCP elicitation, ACP question
@@ -741,10 +840,17 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
       }, request, answers);
     } catch (err) { console.warn('[working-style] could not record an answer', err); }
   });
-  const cliCatalog = new CliCatalog({ registrar: new CliRegistrar(registry, undefined, (provider) => {
+  const beforeAgentStart = (provider:string) => {
     const decision = dataControl.beginExternalFlow({provider,target:'Agent CLI provider'});
     if (decision.status === 'blocked') throw new Error(decision.message);
-  }, (request, signal) => toolApprovals.request(request, signal), autoApprove, (prompt, signal) => agentQuestions.ask(prompt, signal)) });
+  };
+  const screenshots=new Screenshots(join(dataDir,'screenshot-cache'));
+  const localProfiles=new LocalProfiles(dataDir,registry,(request,signal)=>toolApprovals.request(request,signal),(prompt,signal)=>agentQuestions.ask(prompt,signal),beforeAgentStart,!host.headless,screenshots);
+  const cliRegistrar = new CliRegistrar(registry, undefined, beforeAgentStart, (request, signal) => toolApprovals.request(request, signal), autoApprove, (prompt, signal) => agentQuestions.ask(prompt, signal),host.headless?undefined:screenshots);
+  // Claude Code / Codex account profiles: the same adapters with an isolated config folder.
+  const agentAccounts = new AgentAccounts(dataDir, registry, (account) => cliRegistrar.accountAdapter(ACCOUNT_KINDS[account.kind].adapter, accountAdapterId(account), account.name,
+    { env: accountLaunchEnv(account), args: account.args }), !host.headless);
+  const cliCatalog = new CliCatalog({ registrar: cliRegistrar });
   // Proactive assistant: suggestions from stuck tasks, repeated failures, new
   // email questions and upcoming events. Suggest-only unless an auto-run rule
   // exists and permissions allow; external side effects always wait.
@@ -787,12 +893,28 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
       void github.autoPrForCompletedTask(task);
     },
     onStuck: (task) => {
+      limitRecovery.observe(task.id);
       const root = stateMachine.getTask(task.threadId ?? task.id);
       if (root !== undefined) threadTitles.schedule(root);
       void signals.onTaskStuck(task);
     },
   });
   runnerRef = runner;
+  // Usage-limit recovery: a thread parked on an agent's quota resumes at the
+  // reset (unless turned off in Settings). Re-armed from the store on boot.
+  const limitRecovery = new LimitRecovery({
+    store,
+    resume: (taskId) => { runner.drive(taskId); },
+    autoResume: () => settings.resolve(LIMIT_AUTO_RESUME_KEY) !== false,
+  });
+  // Watched PRs are polled in the background; changes become thread follow-ups.
+  const prWatcher = new PrWatcher({
+    store,
+    snapshot: (workspaceId, number) => github.prSnapshot(workspaceId, number),
+    postFollowUp: (threadKey, text) => queueThreadFollowUp(store, runner, threadKey, text),
+  });
+  prWatcher.start();
+  host.onBeforeQuit(() => { prWatcher.stop(); });
   sandboxAgents.setTaskCreator((input) => runner.create(input));
   const flows = new AgentFlowService({ store, mail: agentMail, slack: slackBot, agents: sandboxAgents, workspaceId: () => sandboxAgents.agentWorkspaceId() });
   sandboxAgents.setOutsideAgent((taskId) => flows.agentIdForTask(taskId));
@@ -927,12 +1049,32 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
       })),
     };
   });
+  const subagents = new SubagentService({
+    store,
+    registry,
+    permissions,
+    questions: agentQuestions,
+    catalogs: modelCatalogs,
+    getTask: (id) => stateMachine.getTask(id),
+    getRunner: () => runner,
+    cancelTask: (id) => orchestrator.cancelTask(id),
+    emitChanged: (event) => { taskEvents.emit('delegation.changed', event); },
+    recordParentEvent: (taskId, payload) => {
+      store.db.prepare(
+        'INSERT INTO task_events (id, task_id, kind, payload, created_at) VALUES (?, ?, ?, ?, ?)',
+      ).run(randomUUID(), taskId, 'log', JSON.stringify(payload), new Date().toISOString());
+      taskEvents.emit('task.stream', { taskId, kind: 'log', payload });
+    },
+  });
+  subagentsRef = subagents;
+
   // A group's parts that wait on another member start when that member's task ends.
   // The final state arrives as a task update (not when the step settles), so listen for it.
   taskEvents.subscribe((channel, payload) => {
     if (channel === 'question.requested') {
       const request = payload as AgentQuestionRequest | undefined;
       if (request !== undefined && typeof request.id === 'string') {
+        subagents.onInteractionChanged(request.taskId);
         void slackBridge.questionRequested(request).catch(() => undefined);
       }
       return;
@@ -950,6 +1092,10 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
       if (task.state === 'RUNNING' || task.state === 'PLANNING' || task.state === 'CONTEXT_LOADING') {
         slackBridge.taskProgress(task.id);
       }
+      if (['COMPLETED', 'FAILED', 'CANCELLED'].includes(task.state)) {
+        disposeSubagentSession(task.id);
+      }
+      subagents.onTaskChanged(task);
       void sandboxAgents.taskSettled(task).catch(() => undefined);
       void flows.taskSettled(task).catch(() => undefined);
       void slackBridge.taskSettled(task).catch(() => undefined);
@@ -962,7 +1108,7 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
     return task === undefined ? '' : buildTimeline(task, taskQueries.details(taskId)).filter((item) => item.kind === 'assistant').map((item) => item.text).join('\n\n');
   });
   void flows.reconcile().then(() => { flows.start(); slackBridge.start(); }).catch(() => { flows.start(); slackBridge.start(); });
-  host.onBeforeQuit(() => { flows.stop(); slackBridge.stop(); });
+  host.onBeforeQuit(() => { flows.stop(); slackBridge.stop(); subagents.close(); });
   sandboxAgents.setThreadDeleter((threadId) => deleteThread({ store, storage, attachments, audit, flushMemories: () => memory.synchronize() }, threadId));
   // Group threads left behind by a group deleted earlier no longer show up as members' own chats.
   void sandboxAgents.purgeOrphanGroupThreads().then(() => sandboxAgents.reconcileGroupSteps()).catch(() => undefined);
@@ -976,7 +1122,7 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
     consentGate.require(RemoteHostService.provider(host.host), host.host);
     consentGate.require('codex', 'Agent CLI provider');
   }, grantConsentOnce);
-  const taskQueries = new TaskQueries(store,orchestrator,permissions,storage,(taskId) => planner.view(taskId),attachments,modelPricing.priceFor);
+  const taskQueries = new TaskQueries(store,orchestrator,permissions,storage,(taskId) => planner.view(taskId),attachments,modelPricing.priceFor,(taskId) => limitRecovery.wait(taskId));
 
   // M5 connector framework + ingestion worker (Requirement 14). The service
   // owns durable connector lifecycle state and the ingested-item/proposal
@@ -1035,6 +1181,7 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
     sandboxAgents,
     generalWorkspace: ensureGeneralWorkspace,
     router, runner, taskQueries, permissions, registry, audit, store,
+    limitRecovery,
     workspaces,
     settings,
     orchestrator,
@@ -1043,10 +1190,23 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
     cliCatalog,
     dataControl,
     questions: agentQuestions,
+    answerFiles:(scope,ids)=>{
+      const task=orchestrator.getTask(scope);
+      if(task){
+        const workspace=workspaces.get(task.workspaceId);
+        if(!workspace)throw new Error('The task project is unavailable.');
+        return attachments.answerFiles({taskId:scope},join(workspace.rootPath,'.conductor','attachments',scope),ids);
+      }
+      const message=chat.get(scope).messages.slice().reverse().find(m=>m.role==='user');
+      if(!message)throw new Error('The chat is unavailable.');
+      return attachments.answerFiles({messageId:message.id},join(dataDir,'chat-sandbox','attachments',scope,message.id),ids);
+    },
     toolApprovals,
     flushMemories: () => memory.synchronize(),
     deleteProject: (workspaceId) => deleteProject({ store, storage, attachments, audit, flushMemories: () => memory.synchronize(), deleteConnector: (id) => connectorRuntime.delete(id) }, workspaceId),
     deleteThread: (threadId) => deleteThread({ store, storage, attachments, audit, flushMemories: () => memory.synchronize() }, threadId),
+    suggestNextPrompt: (taskId) => promptSuggestions.suggest(taskId),
+    subagents,
     generateIcon: (input) => new IconService({
       generateText: (prompt, description, pin) => titleGenerator.generateText(prompt, description, pin),
     }).generate(input),
@@ -1054,7 +1214,7 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
       throw new Error('Offscreen visual rendering is only available in the desktop app.');
     }),
     refreshUsageLimits: async () => { await Promise.all([quotaPolling.refresh(), modelPricing.refresh()]); },
-    usageSummary: (input) => usageSummary(store, input, agentName, { adapters: registry.listAdapters(), pricing: modelPricing.priceFor, limitStatuses: quotaPolling.limitStatuses() }),
+    usageSummary: (input) => usageSummary(store, input, agentName, { adapters: registry.listAdapters(), pricing: modelPricing.priceFor, summaryModel:modelPricing.summaryModel, limitStatuses: quotaPolling.limitStatuses() }),
     onTaskSlackReply: (task, slackReply) => {
       slackBridge.attachRemoteSlackReply(task.id, slackReply);
     },
@@ -1083,11 +1243,22 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
       return created;
     },
   });
+  // Edit and rewind, /compact /clear /restart, and dictation.
+  registerConversationHandlers({
+    router,
+    conversation: new ConversationControl({
+      store, orchestrator, runner, emitter: taskEvents, attachments,
+      files: new TurnRestore(store, (id) => workspaces.get(id)?.rootPath),
+      isRemote: (id) => registry.has(id) && registry.resolve(id).record.class === 'remote_execution',
+    }),
+    dictation: new DictationService({ settings, secrets: secretStore, proxy: secretsProxy, dataControl }),
+  });
 
-  registerGitHubHandlers(router, github);
+  registerGitHubHandlers(router, github, prWatcher);
   registerUpdateHandlers(router, new UpdateService({
     currentVersion: host.version, isPackaged: host.isPackaged, execPath: host.execPath,
     arch: process.arch, pid: process.pid, quit: () => { host.quit(); },
+    managedBlockReason: () => (policy.autoUpdateDisabled ? 'Updates are managed by your organization.' : undefined),
   }));
   registerKnowledgeHandlers({router,store,context,memory});
   registerConnectorHandlers({router,runtime:connectorRuntime});
@@ -1277,18 +1448,27 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
   // before the renderer drives any new work (the Resume Center UI + snapshot
   // IPC land in task 11.2).
   cliCatalog.rescan();
-  await resumeCenter.onBoot();
+  const bootSnapshot = await resumeCenter.onBoot();
+  limitRecovery.restore();
 
   // Initial PATH scan so installed CLIs are discovered and registered at
   // startup (Requirement 2.5, 3.1). Runs after boot reconciliation so the
   // Registry is ready before any adapter is registered.
   cliCatalog.rescan();
   remoteHosts.registerAll();
+  // Opt-in (Settings → Execution): continue threads this restart interrupted,
+  // once their agents are registered.
+  continueAfterRestart({
+    store, registry, snapshot: bootSnapshot,
+    enabled: () => settings.resolve(AUTO_CONTINUE_AFTER_RESTART_KEY) === true,
+    resume: (taskId) => { runner.drive(taskId); },
+  });
   // Load each installed agent's model list in the background so Auto routing
   // and the composer's pickers have it before the first message.
   void modelCatalogs.warm(registry.listAdapters().map((a) => a.id)).catch(() => undefined);
 
   return {
+    screenshots,localProfiles,threadTitles,agentAccounts,policy,dataDir,
     chat,
     chatEvents,
     store,

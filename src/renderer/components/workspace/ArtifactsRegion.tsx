@@ -1,3 +1,4 @@
+import {ScreenshotGallery} from '../chat/ScreenshotGallery';
 import { useEffect, useRef, useState } from 'react';
 import type { Task } from '@shared/domain';
 import type { FileBytes } from '@shared/file-preview';
@@ -87,10 +88,14 @@ export function ArtifactRow({ taskId, artifact }: { taskId: string; artifact: Ar
 export function DeliveredFiles({ taskId, artifacts }: { taskId: string; artifacts: readonly ArtifactSummary[] }): React.JSX.Element | null {
   const delivered = artifacts.filter((artifact) => artifact.delivered === true);
   if (delivered.length === 0) return null;
+  const images=delivered.filter(a=>/^image\/(png|webp|gif|jpe?g)$/i.test(a.mimeType??''));
+  const documents=delivered.filter(a=>!images.includes(a));
   return (
-    <ul className="flex flex-col gap-2" aria-label="Files from the agent">
-      {delivered.map((artifact) => <ArtifactRow key={artifact.id} taskId={taskId} artifact={artifact} />)}
-    </ul>
+    <>
+    <ScreenshotGallery taskId={taskId} shots={images.map(a=>({artifactId:a.id,name:a.name??'Image'}))}/>
+    {documents.length>0&&<ul className="flex flex-col gap-2" aria-label="Files from the agent">
+      {documents.map((artifact) => <ArtifactRow key={artifact.id} taskId={taskId} artifact={artifact} />)}
+    </ul>}</>
   );
 }
 

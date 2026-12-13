@@ -87,6 +87,7 @@ interface BuildOptions {
   baseStepBackoffMs?: number;
   registry?: Registry;
   fallbackModel?: (agentId: string) => string | undefined;
+  limitResetAt?: (adapterId: string) => string | undefined;
 }
 
 function buildOrchestrator(opts: BuildOptions = {}): {
@@ -121,6 +122,7 @@ function buildOrchestrator(opts: BuildOptions = {}): {
       ...(opts.fallbackModel !== undefined
         ? { fallbackModel: opts.fallbackModel }
         : {}),
+      ...(opts.limitResetAt !== undefined ? { limitResetAt: opts.limitResetAt } : {}),
     },
   );
   return { orchestrator, registry };
@@ -536,6 +538,85 @@ describe('Orchestrator.runSteps — agent fallback', () => {
     expect(fallback).toMatchObject({
       handoff: { fromAgentId: 'opencode', fromAgent: 'OpenCode', toAgentId: 'codex', toAgent: 'Codex CLI' },
     });
+  });
+
+  it('never re-points a step to a custom ACP profile or a capability flagged fallbackTarget: false', async () => {
+    const opencode = makeFakeAdapter({
+      record: { id: 'opencode', name: 'OpenCode', capabilities: [agentCapability('opencode')] },
+      script: { result: { status: 'failed', error: 'You have hit your usage limit' } },
+    });
+    const custom = makeFakeAdapter({
+      record: { id: 'acp-1234', name: 'My ACP', capabilities: [agentCapability('acp-1234')] },
+      script: { result: { status: 'succeeded' } },
+    });
+    const flagged = makeFakeAdapter({
+      record: { id: 'pinned', name: 'Pinned', capabilities: [{ ...agentCapability('pinned'), fallbackTarget: false }] },
+      script: { result: { status: 'succeeded' } },
+    });
+    const registry = new Registry();
+    registry.register(opencode);
+    registry.register(custom);
+    registry.register(flagged);
+    const { orchestrator } = buildOrchestrator({ registry, maxStepRetries: 0 });
+    const task = await orchestrator.createTask({ workspaceId, objective: 'do the thing' });
+    await orchestrator.beginExecution(task.id, {
+      steps: [{ id: 'step-1', description: 'Fulfill the objective', requiredCapability: 'objective.fulfill.opencode' }],
+    });
+
+    await orchestrator.runSteps(task.id);
+
+    expect(custom.calls.started).toHaveLength(0);
+    expect(flagged.calls.started).toHaveLength(0);
+    expect(audit.list().filter((event) => event.action === 'task.step.agent_fallback')).toHaveLength(0);
+  });
+
+  it('parks a quota-exhausted step with no fallback until the known reset', async () => {
+    const opencode = makeFakeAdapter({
+      record: { id: 'opencode', name: 'OpenCode', capabilities: [agentCapability('opencode')] },
+      script: { result: { status: 'failed', error: 'You have hit your usage limit' } },
+    });
+    const registry = new Registry();
+    registry.register(opencode);
+    const resetsAt = '2099-01-01T00:00:00.000Z';
+    const asked: string[] = [];
+    const { orchestrator } = buildOrchestrator({
+      registry, maxStepRetries: 0,
+      limitResetAt: (adapterId) => { asked.push(adapterId); return resetsAt; },
+    });
+    const task = await orchestrator.createTask({ workspaceId, objective: 'do the thing' });
+    await orchestrator.beginExecution(task.id, {
+      steps: [{ id: 'step-1', description: 'Fulfill the objective', requiredCapability: 'objective.fulfill.opencode' }],
+    });
+
+    const result = await orchestrator.runSteps(task.id);
+
+    expect(asked).toEqual(['opencode']);
+    expect(result).toEqual({ outcome: 'waiting_for_limit', state: 'RECOVERABLE_INTERRUPTION' });
+    expect(taskState(task.id)).toBe('RECOVERABLE_INTERRUPTION');
+    expect(stepStatuses(task.id)).toEqual(['pending']);
+    const last = store.db.prepare("SELECT payload FROM task_events WHERE task_id = ? AND kind = 'transition' ORDER BY rowid DESC LIMIT 1")
+      .get(task.id) as { payload: string };
+    expect(JSON.parse(last.payload)).toMatchObject({ to: 'RECOVERABLE_INTERRUPTION', reason: 'usage-limit', adapterId: 'opencode', resetsAt });
+    expect(orchestrator.getTask(task.id)?.recommendedNextAction).toContain('usage limit');
+  });
+
+  it('fails a quota-exhausted step as before when the reset time is unknown', async () => {
+    const opencode = makeFakeAdapter({
+      record: { id: 'opencode', name: 'OpenCode', capabilities: [agentCapability('opencode')] },
+      script: { result: { status: 'failed', error: 'You have hit your usage limit' } },
+    });
+    const registry = new Registry();
+    registry.register(opencode);
+    const { orchestrator } = buildOrchestrator({ registry, maxStepRetries: 0, limitResetAt: () => undefined });
+    const task = await orchestrator.createTask({ workspaceId, objective: 'do the thing' });
+    await orchestrator.beginExecution(task.id, {
+      steps: [{ id: 'step-1', description: 'Fulfill the objective', requiredCapability: 'objective.fulfill.opencode' }],
+    });
+
+    const result = await orchestrator.runSteps(task.id);
+
+    expect(result.outcome).toBe('failed_to_verifying');
+    expect(stepStatuses(task.id)).toEqual(['failed']);
   });
 
   it('still falls back to the next CLI when the user chose the model, with the reason recorded', async () => {

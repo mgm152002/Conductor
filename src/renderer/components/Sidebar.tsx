@@ -1,3 +1,6 @@
+import { usePreferences } from '../stores/preferences';
+import { OrganizationBar,ThreadPreview,ThreadTools,moveBefore,sections,useOrganization } from './threads/Organization';
+import { droppedFiles } from './chat/drafting';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import type { ChatSpace, ChatThread } from '@shared/chat-contract';
@@ -5,7 +8,7 @@ import { GENERAL_WORKSPACE_ID, type Task, type Workspace } from '@shared/domain'
 import { useApprovalStore, useQuestionStore, useTaskStore, useThreadTierStore, useUiStore, useWorkspaceStore } from '../stores';
 import { useThreadNavigation } from '../hooks/useThreadNavigation';
 import { pickFocusedTask } from './workspace/useFocusedTask';
-import { threadStatus, threadTitle } from '../lib/thread-status';
+import { isWorkingState, threadStatus, threadTitle } from '../lib/thread-status';
 import { groupThreads, threadKey, type ThreadView } from '../lib/threads';
 import {
   classifyThreadTier, formatSnoozeCountdown, groupThreadsByTier, nextSnoozeWakeAt,
@@ -19,7 +22,6 @@ import {
   ArrowLeftIcon, ArrowRightIcon, MessageIcon, PanelLeftIcon, PencilIcon, PhoneIcon, PlugIcon, PlusIcon, PullRequestIcon, IssueIcon, RotateIcon, SearchIcon,
   ServerIcon, SettingsIcon, SparklesIcon, SquarePenIcon, TerminalIcon, TrashIcon, UsageIcon, XIcon,
 } from './ui/icons';
-import { isTerminalTask } from '../stores/task-store';
 import { SIDEBAR_ICON, SIDEBAR_ROW } from './ui/sidebar-styles';
 import { SuggestionsInbox } from './suggestions/SuggestionsInbox';
 import { PhoneControlDialog } from './phone/PhoneControlDialog';
@@ -37,6 +39,11 @@ import { RenameChatDialog } from './threads/RenameChatDialog';
 import { DeleteSpaceDialog, SpaceNameDialog } from './threads/SpaceDialogs';
 import { RenameThreadDialog } from './threads/RenameThreadDialog';
 import { useChatStore } from '../stores/chat-store';
+import { Archive, Star } from 'lucide-react';
+import { archiveProject, toggleFavoriteProject, usePickerProjects } from '../hooks/useProjectPicker';
+import { useDelegatedChildKeys } from '../hooks/useDelegations';
+import { isMessageKey, useT } from '../lib/i18n';
+import { formatDateTime } from '../lib/time';
 
 // The app sidebar. In Work it lists every project's threads in one list sorted
 // into tiers, each row led by its project badge; in Chat it lists spaces and personal chats. Each
@@ -78,6 +85,9 @@ const ThreadRow = memo(function ThreadRow({ thread, project, selected, pendingAp
   onSnooze: (thread: ThreadView) => void;
   onClearTier: (threadKey: string) => void;
 }): React.JSX.Element {
+  const org=useOrganization();
+  const t=useT();
+  const twoLines=usePreferences(s=>s.twoLines);
   const task = thread.latest;
   const prNumber = thread.root.prNumber ?? prNumberFromUrl(thread.root.prUrl);
   const snoozeCountdown = snoozedUntil !== undefined ? formatSnoozeCountdown(snoozedUntil) : null;
@@ -87,17 +97,30 @@ const ThreadRow = memo(function ThreadRow({ thread, project, selected, pendingAp
     ? ATTENTION_PILL_CLASSES[tierInfo.attentionReason]
     : undefined;
   const showPill = attentionPill !== undefined || tierInfo.tier === 'snoozed' || status.active || task.state === 'FAILED';
-  const statusLabel = tierInfo.tier === 'needs-attention' ? tierInfo.attentionLabel : tierInfo.tier === 'snoozed' ? 'Snoozed' : status.label;
+  const statusLabel = tierInfo.tier === 'needs-attention' ? tierInfo.attentionLabel : tierInfo.tier === 'snoozed' ? t('tier.snoozed') : status.label;
   return (
-    <li
+    <li draggable data-thread={thread.key}
+      onDragStart={e=>{e.dataTransfer.setData('application/x-work-thread',thread.key);e.dataTransfer.setData('text/plain','conductor://thread/'+thread.key);}}
+      onDragOver={e=>{if(e.dataTransfer.types.includes('Files')||e.dataTransfer.types.includes('application/x-work-thread'))e.preventDefault();}}
+      onDrop={e=>{
+        e.preventDefault();
+        if(e.dataTransfer.files.length){
+          const files=Array.from(e.dataTransfer.files);
+          if(selected)document.dispatchEvent(new CustomEvent('conductor:insert',{detail:{text:'',files}}));
+          else{droppedFiles.set(thread.key,files);onOpen(thread,tierInfo);}
+        }else moveBefore(e.dataTransfer.getData('application/x-work-thread'),thread.key,Array.from(document.querySelectorAll<HTMLElement>('[data-thread]')).map(el=>el.dataset.thread!));
+      }}
       className={cn(
         'group/thread relative flex items-center rounded-[var(--control-radius)] transition-colors',
         'focus-within:bg-sidebar-row-hover',
         selected ? 'bg-sidebar-row-active text-sidebar-foreground' : 'text-sidebar-foreground/85 hover:bg-sidebar-row-hover hover:text-sidebar-foreground',
       )}
     >
+      <ThreadPreview thread={thread}/>
+      {org.selecting&&<input type="checkbox" aria-label={'Select '+title} checked={org.selected.includes(thread.key)} onChange={e=>useOrganization.setState({selected:e.target.checked?[...org.selected,thread.key]:org.selected.filter(k=>k!==thread.key)})}/>}
       <button
         type="button"
+        style={twoLines?{height:46}:undefined}
         onClick={() => { onOpen(thread, tierInfo); }}
         aria-current={selected ? 'page' : undefined}
         title={thread.root.objective}
@@ -128,9 +151,9 @@ const ThreadRow = memo(function ThreadRow({ thread, project, selected, pendingAp
           />
         )}
         {/* Thread row: one line, the title and its age (or status) at the right. */}
-        <span className={cn('min-w-0 flex-1 truncate text-sm', selected && 'font-medium')}>{title}</span>
+        <span className={cn('min-w-0 flex-1 truncate text-sm', selected && 'font-medium')}>{title}{twoLines&&<span className="block truncate text-[11px] font-normal text-muted-foreground">{project?.name} · {task.objective}</span>}</span>
         <span className={cn('flex shrink-0 items-center gap-1.5 text-xs text-sidebar-muted-foreground tabular-nums transition-opacity group-hover/thread:opacity-0 group-focus-within/thread:opacity-0', thread.root.prUrl !== undefined && 'pe-5')}
-          title={`${thread.tasks.length > 1 ? `${thread.tasks.length} messages · ` : ''}${tierInfo.tier === 'snoozed' && snoozedUntil !== undefined ? `wakes ${new Date(snoozedUntil).toLocaleString()}` : new Date(task.updatedAt).toLocaleString()}`}>
+          title={`${thread.tasks.length > 1 ? `${thread.tasks.length} messages · ` : ''}${tierInfo.tier === 'snoozed' && snoozedUntil !== undefined ? `wakes ${formatDateTime(snoozedUntil)}` : formatDateTime(task.updatedAt)}`}>
           {showPill ? <span className={cn('font-medium', attentionPill?.text ?? status.colorClass)}>{tierInfo.tier === 'snoozed' ? `wakes${snoozeCountdown !== null ? ` ${snoozeCountdown}` : ''}` : statusLabel}</span> : <span>{compactAge(task.updatedAt)}</span>}
         </span>
       </button>
@@ -152,12 +175,13 @@ const ThreadRow = memo(function ThreadRow({ thread, project, selected, pendingAp
           shifts or truncates further when they appear. */}
       {/* Centred in the one-line row, over the age, on the row's own hover colour. */}
       <span className={cn('pointer-events-none absolute inset-y-0 right-1 my-auto flex h-6 items-center gap-0.5 rounded-md ps-1 opacity-0 transition-opacity group-hover/thread:pointer-events-auto group-hover/thread:opacity-100 group-focus-within/thread:pointer-events-auto group-focus-within/thread:opacity-100', selected ? 'bg-sidebar-row-active' : 'bg-sidebar-row-hover')}>
+        <ThreadTools id={thread.key}/>
         {tierInfo.tier !== 'settled' ? (
           <button
             type="button"
             onClick={() => { onMarkSettled(thread); }}
             aria-label={`Mark thread as settled: ${title}`}
-            title="Mark as settled"
+            title={t('thread.markSettled')}
             className="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring"
           >
             <CheckIcon size={12} />
@@ -168,7 +192,7 @@ const ThreadRow = memo(function ThreadRow({ thread, project, selected, pendingAp
             type="button"
             onClick={() => { onClearTier(thread.key); }}
             aria-label={tierInfo.tier === 'snoozed' ? `Wake thread: ${title}` : `Move thread back to Needs attention: ${title}`}
-            title={tierInfo.tier === 'snoozed' ? 'Wake now' : 'Move back to Needs attention'}
+            title={tierInfo.tier === 'snoozed' ? t('thread.wake') : t('thread.unsettle')}
             className="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring"
           >
             <RotateIcon size={12} />
@@ -178,7 +202,7 @@ const ThreadRow = memo(function ThreadRow({ thread, project, selected, pendingAp
             type="button"
             onClick={() => { onSnooze(thread); }}
             aria-label={`Snooze thread: ${title}`}
-            title="Snooze — choose when it wakes up"
+            title={t('thread.snooze')}
             className="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring"
           >
             <ClockIcon size={12} />
@@ -188,7 +212,7 @@ const ThreadRow = memo(function ThreadRow({ thread, project, selected, pendingAp
           type="button"
           onClick={() => { onRename(thread); }}
           aria-label={`Rename thread: ${title}`}
-          title="Rename thread"
+          title={t('thread.rename')}
           className="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring"
         >
           <PencilIcon size={12} />
@@ -197,7 +221,7 @@ const ThreadRow = memo(function ThreadRow({ thread, project, selected, pendingAp
           type="button"
           onClick={() => { onDelete(thread); }}
           aria-label={`Delete thread: ${threadTitle(thread.root)}`}
-          title="Delete thread"
+          title={t('thread.delete')}
           className="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-destructive-foreground focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring"
         >
           <TrashIcon size={12} />
@@ -225,6 +249,8 @@ function WorkThreads({ project, projects, active, tasks, focusedKey, pendingTask
   onNavigate?: (() => void) | undefined;
 }): React.JSX.Element {
   const tierPrefs = useThreadTierStore((s) => s.prefs);
+  const t = useT();
+  const favorite = usePreferences((s) => project !== null && s.favorites.includes(project.id));
   const { openThread, newThread } = useThreadNavigation();
   const navigate = useNavigate();
   const handleOpenThread = useCallback((thread: ThreadView, tierInfo: ThreadTierInfo) => {
@@ -283,7 +309,9 @@ function WorkThreads({ project, projects, active, tasks, focusedKey, pendingTask
     return () => { window.clearInterval(timer); };
   }, []);
   const allThreads = useMemo(() => groupThreads(tasks), [tasks]);
-  const threads = query === '' ? allThreads : allThreads.filter((t) => threadTitle(t.root).toLowerCase().includes(query));
+  const organization=useOrganization();
+  const threads=useMemo(()=>allThreads.filter(t=>organization.archive===organization.archived.includes(t.key)&&(!query||threadTitle(t.root).toLowerCase().includes(query))),[allThreads,organization.archived,organization.archive,query]);
+  const [folded,fold]=useState<Record<string,boolean>>({});
   const signalsFor = (thread: ThreadView): ThreadTierSignals => ({
     hasPendingApproval: thread.tasks.some((task) => pendingTaskIds.has(task.id)),
     hasPendingQuestion: thread.tasks.some((task) => pendingQuestionTaskIds.has(task.id)),
@@ -390,10 +418,29 @@ function WorkThreads({ project, projects, active, tasks, focusedKey, pendingTask
           type="button"
           onClick={() => { void newThread(project.id); }}
           aria-label={`New thread in ${project.name}`}
-          title="New thread"
+          title={t('nav.newThread')}
           className="hidden size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground group-focus-within:flex group-hover:flex hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:outline-ring"
         >
           <SquarePenIcon size={13} />
+        </button>
+        <button
+          type="button"
+          onClick={() => { toggleFavoriteProject(project.id); }}
+          aria-pressed={favorite}
+          aria-label={`${favorite ? t('project.unfavorite') : t('project.favorite')}: ${project.name}`}
+          title={favorite ? t('project.unfavorite') : t('project.favorite')}
+          className={cn('size-6 shrink-0 cursor-pointer items-center justify-center rounded-md hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:flex focus-visible:outline-2 focus-visible:outline-ring', favorite ? 'flex text-amber-500' : 'hidden text-sidebar-muted-foreground group-focus-within:flex group-hover:flex')}
+        >
+          <Star size={13} className={cn(favorite && 'fill-current')} />
+        </button>
+        <button
+          type="button"
+          onClick={() => { archiveProject(project.id); onClearProject(); }}
+          aria-label={`${t('project.archive')}: ${project.name}`}
+          title={t('project.archive')}
+          className="hidden size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground group-focus-within:flex group-hover:flex hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:outline-ring"
+        >
+          <Archive size={13} />
         </button>
         <button
           type="button"
@@ -417,7 +464,7 @@ function WorkThreads({ project, projects, active, tasks, focusedKey, pendingTask
           type="button"
           onClick={onClearProject}
           aria-label="Show threads from every project"
-          title="Show every project"
+          title={t('sidebar.showEveryProject')}
           className="flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:outline-ring"
         >
           <XIcon size={13} />
@@ -436,25 +483,31 @@ function WorkThreads({ project, projects, active, tasks, focusedKey, pendingTask
           onSnooze={(until) => { useThreadTierStore.getState().snooze(snoozingThread.key, snoozingThread.latest.updatedAt, until); }}
         />
       ) : null}
+      <OrganizationBar threads={threads}/>
       {threads.length === 0 ? (
-          <p className="px-2.5 py-1 text-xs text-sidebar-muted-foreground">{query !== '' ? 'No matching threads' : 'No threads yet'}</p>
+          <p className="px-2.5 py-1 text-xs text-sidebar-muted-foreground">{query !== '' ? t('sidebar.noMatchingThreads') : t('sidebar.noThreads')}</p>
         ) : (
           <div className="flex flex-col gap-1 pb-1">
-            {tierGroups.map((group) => {
+            {sections(organization,tierGroups,id=>projects.get(id)?.name??"No project").map((group) => {
               const isAttention = group.id === 'needs-attention';
               const containsFocused = focusedKey !== null && group.threads.some((thread) => thread.key === focusedKey);
               // Base state: the tier holding the open thread is revealed so it
               // stays visible. A manual header click overrides that either
               // way, so every section — focused or not — collapses and expands
               // when clicked. Search forces sections open so matches show.
-              const tierCollapsed = query === '' && (tierOverrides[group.id] ?? (!containsFocused && collapsedTiers[group.id] === true));
+              const custom=organization.mode!=='Status'||group.id==='pinned';
+              const tier=group.id as ThreadTierId;
+              // Tier and Pinned headings are translated; project / group names are the user's own.
+              const labelKey=group.id==='pinned'?'sidebar.pinned':`tier.${group.id}`;
+              const label=organization.mode==='Status'||group.id==='pinned'?(isMessageKey(labelKey)?t(labelKey):group.label):group.label;
+              const tierCollapsed = query === '' && (custom?folded[group.id]===true:(tierOverrides[tier] ?? (!containsFocused && collapsedTiers[tier] === true)));
               return (
-                <section key={group.id} aria-label={`${group.label} threads${scope}`} className="flex flex-col">
+                <section key={group.id} aria-label={`${label} threads${scope}`} className="flex flex-col">
                   <button
                     type="button"
-                    onClick={() => { setTierOverrides((current) => ({ ...current, [group.id]: !tierCollapsed })); }}
+                    onClick={() => { if(custom)fold({...folded,[group.id]:!tierCollapsed});else setTierOverrides((current) => ({ ...current, [group.id]: !tierCollapsed })); }}
                     aria-expanded={!tierCollapsed}
-                    aria-label={`${group.label} threads${scope}`}
+                    aria-label={`${label} threads${scope}`}
                     className={cn(
                       // Section heading: "Settled   9 ⌄".
                       'flex h-8 w-full cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-left text-sm focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring',
@@ -462,7 +515,7 @@ function WorkThreads({ project, projects, active, tasks, focusedKey, pendingTask
                     )}
                   >
                     {isAttention ? <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-amber-500 dark:bg-amber-300/90" /> : null}
-                    <span className="flex-1">{group.label}</span>
+                    <span className="flex-1">{label}</span>
                     <span className="text-xs tabular-nums">{group.threads.length}</span>
                     <ChevronDownIcon size={13} className={cn('shrink-0 transition-transform duration-150', tierCollapsed && '-rotate-90')} />
                   </button>
@@ -506,6 +559,7 @@ const UNGROUPED_DROP_TARGET = '__ungrouped__';
 
 function ChatHistory({ query = '', onNavigate }: { query?: string; onNavigate?: (() => void) | undefined }): React.JSX.Element {
   const allThreads = useChatStore((state) => state.threads);
+  const t = useT();
   const spaces = useChatStore((state) => state.spaces);
   const threads = query === '' ? allThreads : allThreads.filter((t) => t.title.toLowerCase().includes(query));
   const selectedId = useChatStore((state) => state.selectedId);
@@ -620,8 +674,8 @@ function ChatHistory({ query = '', onNavigate }: { query?: string; onNavigate?: 
   const ungrouped = threads.filter((thread) => !thread.spaceId || !spaceIds.has(thread.spaceId));
   return <>
     <div className="flex h-7 items-center justify-between px-1.5">
-      <h2 className="text-2xs font-semibold text-sidebar-muted-foreground">Spaces</h2>
-      <button type="button" onClick={() => { setCreatingSpace(true); }} aria-label="New space" title="New space — group chats that share context" className="flex size-6 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:outline-ring">
+      <h2 className="text-2xs font-semibold text-sidebar-muted-foreground">{t('sidebar.spaces')}</h2>
+      <button type="button" onClick={() => { setCreatingSpace(true); }} aria-label={t('sidebar.newSpace')} title="New space — group chats that share context" className="flex size-6 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:outline-ring">
         <PlusIcon size={14} />
       </button>
     </div>
@@ -676,10 +730,10 @@ function ChatHistory({ query = '', onNavigate }: { query?: string; onNavigate?: 
       onDrop={(event) => { if (acceptsUngrouped) onDropTarget(event, null); }}
       className={cn('rounded-md transition-colors', dropTarget === UNGROUPED_DROP_TARGET && 'bg-sidebar-row-hover ring-1 ring-ring/60 ring-inset')}
     >
-      <h2 className="flex h-7 items-center px-1.5 pt-1 text-2xs font-semibold text-sidebar-muted-foreground">Chats</h2>
+      <h2 className="flex h-7 items-center px-1.5 pt-1 text-2xs font-semibold text-sidebar-muted-foreground">{t('sidebar.chats')}</h2>
       {acceptsUngrouped ? <p className="px-2 pb-1 text-2xs text-sidebar-muted-foreground">{dropTarget === UNGROUPED_DROP_TARGET ? 'Drop to remove from its space — its context will no longer be shared' : 'Drag a chat here to remove it from its space'}</p> : null}
       {error ? <p role="alert" className="px-2 text-xs text-destructive-foreground">{error} <button type="button" className="underline" onClick={load}>Retry</button></p> : null}
-      {threads.length === 0 ? <p className="px-2 py-2 text-xs text-sidebar-muted-foreground">No chats yet.</p> : ungrouped.length === 0 && spaces.length > 0 ? <p className="px-2 py-2 text-xs text-sidebar-muted-foreground">All chats are in spaces.</p> : <ul className="flex flex-col gap-px">{ungrouped.map(renderThread)}</ul>}
+      {threads.length === 0 ? <p className="px-2 py-2 text-xs text-sidebar-muted-foreground">{t('sidebar.noChats')}</p> : ungrouped.length === 0 && spaces.length > 0 ? <p className="px-2 py-2 text-xs text-sidebar-muted-foreground">All chats are in spaces.</p> : <ul className="flex flex-col gap-px">{ungrouped.map(renderThread)}</ul>}
     </div>
     {deletingThread !== null ? <DeleteChatDialog thread={deletingThread} open onClose={closeDelete} /> : null}
     {renamingThread !== null ? <RenameChatDialog key={renamingThread.id} thread={renamingThread} open onClose={() => { setRenamingThread(null); }} /> : null}
@@ -691,12 +745,12 @@ function ChatHistory({ query = '', onNavigate }: { query?: string; onNavigate?: 
 }
 
 const MORE = [
-  { to: '/projects', label: 'Projects', Icon: FolderIcon },
-  { to: '/active-tasks', label: 'Tasks', Icon: ListChecksIcon },
-  { to: '/memory', label: 'Memory', Icon: BrainIcon },
-  { to: '/connected-apps', label: 'Connections', Icon: PlugIcon },
-  { to: '/usage', label: 'Usage', Icon: UsageIcon },
-  { to: '/learning', label: 'Learning', Icon: GradCapIcon },
+  { to: '/projects', label: 'nav.projects', Icon: FolderIcon },
+  { to: '/active-tasks', label: 'nav.tasks', Icon: ListChecksIcon },
+  { to: '/memory', label: 'nav.memory', Icon: BrainIcon },
+  { to: '/connected-apps', label: 'nav.connections', Icon: PlugIcon },
+  { to: '/usage', label: 'nav.usage', Icon: UsageIcon },
+  { to: '/learning', label: 'nav.learning', Icon: GradCapIcon },
 ] as const;
 
 /**
@@ -705,8 +759,10 @@ const MORE = [
  * spaces in Chat, agents and flows in Agents), the other destinations and
  * Settings at the bottom. ⌘B hides it.
  */
-export function Sidebar({ onNavigate }: { onNavigate?: () => void } = {}): React.JSX.Element {
-  const workspaces = useWorkspaceStore((s) => s.workspaces);
+export function Sidebar({ onNavigate,width=256 }: { onNavigate?: () => void;width?:number } = {}): React.JSX.Element {
+  // Archived projects (and so their threads) are left out; favorites first.
+  const workspaces = usePickerProjects();
+  const t = useT();
   const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
   const tasks = useTaskStore((s) => s.tasks);
   const focusedTaskId = useTaskStore((s) => s.focusedTaskId);
@@ -730,13 +786,15 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void } = {}): React
 
   const workProjectId = useUiStore((s) => s.workProject);
   const setWorkProject = useUiStore((s) => s.setWorkProject);
+  const delegatedChildren = useDelegatedChildKeys();
   const projectsById = useMemo(() => new Map(workspaces.map((project) => [project.id, project])), [workspaces]);
   const workProject = workProjectId !== null ? projectsById.get(workProjectId) ?? null : null;
   // Every project's threads in one list, newest first; a project filter narrows it.
+  // Delegated child threads stay nested inside their parent's Subagents panel.
   const workTasks = useMemo(() => Object.values(tasks)
-    .filter((task) => (projectsById.has(task.workspaceId) || task.workspaceId === GENERAL_WORKSPACE_ID) && (workProject === null || task.workspaceId === workProject.id))
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id)), [tasks, projectsById, workProject]);
-  const running = useMemo(() => Object.values(tasks).filter((task) => !isTerminalTask(task)).length, [tasks]);
+    .filter((task) => !delegatedChildren.has(threadKey(task)) && (projectsById.has(task.workspaceId) || task.workspaceId === GENERAL_WORKSPACE_ID) && (workProject === null || task.workspaceId === workProject.id))
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id)), [tasks, projectsById, workProject, delegatedChildren]);
+  const running = useMemo(() => Object.values(tasks).filter((task) => isWorkingState(task.state) || task.state === 'WAITING_FOR_APPROVAL').length, [tasks]);
 
   const pendingTaskIds = useMemo(() => new Set(pending.map((request) => request.taskId)), [pending]);
   const pendingQuestionTaskIds = useMemo(() => new Set(pendingQuestions.map((request) => request.taskId)), [pendingQuestions]);
@@ -749,28 +807,28 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void } = {}): React
   const openWork = (): void => { void newThread(); onNavigate?.(); };
 
   return (
-    <nav aria-label="Primary" className="flex h-full w-64 shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground">
+    <nav aria-label="Primary" style={{width}} className="flex h-full shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground">
       {/* Sidebar header: the toggle, the app name and history arrows, clear of the traffic lights. */}
       <div className="app-drag flex h-[52px] shrink-0 items-center gap-1 pr-1.5 pl-[78px]">
-        <button type="button" onClick={() => { setPanelCollapsed(true); }} aria-label="Hide sidebar" title="Hide sidebar (⌘B)" className={cn(SIDEBAR_ICON, 'size-7')}><PanelLeftIcon /></button>
+        <button type="button" onClick={() => { setPanelCollapsed(true); }} aria-label={t('nav.hideSidebar')} title={`${t('nav.hideSidebar')} (⌘B)`} className={cn(SIDEBAR_ICON, 'size-7')}><PanelLeftIcon /></button>
         <button type="button" onClick={openChat} className="ml-0.5 flex h-7 min-w-max shrink-0 items-center rounded-md px-1 text-sm font-medium tracking-tight text-foreground outline-hidden focus-visible:ring-2 focus-visible:ring-ring">Conductor</button>
-        <button type="button" onClick={() => { navigate(-1); }} aria-label="Back" title="Back (⌘[)" className={cn(SIDEBAR_ICON, 'size-7 [&>svg]:size-3.5')}><ArrowLeftIcon /></button>
-        <button type="button" onClick={() => { navigate(1); }} aria-label="Forward" title="Forward (⌘])" className={cn(SIDEBAR_ICON, 'size-7 [&>svg]:size-3.5')}><ArrowRightIcon /></button>
+        <button type="button" onClick={() => { navigate(-1); }} aria-label={t('nav.back')} title={`${t('nav.back')} (⌘[)`} className={cn(SIDEBAR_ICON, 'size-7 [&>svg]:size-3.5')}><ArrowLeftIcon /></button>
+        <button type="button" onClick={() => { navigate(1); }} aria-label={t('nav.forward')} title={`${t('nav.forward')} (⌘])`} className={cn(SIDEBAR_ICON, 'size-7 [&>svg]:size-3.5')}><ArrowRightIcon /></button>
       </div>
 
       <div className="flex shrink-0 flex-col gap-0.5 px-2 pb-2">
         <div className="flex items-center gap-0.5">
-          <button type="button" onClick={() => { setPaletteOpen(true); }} title="Search (⌘K)" className={cn(SIDEBAR_ROW, 'min-w-0 flex-1')}><SearchIcon /><span>Search</span></button>
+          <button type="button" onClick={() => { setPaletteOpen(true); }} title={`${t('nav.search')} (⌘K)`} className={cn(SIDEBAR_ROW, 'min-w-0 flex-1')}><SearchIcon /><span>{t('nav.search')}</span></button>
           <SuggestionsInbox />
-          {onWork ? <button type="button" onClick={() => { setAddProjectOpen(true); }} aria-label="Add project" title="Add project" className={SIDEBAR_ICON}><FolderPlusIcon /></button> : null}
-          <button type="button" onClick={onHome ? openChat : openWork} aria-label={onHome ? 'New chat' : 'New thread'} title={`${onHome ? 'New chat' : 'New thread'} (⌘N)`} className={SIDEBAR_ICON}><SquarePenIcon /></button>
+          {onWork ? <button type="button" onClick={() => { setAddProjectOpen(true); }} aria-label={t('nav.addProject')} title={t('nav.addProject')} className={SIDEBAR_ICON}><FolderPlusIcon /></button> : null}
+          <button type="button" onClick={onHome ? openChat : openWork} aria-label={onHome ? t('nav.newChat') : t('nav.newThread')} title={`${onHome ? t('nav.newChat') : t('nav.newThread')} (⌘N)`} className={SIDEBAR_ICON}><SquarePenIcon /></button>
         </div>
-        <button type="button" onClick={openChat} aria-current={onHome ? 'page' : undefined} className={SIDEBAR_ROW}><MessageIcon /><span>Chat</span></button>
+        <button type="button" onClick={openChat} aria-current={onHome ? 'page' : undefined} className={SIDEBAR_ROW}><MessageIcon /><span>{t('nav.chat')}</span></button>
         <button type="button" onClick={openWork} aria-current={onWork ? 'page' : undefined} className={SIDEBAR_ROW}>
-          <TerminalIcon /><span className="flex-1">Work</span>
-          {attention > 0 ? <span title={`${attention} waiting on you`} className="rounded-sm bg-warning/8 px-1 text-xs font-medium text-warning tabular-nums dark:bg-warning/16">{attention}</span> : null}
+          <TerminalIcon /><span className="flex-1">{t('nav.work')}</span>
+          {attention > 0 ? <span title={t('sidebar.waitingOnYou', { count: attention })} className="rounded-sm bg-warning/8 px-1 text-xs font-medium text-warning tabular-nums dark:bg-warning/16">{attention}</span> : null}
         </button>
-        <button type="button" onClick={() => { navigate('/agents'); onNavigate?.(); }} aria-current={onAgents ? 'page' : undefined} className={SIDEBAR_ROW}><SparklesIcon /><span>Agents</span></button>
+        <button type="button" onClick={() => { navigate('/agents'); onNavigate?.(); }} aria-current={onAgents ? 'page' : undefined} className={SIDEBAR_ROW}><SparklesIcon /><span>{t('nav.agents')}</span></button>
       </div>
 
       {onAgents ? (
@@ -778,19 +836,19 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void } = {}): React
       ) : (
         <div className="flex min-h-0 flex-1 flex-col border-t border-sidebar-border">
           <div className="side-label mt-1.5 px-2">
-            <span className="flex-1 pl-2">{onHome ? 'Chats' : 'Threads'}</span>
+            <span className="flex-1 pl-2">{onHome ? t('sidebar.chats') : t('sidebar.threads')}</span>
             {!onHome && workspaces.length > 1 ? (
               <MenuSelect
-                label="Show threads from"
-                title="Show threads from"
+                label={t('sidebar.showThreadsFrom')}
+                title={t('sidebar.showThreadsFrom')}
                 value={workProject?.id ?? ''}
                 onChange={(value) => { setWorkProject(value === '' ? null : value); }}
-                options={[{ value: '', label: 'All projects' }, ...workspaces.map((project) => ({ value: project.id, label: project.name, mark: <EntityIcon icon={project.icon ?? null} name={project.name} kind="project" size={16} /> }))]}
+                options={[{ value: '', label: t('sidebar.allProjects') }, ...workspaces.map((project) => ({ value: project.id, label: project.name, mark: <EntityIcon icon={project.icon ?? null} name={project.name} kind="project" size={16} /> }))]}
                 className="max-w-32"
               />
             ) : null}
-            {!onHome ? <button type="button" onClick={() => { setAddProjectOpen(true); }} aria-label="Add project" title="Add project" className="side-icon"><FolderPlusIcon size={14} /></button> : null}
-            <button type="button" onClick={onHome ? openChat : openWork} aria-label={onHome ? 'New chat' : 'New thread'} title={`${onHome ? 'New chat' : 'New thread'} (⌘N)`} className="side-icon mr-1"><SquarePenIcon size={14} /></button>
+            {!onHome ? <button type="button" onClick={() => { setAddProjectOpen(true); }} aria-label={t('nav.addProject')} title={t('nav.addProject')} className="side-icon"><FolderPlusIcon size={14} /></button> : null}
+            <button type="button" onClick={onHome ? openChat : openWork} aria-label={onHome ? t('nav.newChat') : t('nav.newThread')} title={`${onHome ? t('nav.newChat') : t('nav.newThread')} (⌘N)`} className="side-icon mr-1"><SquarePenIcon size={14} /></button>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
             {onHome ? <ChatHistory onNavigate={onNavigate} /> : (
@@ -813,22 +871,22 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void } = {}): React
 
       {/* Host indicator + utility bar along the bottom. */}
       <div className="flex shrink-0 items-center justify-between border-t border-sidebar-border/60 px-2.5 pt-2 pb-0.5">
-        <span className="text-[11px] text-muted-foreground">Host</span>
+        <span className="text-[11px] text-muted-foreground">{t('nav.host')}</span>
         <HostBadge />
       </div>
       <div className="flex shrink-0 items-center justify-between px-2 py-2">
-        <NavLink to="/settings" onClick={onNavigate} aria-label="Settings" title="Settings" className={cn(SIDEBAR_ICON, 'size-6')}><SettingsIcon /></NavLink>
+        <NavLink to="/settings" onClick={onNavigate} aria-label={t('nav.settings')} title={t('nav.settings')} className={cn(SIDEBAR_ICON, 'size-6')}><SettingsIcon /></NavLink>
         {MORE.map(({ to, label, Icon }) => (
-          <NavLink key={to} to={to} onClick={onNavigate} aria-label={label} title={label} aria-current={path === to ? 'page' : undefined} className={cn(SIDEBAR_ICON, 'relative size-6')}>
+          <NavLink key={to} to={to} onClick={onNavigate} aria-label={t(label)} title={t(label)} aria-current={path === to ? 'page' : undefined} className={cn(SIDEBAR_ICON, 'relative size-6')}>
             <Icon />
             {to === '/active-tasks' && running > 0 ? <span className="pointer-events-none absolute -top-px -right-px size-1.5 rounded-full bg-primary ring-2 ring-sidebar" aria-label={`${running} running`} /> : null}
           </NavLink>
         ))}
-        <button type="button" aria-label="Remote Conductor" title="Remote Conductor" onClick={openRemoteDialog} className={cn(SIDEBAR_ICON, 'relative size-6')}>
+        <button type="button" aria-label={t('nav.remote')} title={t('nav.remote')} onClick={openRemoteDialog} className={cn(SIDEBAR_ICON, 'relative size-6')}>
           <ServerIcon />
           {remoteActive ? <span className="pointer-events-none absolute -top-px -right-px size-1.5 rounded-full bg-emerald-500 ring-2 ring-sidebar" aria-label="Connected to remote host" /> : null}
         </button>
-        <button type="button" aria-label="Control on phone" title="Control on phone" onClick={() => { setPhoneOpen(true); }} className={cn(SIDEBAR_ICON, 'size-6')}><PhoneIcon /></button>
+        <button type="button" aria-label={t('nav.phone')} title={t('nav.phone')} onClick={() => { setPhoneOpen(true); }} className={cn(SIDEBAR_ICON, 'size-6')}><PhoneIcon /></button>
       </div>
       {phoneOpen ? <PhoneControlDialog onClose={() => { setPhoneOpen(false); }} /> : null}
     </nav>

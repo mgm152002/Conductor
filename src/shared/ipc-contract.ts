@@ -74,6 +74,7 @@ const RunChoiceSchema = z.object({
 });
 
 export const TaskCreateRequest = z.object({
+  checkoutId:z.string().regex(/^[a-f0-9]{64}$/).optional(),
   /** Omitted = no project: the thread runs in the app's hidden General workspace. */
   workspaceId: z.string().uuid().optional(),
   objective: z.string().trim().min(1).max(10_000),
@@ -90,8 +91,11 @@ export const TaskCreateRequest = z.object({
   sandboxAgentId: z.string().uuid().optional(),
   /** Model and effort for the agent (or planner) and, in plan mode, per sub-agent. Omitted = Auto. */
   runOptions: z.object({
+    startCommit:z.string().regex(/^[a-f0-9]{40}$|^[a-f0-9]{64}$/).optional(),
     main: RunChoiceSchema.optional(),
     agents: z.record(z.string().regex(/^[\w:.-]{1,200}$/), RunChoiceSchema).optional(),
+    /** Per-thread permission mode; capped at the global profile when the run starts. */
+    permissionMode: z.enum(['read_only', 'assisted_execution', 'trusted_automation']).optional(),
   }).optional(),
   /** Ids of attachments already ingested by the main process (max 10). */
   attachmentIds: AttachmentIdsSchema.optional(),
@@ -115,11 +119,22 @@ export const TaskEnqueueRequest = z.object({
   runOptions: z.object({
     main: RunChoiceSchema.optional(),
     agents: z.record(z.string().regex(/^[\w:.-]{1,200}$/), RunChoiceSchema).optional(),
+    /** Per-thread permission mode; capped at the global profile when the run starts. */
+    permissionMode: z.enum(['read_only', 'assisted_execution', 'trusted_automation']).optional(),
   }).optional(),
   attachmentIds: AttachmentIdsSchema.optional(),
 });
 export const TaskQueueListRequest = z.object({ threadId: z.string().uuid() });
+export const TaskQueueEditRequest = z.object({ id:z.uuid(),objective:z.string().trim().min(1).max(10000),sendNow:z.boolean(),attachmentIds:AttachmentIdsSchema.optional() });
 export const TaskQueueCancelRequest = z.object({ id: z.string().uuid() });
+/** Whether a steer would reach the working task's agent mid-turn (no restart). */
+export const TaskSteerSupportRequest = z.object({ taskId: z.string().uuid() });
+/** Suggested next prompt for an idle thread's latest completed task. */
+export const TaskSuggestNextRequest = z.object({ taskId: z.string().uuid() });
+export const DelegationListRequest = z.object({ threadKey: z.string().min(1).max(120) });
+export const DelegationChildKeysRequest = z.object({}).optional();
+export const DelegationSendRequest = z.object({ delegationId: z.string().min(1).max(120), message: z.string().trim().min(1).max(10_000) });
+export const DelegationCancelRequest = z.object({ delegationId: z.string().min(1).max(120) });
 export const TaskGetRequest = z.object({ id: z.string().uuid() });
 export const TaskListActiveRequest = z.void();
 export const ThreadDeleteRequest = z.object({
@@ -209,7 +224,11 @@ export type Appearance = z.infer<typeof AppearanceSchema>;
 // schema used by `withValidation`. Anything not present here is dropped and
 // audited by the router.
 
+import { DESK } from './desk';
+import { CONVERSATION_SCHEMAS } from './conversation';
 export const INVOKE_SCHEMAS = {
+  ...DESK,
+  ...CONVERSATION_SCHEMAS,
   ...GITHUB_SCHEMAS,
   ...UPDATE_SCHEMAS,
   ...CHAT_SCHEMAS,
@@ -231,7 +250,14 @@ export const INVOKE_SCHEMAS = {
   'task.create': TaskCreateRequest,
   'task.enqueue': TaskEnqueueRequest,
   'task.queueList': TaskQueueListRequest,
+  'task.queueEdit': TaskQueueEditRequest,
   'task.queueCancel': TaskQueueCancelRequest,
+  'task.steerSupport': TaskSteerSupportRequest,
+  'task.suggestNext': TaskSuggestNextRequest,
+  'delegation.list': DelegationListRequest,
+  'delegation.childKeys': DelegationChildKeysRequest,
+  'delegation.send': DelegationSendRequest,
+  'delegation.cancel': DelegationCancelRequest,
   'task.cancel': TaskCancelRequest,
   'task.get': TaskGetRequest,
   'task.listActive': TaskListActiveRequest,

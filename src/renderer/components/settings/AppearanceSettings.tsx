@@ -1,3 +1,4 @@
+import { WorkspacePreferences } from './WorkspacePreferences';
 import type { CSSProperties } from 'react';
 import { MoonIcon, SunIcon } from 'lucide-react';
 import { BUILT_IN_THEMES, GRAPHITE_DARK_THEME_COLORS, GRAPHITE_LIGHT_THEME_COLORS, getThemeColorsForAppearance, type ThemeAppearance, type ThemeColors } from '@shared/theme-palettes';
@@ -142,6 +143,7 @@ export function AppearanceSettings(): React.JSX.Element {
           })}
         </div>
       </SettingsSection>
+      <WorkspacePreferences/>
     </>
   );
 }
