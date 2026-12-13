@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -92,7 +93,7 @@ const SSE_HEARTBEAT_MS = 20_000;
 
 /** The Mermaid build the app ships, served to the phone's diagram frames. */
 function mermaidScript(): string | undefined {
-  try { return createRequire(import.meta.url).resolve('mermaid/dist/mermaid.min.js'); } catch { return undefined; }
+  try { return createRequire(globalThis.conductorRuntime ? join(globalThis.conductorRuntime.baseDir, 'package.json') : import.meta.url).resolve('mermaid/dist/mermaid.min.js'); } catch { return undefined; }
 }
 
 export interface PhoneServerDeps {

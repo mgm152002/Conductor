@@ -52,7 +52,7 @@ export async function collectDiagnostics(services: AppServices, health: Record<s
   return {
     createdAt: new Date().toISOString(),
     versions: {
-      conductor: app.getVersion(), electron: process.versions.electron ?? '', chrome: process.versions.chrome ?? '', node: process.versions.node,
+      conductor: globalThis.conductorRuntime?.version ?? app.getVersion(), electron: process.versions.electron ?? '', chrome: process.versions.chrome ?? '', node: process.versions.node,
       os: `${osType()} ${release()}`, arch: arch(), packaged: String(app.isPackaged),
     },
     health,

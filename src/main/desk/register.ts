@@ -232,7 +232,7 @@ export function registerDesk(services:AppServices,getWindows:()=>BrowserWindow[]
   const health=():Record<string,string>=>{
     const mb=(n:number)=>Math.round(n/1048576)+' MB';
     const scalar=(sql:string)=>Number(Object.values(store.db.prepare(sql).get() as Record<string,number>)[0]);
-    return {Conductor:app.getVersion(),Electron:process.versions.electron,Platform:process.platform+' '+process.arch,
+    return {Conductor:globalThis.conductorRuntime?.version ?? app.getVersion(),Electron:process.versions.electron,Platform:process.platform+' '+process.arch,
       'Free memory':mb(freemem())+' / '+mb(totalmem()),'Load averages':loadavg().map(x=>x.toFixed(2)).join(', '),
       Processes:String(app.getAppMetrics().length),'Database size':mb(scalar('PRAGMA page_size')*scalar('PRAGMA page_count')),
       Threads:String(scalar('SELECT count(DISTINCT coalesce(thread_id,id)) FROM tasks'))};

@@ -1,12 +1,11 @@
 import { z } from 'zod';
 
-// In-app updates. Conductor is distributed unsigned (no Apple Developer
-// account), so Squirrel/electron-updater cannot be used: the main process
-// instead fetches the newest GitHub Release DMG itself and swaps the app
-// bundle in place (see main/domain/update-service.ts).
-
+// Compatible releases use signed bundles. Full desktop upgrades use the DMG.
 export interface UpdateStatus {
   currentVersion: string;
+  target?: 'cloud' | 'desktop';
+  kind?: 'patch' | 'full';
+  downloadBytes?: number;
   /** Newest published version, when the check succeeded. */
   latestVersion?: string;
   updateAvailable: boolean;

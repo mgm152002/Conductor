@@ -19,10 +19,16 @@ jobs:
   test-and-lint:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    outputs:
+      kind: ${{ steps.plan.outputs.kind }}
+      base: ${{ steps.plan.outputs.base }}
+      parts: ${{ steps.plan.outputs.parts }}
 
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Set up Node.js
         uses: actions/setup-node@v7
@@ -40,12 +46,58 @@ jobs:
         run: npm run typecheck
 
       - name: Test
-        run: npm test
+        run: |
+          npm test
+          node --test test/update-plan.test.mjs
+
+      - name: Choose compatible update components
+        id: plan
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/update-plan.mjs
+
+  build-patch:
+    needs: test-and-lint
+    if: needs.test-and-lint.outputs.kind == 'patch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Build cumulative desktop and Cloud updates
+        env:
+          UPDATE_BASE: ${{ needs.test-and-lint.outputs.base }}
+          UPDATE_PARTS: ${{ needs.test-and-lint.outputs.parts }}
+        run: node scripts/build-patch.mjs
+      - name: Sign both packages
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          CONDUCTOR_UPDATE_KEY: ${{ secrets.CONDUCTOR_UPDATE_KEY }}
+        run: node scripts/sign-patch.mjs
+      - name: Publish patches without displacing the latest full installer
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" release/*.bin --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" release/*.bin --latest=false --verify-tag \
+              --title "Conductor $GITHUB_REF_NAME" --generate-notes \
+              --notes "Lightweight update for desktop and Cloud. Install through Settings → Updates. New installations should use the latest full DMG."
+          fi
 
   build-macos-dmg:
+    if: needs.test-and-lint.outputs.kind == 'full'
     name: Build macOS DMG
     needs: test-and-lint
-    # Only this job may write: it creates/updates the GitHub Release for v* tags.
+    # Publish the full installer for an incompatible runtime change.
     permissions:
       contents: write
     runs-on: macos-15
@@ -101,10 +153,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          echo '{"format":1}' > release/Conductor-runtime-v1.json
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" release/*.dmg --clobber
+            gh release upload "$GITHUB_REF_NAME" release/*.dmg release/Conductor-runtime-v1.json --clobber
           else
-            gh release create "$GITHUB_REF_NAME" release/*.dmg \
+            gh release create "$GITHUB_REF_NAME" release/*.dmg release/Conductor-runtime-v1.json --latest \
               --title "Conductor $GITHUB_REF_NAME" \
               --generate-notes
           fi

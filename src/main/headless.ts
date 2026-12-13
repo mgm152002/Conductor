@@ -140,7 +140,7 @@ export async function runHeadless(argv: readonly string[] = process.argv.slice(2
 
   const host: BootstrapHost = {
     dataDir: config.dataDir,
-    version: process.env['npm_package_version'] ?? '0.12.0',
+    version: globalThis.conductorRuntime?.version ?? process.env['npm_package_version'] ?? '0.12.0',
     isPackaged: false,
     execPath: process.execPath,
     headless: true,
@@ -237,6 +237,7 @@ export async function runHeadless(argv: readonly string[] = process.argv.slice(2
     }
   };
 
+  globalThis.conductorRuntime?.ready();
   process.once('SIGINT', () => { void shutdownFn(0); });
   process.once('SIGTERM', () => { void shutdownFn(0); });
 

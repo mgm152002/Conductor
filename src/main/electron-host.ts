@@ -7,7 +7,7 @@ import type { BootstrapHost } from './bootstrap';
 export function createElectronHost(): BootstrapHost {
   return {
     dataDir: app.getPath('userData'),
-    version: app.getVersion(),
+    version: globalThis.conductorRuntime?.version ?? app.getVersion(),
     isPackaged: app.isPackaged,
     execPath: app.getPath('exe'),
     ipcMain,

@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { isVersion, MAX_PATCH_BYTES, patchName } from '../updates/payload';
+import type { Runtime } from '../updates/runtime';
 import type { UpdateStatus } from '@shared/update-contract';
 
 // Self-update without a Developer ID. Updates are downloaded by this process
@@ -67,6 +69,7 @@ open "$APP"
 `;
 
 export interface UpdateServiceDeps {
+  runtime?: Runtime;
   currentVersion: string;
   isPackaged: boolean;
   execPath: string;
@@ -85,18 +88,21 @@ export interface UpdateServiceDeps {
 }
 
 export class UpdateService {
-  private release: Release | undefined;
   private installing = false;
 
   constructor(private readonly deps: UpdateServiceDeps) {}
 
   private get http(): typeof fetch { return this.deps.fetch ?? fetch; }
 
-  private blockedReason(): string | undefined {
+  private blockedReason(patch: boolean): string | undefined {
     const managed = this.deps.managedBlockReason?.();
     if (managed !== undefined) return managed;
+    if (this.deps.runtime?.target === 'cloud') {
+      return patch ? undefined : 'This release requires a new runtime. Update the desktop app and re-provision this Cloud host.';
+    }
     if (!this.deps.isPackaged) return 'Updates install only in the packaged app.';
     if ((this.deps.platform ?? process.platform) !== 'darwin') return 'In-app updates are only available on macOS.';
+    if (patch) return undefined;
     const bundle = appBundlePath(this.deps.execPath);
     if (bundle === undefined) return 'Conductor is not running from an app bundle.';
     try { accessSync(dirname(bundle), constants.W_OK); } catch {
@@ -105,37 +111,91 @@ export class UpdateService {
     return undefined;
   }
 
-  async check(): Promise<UpdateStatus> {
-    const res = await this.http(`https://api.github.com/repos/${UPDATE_REPO}/releases/latest`, {
+  private async github(path: string): Promise<Release | Release[]> {
+    const res = await this.http(`https://api.github.com/repos/${UPDATE_REPO}/releases${path}`, {
       headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'conductor-updater' },
       signal: AbortSignal.timeout(15_000),
     });
     if (!res.ok) throw new Error(`Could not check for updates (GitHub returned ${res.status}).`);
-    const release = await res.json() as Release;
-    this.release = release;
+    return await res.json() as Release | Release[];
+  }
+
+  private async select(): Promise<{ status: UpdateStatus; asset: ReleaseAsset | undefined }> {
+    const { runtime, arch, currentVersion } = this.deps;
+    // GitHub's "latest" remains a full installer for older clients. Patches
+    // are regular releases marked --latest=false, cumulative from one base.
+    let release = await this.github('/latest') as Release;
+    let asset = runtime?.target === 'cloud' ? undefined : pickDmg(release.assets, arch);
+    let patch = false;
+    if (runtime && compareVersions(release.tag_name, runtime.base) <= 0) {
+      const recent = await this.github('?per_page=30') as Release[];
+      for (const item of recent) {
+        const version = item.tag_name.replace(/^v/, '');
+        if (item.draft || item.prerelease || !isVersion(version) || compareVersions(version, release.tag_name) <= 0) continue;
+        const name = patchName({ base: runtime.base, target: runtime.target, version });
+        const candidate = item.assets.find(a => a.name === name);
+        if (candidate) { release = item; asset = candidate; patch = true; }
+      }
+    }
     const latest = release.tag_name.replace(/^v/i, '');
-    const available = release.draft !== true && release.prerelease !== true
-      && compareVersions(latest, this.deps.currentVersion) > 0 && pickDmg(release.assets, this.deps.arch) !== undefined;
-    const blocked = this.blockedReason();
-    return {
-      currentVersion: this.deps.currentVersion,
-      latestVersion: latest,
-      updateAvailable: available,
+    const available = !release.draft && !release.prerelease && compareVersions(latest, currentVersion) > 0
+      && (asset !== undefined || runtime?.target === 'cloud');
+    const blocked = this.blockedReason(patch);
+    return { asset, status: {
+      currentVersion, latestVersion: latest, updateAvailable: available,
+      target: runtime?.target ?? 'desktop',
+      kind: patch ? 'patch' : 'full',
+      ...(asset ? { downloadBytes: asset.size } : {}),
       ...(release.body ? { notes: release.body } : {}),
       releaseUrl: release.html_url,
       ...(blocked !== undefined ? { installBlockedReason: blocked } : {}),
-    };
+    } };
+  }
+
+  async check(): Promise<UpdateStatus> {
+    return (await this.select()).status;
+  }
+
+  private async installPatch(asset: ReleaseAsset, version: string, runtime: Runtime): Promise<void> {
+    const url = new URL(asset.browser_download_url);
+    if (url.origin !== 'https://github.com' || !url.pathname.startsWith(`/${UPDATE_REPO}/releases/download/`)) {
+      throw new Error('Refusing to download an update from an unexpected host.');
+    }
+    if (!Number.isSafeInteger(asset.size) || asset.size <= 64 || asset.size > MAX_PATCH_BYTES) throw new Error('Invalid update size.');
+    const res = await this.http(url, { signal: AbortSignal.timeout(120_000) });
+    if (!res.ok || !res.body) throw new Error(`Could not download update (${res.status}).`);
+    const reader = res.body.getReader();
+    const bytes = Buffer.alloc(asset.size);
+    let offset = 0;
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (offset + value.length > bytes.length) {
+        await reader.cancel();
+        throw new Error('Update exceeds advertised size.');
+      }
+      bytes.set(value, offset);
+      offset += value.length;
+    }
+    if (offset !== bytes.length) throw new Error('Incomplete update.');
+    runtime.stage(version, bytes);
+    // Let the Cloud HTTP response flush before graceful shutdown.
+    if (runtime.target === 'cloud') setTimeout(runtime.restart, 750).unref();
+    else runtime.restart();
   }
 
   async install(): Promise<void> {
     if (this.installing) throw new Error('An update is already being installed.');
-    const blocked = this.blockedReason();
-    if (blocked !== undefined) throw new Error(blocked);
+    const managed = this.deps.managedBlockReason?.();
+    if (managed !== undefined) throw new Error(managed);
     this.installing = true;
     try {
-      const status = await this.check();
-      const asset = status.updateAvailable && this.release !== undefined ? pickDmg(this.release.assets, this.deps.arch) : undefined;
-      if (asset === undefined) throw new Error('Conductor is already up to date.');
+      const { status, asset } = await this.select();
+      if (status.installBlockedReason) throw new Error(status.installBlockedReason);
+      if (!status.updateAvailable || !asset) throw new Error('Conductor is already up to date.');
+      if (status.kind === 'patch' && this.deps.runtime) {
+        return await this.installPatch(asset, status.latestVersion!, this.deps.runtime);
+      }
       const url = new URL(asset.browser_download_url);
       if (url.protocol !== 'https:' || url.hostname !== 'github.com') throw new Error('Refusing to download an update from an unexpected host.');
       if (asset.size > MAX_DMG_BYTES) throw new Error('The update is larger than expected.');

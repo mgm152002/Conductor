@@ -1257,6 +1257,7 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
 
   registerGitHubHandlers(router, github, prWatcher);
   registerUpdateHandlers(router, new UpdateService({
+    ...(globalThis.conductorRuntime ? { runtime: globalThis.conductorRuntime } : {}),
     currentVersion: host.version, isPackaged: host.isPackaged, execPath: host.execPath,
     arch: process.arch, pid: process.pid, quit: () => { host.quit(); },
     managedBlockReason: () => (policy.autoUpdateDisabled ? 'Updates are managed by your organization.' : undefined),
@@ -1292,6 +1293,7 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
     localPortableMcp: () => cliMcp.portableServers(),
   });
   const sshProvisioner = new SshProvisioner({
+    ...(globalThis.conductorRuntime ? { appRoot: globalThis.conductorRuntime.baseDir } : {}),
     onReady: async (payload) => {
       remoteConductor.saveProvisioned(payload);
     },

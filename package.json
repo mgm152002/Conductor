@@ -17,6 +17,7 @@
     "mem0:stop": "docker compose -f services/mem0/compose.yaml stop",
     "dev": "electron-vite dev",
     "build": "electron-vite build",
+    "postbuild": "node scripts/install-launchers.mjs",
     "headless": "node out/main/headless.js",
     "start:headless": "npm run build && node out/main/headless.js",
     "dist:mac": "npm run build && electron-builder --mac dmg --arm64 --publish never",

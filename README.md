@@ -99,6 +99,14 @@ Or download the latest macOS DMG from [GitHub Releases](https://github.com/mgm15
 xattr -cr /Applications/Conductor.app
 ```
 
+### Updating desktop and Cloud
+
+Open **Settings → Updates** to check the current device. To update a Cloud host, connect to it through Remote Conductor first. Finish active work before installing. The selected app or server restarts, and you may need to reconnect to Cloud.
+
+The first installation with lightweight updates requires a full DMG and a fresh deployment of the headless host. Subsequent compatible releases use signed, cumulative packages. You can skip versions. A failed startup leaves the previous working version selected for the next launch. Updates do not roll back user data.
+
+The Quality workflow compares each version tag with the latest full installer. It builds changed components and signs separate desktop and Cloud packages using the GitHub Actions secret `CONDUCTOR_UPDATE_KEY`. The corresponding Ed25519 public key ships with the launcher. Dependency, packaging, launcher and database changes trigger a full build. Install that DMG and re-provision Cloud hosts, or redeploy the matching headless build from source. The latest full installer remains the default GitHub download.
+
 ### Headless Remote Host (Linux & macOS)
 
 Run the pure-Node Conductor backend on any remote VM without Electron or a display:

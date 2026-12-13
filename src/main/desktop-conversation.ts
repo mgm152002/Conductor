@@ -19,7 +19,7 @@ export interface PromptLinks {
 
 /** Call at startup, before `app.whenReady`, so a cold-start `open-url` is not missed. */
 export function installPromptLinks(): PromptLinks {
-  const primary = app.requestSingleInstanceLock();
+  const primary = app.hasSingleInstanceLock() || app.requestSingleInstanceLock();
   if (!primary) { app.quit(); return { primary, attach: () => undefined }; }
   if (process.defaultApp && process.argv[1] !== undefined) app.setAsDefaultProtocolClient(PROMPT_LINK_SCHEME, process.execPath, [resolve(process.argv[1])]);
   else app.setAsDefaultProtocolClient(PROMPT_LINK_SCHEME);

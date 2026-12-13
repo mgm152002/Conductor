@@ -1,4 +1,5 @@
 import { registerDesk } from "./desk/register";
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isApplicationUrl } from './navigation-policy';
@@ -14,6 +15,13 @@ const RENDERER_DEV_URL = process.env['ELECTRON_RENDERER_URL'];
 // conductor://prompt links and single-instance hand-off; registered before ready.
 const promptLinks = installPromptLinks();
 
+function component(file: string): string {
+  const runtime = globalThis.conductorRuntime;
+  if (!runtime) return join(__dirname, '..', file);
+  const updated = join(runtime.out, file);
+  return existsSync(updated) ? updated : join(runtime.baseDir, 'out', file);
+}
+
 function createMainWindow(initialTask?:string,detached=false): BrowserWindow {
   const window = new BrowserWindow({
     width: 1280,
@@ -25,7 +33,7 @@ function createMainWindow(initialTask?:string,detached=false): BrowserWindow {
     titleBarStyle: 'hiddenInset',
     webPreferences: {
       additionalArguments:detached?['--conductor-thread-window']:[],
-      preload: join(__dirname, '../preload/index.js'),
+      preload: component('preload/index.js'),
       // Hardened boundary — the renderer gets no Node handle and runs
       // sandboxed with a dedicated origin. Loosening any of these is a
       // security regression (see design: Process & module boundaries).
@@ -40,7 +48,7 @@ function createMainWindow(initialTask?:string,detached=false): BrowserWindow {
     window.show();
   });
 
-  const applicationUrl = RENDERER_DEV_URL ?? pathToFileURL(join(__dirname, '../renderer/index.html')).href;
+  const applicationUrl = RENDERER_DEV_URL ?? pathToFileURL(component('renderer/index.html')).href;
   const openInBrowser = (url: string): void => {
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
   };
@@ -56,7 +64,7 @@ function createMainWindow(initialTask?:string,detached=false): BrowserWindow {
   } else if (RENDERER_DEV_URL !== undefined) {
     void window.loadURL(RENDERER_DEV_URL);
   } else {
-    void window.loadFile(join(__dirname, '../renderer/index.html'));
+    void window.loadFile(component('renderer/index.html'));
   }
 
   return window;
@@ -69,6 +77,19 @@ app.whenReady().then(async () => {
   const services: AppServices = await bootstrap(createElectronHost());
 
   let window = createMainWindow();
+  const runtime = globalThis.conductorRuntime;
+  if (runtime) {
+    const initial = window.webContents;
+    initial.once('did-finish-load', () => {
+      if (!runtime.trial) { runtime.ready(); return; }
+      const probe = setInterval(() => {
+        if (initial.isDestroyed()) { clearInterval(probe); return; }
+        void initial.executeJavaScript('Boolean(window.conductor && document.querySelector("#root > *"))')
+          .then(ok => { if (ok) { clearInterval(probe); runtime.ready(); } })
+          .catch(() => { /* the launcher handles startup timeouts */ });
+      }, 250);
+    });
+  }
   promptLinks.attach(services, () => window);
   const children=new Map<string,BrowserWindow>();
   registerDesk(services, () => [window,...children.values()], (sender,taskId)=>{
