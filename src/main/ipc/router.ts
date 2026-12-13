@@ -101,7 +101,12 @@ export function withValidation<TSchema extends z.ZodTypeAny, TOut>(
       const value = await handler(event, parsed.data as z.infer<TSchema>);
       return { ok: true, value };
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Handler failed';
+      const message =
+        err instanceof Error
+          ? err.message
+          : typeof err === 'string' && err.trim().length > 0
+            ? err.trim()
+            : 'Handler failed';
       return fail({
         code: 'handler_error',
         message,

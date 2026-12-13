@@ -1,6 +1,6 @@
 import {mkdtemp,mkdir,realpath} from 'node:fs/promises';
 import {join} from 'node:path';
-import {desktopCapturer} from 'electron';
+import {desktopCapturer,systemPreferences} from 'electron';
 import { existsSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -133,7 +133,24 @@ export function registerDesk(services:AppServices,getWindows:()=>BrowserWindow[]
   router.handle('desk.windows',DESK['desk.windows'],async(e,i)=>{
     check(e);
     const size=i.id?1920:0;
-    const sources=await desktopCapturer.getSources({types:['window'],thumbnailSize:{width:size,height:size}});
+    const screenStatus=()=>process.platform==='darwin'?systemPreferences.getMediaAccessStatus('screen'):'granted';
+    let sources:Electron.DesktopCapturerSource[];
+    try{
+      sources=await desktopCapturer.getSources({types:['window'],thumbnailSize:{width:size,height:size}});
+    }catch(err){
+      const detail=err instanceof Error?err.message:typeof err==='string'&&err.trim()?err.trim():String(err);
+      const status=screenStatus();
+      if(status!=='granted'){
+        throw new Error(`Screen Recording permission is ${status}. Enable this app in System Settings → Privacy & Security → Screen & System Audio Recording (if already enabled after a rebuild, remove and re-add it), then quit and reopen the app. (${detail})`);
+      }
+      throw new Error(detail||'Failed to capture windows.');
+    }
+    if(sources.length===0){
+      const status=screenStatus();
+      if(status!=='granted'){
+        throw new Error(`Screen Recording permission is ${status}. Enable this app in System Settings → Privacy & Security → Screen & System Audio Recording (if already enabled after a rebuild, remove and re-add it), then quit and reopen the app.`);
+      }
+    }
     return sources.filter(s=>!i.id||s.id===i.id).map(s=>({id:s.id,name:s.name,image:i.id&&!s.thumbnail.isEmpty()?s.thumbnail.toDataURL():''}));
   },local);
   router.handle('desk.title',DESK['desk.title'],async(e,i)=>{

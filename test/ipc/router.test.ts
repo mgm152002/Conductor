@@ -97,6 +97,23 @@ describe('withValidation', () => {
       expect(result.error.message).toBe('boom');
     }
   });
+
+  it('surfaces non-empty string rejections and falls back for other non-Error throws', async () => {
+    const schema = z.object({});
+    const stringReject = withValidation(schema, () => Promise.reject('Failed to get sources.'));
+    const stringResult = await stringReject(fakeEvent, {});
+    expect(stringResult).toEqual({
+      ok: false,
+      error: { code: 'handler_error', message: 'Failed to get sources.' },
+    });
+
+    const blankReject = withValidation(schema, () => Promise.reject('   '));
+    const blankResult = await blankReject(fakeEvent, {});
+    expect(blankResult).toEqual({
+      ok: false,
+      error: { code: 'handler_error', message: 'Handler failed' },
+    });
+  });
 });
 
 describe('IpcRouter', () => {
