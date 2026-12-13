@@ -1,10 +1,13 @@
 import type { AttachmentService } from '../attachments/attachment-service';
 import { recordChatUsage, usageFromEvent } from '../usage/usage';
+import type { ContextWindowLookup } from '../usage/pricing';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AgentAdapter, AdapterResult, AdapterSessionHandle, AdapterStreamEvent } from '@shared/adapter';
 import { ChatSendRequest, type ChatActivity, type ChatActivityStatus, type ChatConversation, type ChatMessage, type ChatSendInput, type ChatSpace, type ChatThread, type Mem0Health } from '@shared/chat-contract';
+import type { ContextUsage } from '@shared/task-view';
+import { contextFromData, contextSample, knownContextWindow } from '@shared/context-usage';
 import type { RunChoice } from '@shared/agent-models';
 import { compareAgentPreference } from '@shared/agent-preference';
 import { defaultModelKey, fallbackModelKey, isValidModelId } from '@shared/model-defaults';
@@ -43,6 +46,8 @@ interface Run {
   contentText?: string;
   /** Cached conversation snapshot for fast live streaming emits without re-querying SQLite on every chunk. */
   snapshot?: ChatConversation | undefined;
+  /** Latest context-window usage reported during this run. */
+  context?: ContextUsage | undefined;
 }
 
 /** The terminal outcome of one agent attempt in the fallback loop. */
@@ -70,6 +75,8 @@ export interface ChatServiceOptions {
   catalogs?: ModelCatalogService;
   /** Settings service for reading per-agent default and fallback models. */
   settings?: SettingsService;
+  /** Published model context windows (tokens) when a CLI omits window size. */
+  contextWindow?: ContextWindowLookup;
   /** Approved + enabled MCP servers to hand every chat agent, like Work runs. */
   mcpServers?: () => Promise<import('../adapters/objective-cli-adapter').CodexMcpServer[]>;
   /** How many remembered facts to include as context per reply. */
@@ -157,7 +164,7 @@ function parseActivity(value: string): ChatActivity[] {
 function chatActivity(event: AdapterStreamEvent, source: string): ActivityUpdate | undefined {
   if (event.kind === 'log') {
     const data = obj(event.data);
-    if (data === null || data['usage'] !== undefined || data['quota'] !== undefined) return undefined;
+    if (data === null || data['usage'] !== undefined || data['quota'] !== undefined || data['context'] !== undefined) return undefined;
     if (data['kind'] === 'reply') return undefined; // reply text streams via message content, not activity
     const label = str(data['message']) ?? str(data['text']);
     const detail = str(data['detail']);
@@ -242,11 +249,13 @@ function cleanSpaceName(name: string): string {
 /** Relational conversation history. Deliberately has no Work or Mem0 dependencies. */
 export class ChatService {
   private readonly runs = new Map<string, Run>();
+  private readonly threadContext = new Map<string, ContextUsage>();
   private stopping = false;
 
   private readonly memory: MemoryEngine | undefined;
   private readonly catalogs: ModelCatalogService | undefined;
   private readonly settings: SettingsService | undefined;
+  private readonly contextWindow: ContextWindowLookup | undefined;
   private readonly recallLimit: number;
   private readonly generateTitle: ChatServiceOptions['generateTitle'];
   private readonly optionsMcpServers: ChatServiceOptions['mcpServers'];
@@ -264,6 +273,7 @@ export class ChatService {
     this.memory = options.memory;
     this.catalogs = options.catalogs;
     this.settings = options.settings;
+    this.contextWindow = options.contextWindow;
     this.recallLimit = options.recallLimit ?? 6;
     this.generateTitle = options.generateTitle;
     this.workingStyle = options.workingStyle;
@@ -394,7 +404,25 @@ export class ChatService {
           ...(m.error !== null ? { error: m.error } : {}),
         };
       });
-    return { thread: threadFrom(row), messages };
+    const context = activeRun?.context ?? this.threadContext.get(threadId) ?? this.storedContext(threadId);
+    return { thread: threadFrom(row), messages, ...(context !== undefined ? { context } : {}) };
+  }
+
+  /** Latest context usage derived from persisted `chat_usage` when no live report is cached. */
+  private storedContext(threadId: string): ContextUsage | undefined {
+    const row = this.store.db.prepare(
+      `SELECT adapter_id, model, input_tokens, output_tokens, total_tokens, updated_at
+       FROM chat_usage WHERE thread_id = ? ORDER BY updated_at DESC, rowid DESC LIMIT 1`,
+    ).get(threadId) as {
+      adapter_id: string; model: string | null; input_tokens: number; output_tokens: number; total_tokens: number; updated_at: string;
+    } | undefined;
+    if (row === undefined) return undefined;
+    const used = row.total_tokens > 0 ? row.total_tokens : row.input_tokens + row.output_tokens;
+    if (used <= 0) return undefined;
+    const model = row.model ?? undefined;
+    const windowTokens = this.contextWindow?.(model, row.adapter_id) ?? knownContextWindow(model, row.adapter_id);
+    const sample = contextSample(used, windowTokens);
+    return sample === undefined ? undefined : { ...sample, adapterId: row.adapter_id, at: row.updated_at };
   }
 
   async send(request: ChatSendInput): Promise<ChatConversation> {
@@ -725,6 +753,7 @@ export class ChatService {
     });
     // Map deletion is idempotent if a reply finished while deletion was requested.
     this.runs.delete(threadId);
+    this.threadContext.delete(threadId);
   }
 
   /** Stop new sends and cancel active runs during app shutdown. */
@@ -937,6 +966,34 @@ export class ChatService {
                 sample: { ...(model !== undefined ? { model } : {}), ...sample },
               });
             } catch { /* usage is informational; never fail a reply over it */ }
+            if (run.context === undefined) {
+              const used = sample.totalTokens ?? ((sample.inputTokens ?? 0) + (sample.outputTokens ?? 0));
+              if (used > 0) {
+                const resolvedModel = sample.model ?? model;
+                const windowTokens = this.contextWindow?.(resolvedModel, run.adapter.record.id) ?? knownContextWindow(resolvedModel, run.adapter.record.id);
+                const fallback = contextSample(used, windowTokens);
+                if (fallback !== undefined) {
+                  this.recordContext(threadId, run, { ...fallback, adapterId: run.adapter.record.id, at: event.at ?? new Date().toISOString() });
+                }
+              }
+            }
+          }
+          if (event.kind === 'log') {
+            const ctx = contextFromData(event.data);
+            if (ctx !== undefined) {
+              const model = input.models?.[run.adapter.record.id];
+              const windowTokens = ctx.windowTokens
+                ?? run.context?.windowTokens
+                ?? this.contextWindow?.(model, run.adapter.record.id)
+                ?? knownContextWindow(model, run.adapter.record.id);
+              this.recordContext(threadId, run, {
+                ...ctx,
+                ...(windowTokens !== undefined ? { windowTokens } : {}),
+                adapterId: run.adapter.record.id,
+                at: event.at ?? new Date().toISOString(),
+              });
+              continue;
+            }
           }
           if (run.cancelled) continue;
           // Streamed reply snapshots (ACP/Codex/Claude/Antigravity deltas):
@@ -1113,6 +1170,13 @@ export class ChatService {
     this.emit(threadId, snapshot);
   }
 
+  private recordContext(threadId: string, run: Run, context: ContextUsage): void {
+    run.context = context;
+    this.threadContext.set(threadId, context);
+    const snapshot = this.patchRunSnapshot(threadId, run, (msg) => msg);
+    this.emit(threadId, snapshot);
+  }
+
   private invalidateRunSnapshot(threadId: string): void {
     const run = this.runs.get(threadId);
     if (run !== undefined) run.snapshot = undefined;
@@ -1134,7 +1198,8 @@ export class ChatService {
     const messages = base.messages.slice();
     messages[index] = patchMessage(base.messages[index]!);
     const thread = updatedAt !== undefined ? { ...base.thread, updatedAt } : base.thread;
-    const next: ChatConversation = { thread, messages };
+    const context = run.context ?? base.context ?? this.threadContext.get(threadId);
+    const next: ChatConversation = { thread, messages, ...(context !== undefined ? { context } : {}) };
     run.snapshot = next;
     return next;
   }

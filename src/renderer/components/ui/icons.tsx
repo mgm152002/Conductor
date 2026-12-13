@@ -49,6 +49,7 @@ import {
   ListChecksIcon as LucideListChecks,
   ListIcon as LucideList,
   MailIcon as LucideMail,
+  Maximize2Icon as LucideMaximize2,
   MessageSquareIcon as LucideMessageSquare,
   MonitorIcon as LucideMonitor,
   NotebookTextIcon as LucideNotebookText,
@@ -78,6 +79,8 @@ import {
   VideoIcon as LucideVideo,
   WorkflowIcon as LucideWorkflow,
   XIcon as LucideX,
+  ZoomInIcon as LucideZoomIn,
+  ZoomOutIcon as LucideZoomOut,
   LoaderCircleIcon,
   SquareIcon,
 } from 'lucide-react';
@@ -149,6 +152,9 @@ export const PullRequestIcon = make(LucideGitPullRequest);
 export const ExternalLinkIcon = make(LucideExternalLink);
 export const ChartIcon = make(LucideChartLine);
 export const DownloadIcon = make(LucideDownload);
+export const ExpandIcon = make(LucideMaximize2);
+export const ZoomInIcon = make(LucideZoomIn);
+export const ZoomOutIcon = make(LucideZoomOut);
 export const MonitorIcon = make(LucideMonitor);
 export const GitBranchIcon = make(LucideGitBranch);
 export const HomeIcon = make(LucideHouse);

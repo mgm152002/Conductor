@@ -3,14 +3,13 @@ import { buildVisualSrcDoc } from '@shared/visual-html';
 import { parseVisualSpec, renderVisualTemplate } from '@shared/visual';
 import { downloadBlob, downloadSvgAsPng } from '../../lib/visual-download';
 import { useThemeStore, useVisualTemplatesStore } from '../../stores';
-import { AlertTriangleIcon, ChartIcon, DownloadIcon, ListIcon } from '../ui/icons';
+import { AlertTriangleIcon, ChartIcon, DownloadIcon, ExpandIcon, ListIcon } from '../ui/icons';
 import { Assembling } from './HtmlVisual';
+import { ExpandableVisualSurface, VisualExpandDialog, visualCaptionButtonClass } from './VisualExpandDialog';
 
 // A ```visual JSON block: strictly validated with Zod against Conductor's
 // preconfigured templates (built-in layouts or custom templates from Settings)
 // and rendered deterministically without model-generated HTML/CSS.
-
-const captionButton = 'flex shrink-0 cursor-pointer items-center gap-1 rounded-sm px-1.5 py-0.5 text-3xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring';
 
 function CustomHtmlFrame({ html, dark }: { html: string; dark: boolean }): React.JSX.Element {
   const srcDoc = useMemo(() => buildVisualSrcDoc(html, dark), [html, dark]);
@@ -61,6 +60,7 @@ export function TemplateVisual({ code, complete }: { code: string; complete: boo
   const load = useVisualTemplatesStore((s) => s.load);
   const [showJson, setShowJson] = useState(false);
   const [pngFailed, setPngFailed] = useState(false);
+  const [expanded, setExpanded] = useState(false);
 
   useEffect(() => {
     if (!loaded) void load();
@@ -109,6 +109,23 @@ export function TemplateVisual({ code, complete }: { code: string; complete: boo
       .then((ok) => { if (!ok) setPngFailed(true); });
   };
 
+  const exportButtons = rendered.format === 'svg' ? (
+    <>
+      <button type="button" onClick={downloadSvg} className={visualCaptionButtonClass} title="Download as SVG" aria-label="Download visual as SVG">
+        <DownloadIcon size={11} /> SVG
+      </button>
+      <button
+        type="button"
+        onClick={downloadPng}
+        className={visualCaptionButtonClass}
+        title={pngFailed ? 'PNG failed — use SVG' : 'Download as PNG'}
+        aria-label="Download visual as PNG"
+      >
+        <DownloadIcon size={11} /> PNG
+      </button>
+    </>
+  ) : null;
+
   return (
     <figure className="my-1 bg-transparent" aria-label={label}>
       <figcaption className="flex items-center gap-1.5 px-1 py-1.5 text-2xs font-medium text-muted-foreground">
@@ -117,43 +134,60 @@ export function TemplateVisual({ code, complete }: { code: string; complete: boo
         <button
           type="button"
           onClick={() => { setShowJson((v) => !v); }}
-          className={captionButton}
+          className={visualCaptionButtonClass}
           aria-pressed={showJson}
           title={showJson ? 'Show visual' : 'Inspect JSON'}
         >
           <ListIcon size={11} /> {showJson ? 'Visual' : 'JSON'}
         </button>
-        {rendered.format === 'svg' ? (
-          <>
-            <button type="button" onClick={downloadSvg} className={captionButton} title="Download as SVG" aria-label="Download visual as SVG">
-              <DownloadIcon size={11} /> SVG
-            </button>
-            <button
-              type="button"
-              onClick={downloadPng}
-              className={captionButton}
-              title={pngFailed ? 'PNG failed — use SVG' : 'Download as PNG'}
-              aria-label="Download visual as PNG"
-            >
-              <DownloadIcon size={11} /> PNG
-            </button>
-          </>
-        ) : null}
+        <button
+          type="button"
+          onClick={() => { setExpanded(true); }}
+          className={visualCaptionButtonClass}
+          title={`Expand ${label}`}
+          aria-label={`Expand ${label}`}
+        >
+          <ExpandIcon size={11} /> Expand
+        </button>
+        {exportButtons}
       </figcaption>
       {showJson ? (
         <pre className="overflow-x-auto rounded-xl border border-border bg-code px-3 py-2.5 font-mono text-xs leading-relaxed text-foreground">
           {code.trim()}
         </pre>
       ) : rendered.format === 'svg' ? (
-        <div
-          role="img"
-          aria-label={label}
-          className="overflow-x-auto bg-transparent py-1 [&>svg]:mx-auto [&>svg]:h-auto [&>svg]:max-w-full"
-          dangerouslySetInnerHTML={{ __html: rendered.content }}
-        />
+        <ExpandableVisualSurface label={label} onExpand={() => { setExpanded(true); }}>
+          <div
+            role="img"
+            aria-label={label}
+            className="overflow-x-auto bg-transparent py-1 [&>svg]:mx-auto [&>svg]:h-auto [&>svg]:max-w-full"
+            dangerouslySetInnerHTML={{ __html: rendered.content }}
+          />
+        </ExpandableVisualSurface>
       ) : (
-        <CustomHtmlFrame html={rendered.content} dark={dark} />
+        <ExpandableVisualSurface label={label} overlay onExpand={() => { setExpanded(true); }}>
+          <CustomHtmlFrame html={rendered.content} dark={dark} />
+        </ExpandableVisualSurface>
       )}
+      <VisualExpandDialog
+        open={expanded}
+        onClose={() => { setExpanded(false); }}
+        title={label}
+        actions={exportButtons}
+      >
+        {rendered.format === 'svg' ? (
+          <div
+            role="img"
+            aria-label={`Expanded ${label}`}
+            className="mx-auto w-full [&>svg]:mx-auto [&>svg]:h-auto [&>svg]:max-h-[66vh] [&>svg]:w-full [&>svg]:!max-w-none"
+            dangerouslySetInnerHTML={{ __html: rendered.content }}
+          />
+        ) : (
+          <div className="mx-auto w-full">
+            <CustomHtmlFrame html={rendered.content} dark={dark} />
+          </div>
+        )}
+      </VisualExpandDialog>
     </figure>
   );
 }

@@ -60,3 +60,21 @@ export function contextPercent(usage: Pick<ContextUsage, 'usedTokens' | 'windowT
   if (usage?.windowTokens === undefined || usage.windowTokens <= 0) return undefined;
   return Math.min(100, Math.max(0, (usage.usedTokens / usage.windowTokens) * 100));
 }
+
+/**
+ * Fallback context-window size for well-known model families when neither the
+ * CLI nor the models.dev catalogue reported one (e.g. offline or newly released
+ * variants). Always prefer a CLI-reported or catalogue value over this.
+ */
+export function knownContextWindow(model: string | undefined, adapterId?: string): number | undefined {
+  const clean = model?.trim().toLowerCase().replace(/^models\//, '') ?? '';
+  if (clean !== '') {
+    if (/(?:^|\/)gemini(?:[-.]|$)/.test(clean)) return 1_000_000;
+    if (/(?:^|\/)(?:claude|haiku|sonnet|opus)(?:[-.]|$)/.test(clean)) return 200_000;
+    if (/(?:^|\/)(?:gpt-5|gpt-6)/.test(clean)) return 272_000;
+    if (/(?:^|\/)(?:gpt-4\.1|gpt-4o|o3|o4)/.test(clean)) return 200_000;
+  }
+  if (adapterId === 'antigravity') return 1_000_000;
+  if (adapterId === 'claude-code') return 200_000;
+  return undefined;
+}

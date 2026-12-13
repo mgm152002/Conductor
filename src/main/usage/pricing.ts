@@ -29,6 +29,9 @@ export interface ModelPrice {
 /** Look up a model's public price; `adapterId` hints the provider. */
 export type PriceLookup = (model: string | undefined, adapterId?: string) => ModelPrice | undefined;
 
+/** Look up a model's published context window (tokens); `adapterId` hints the provider. */
+export type ContextWindowLookup = (model: string | undefined, adapterId?: string) => number | undefined;
+
 type Json = Record<string, unknown>;
 
 const obj = (v: unknown): Json | null => (v !== null && typeof v === 'object' && !Array.isArray(v) ? v as Json : null);
@@ -116,12 +119,15 @@ export class PricingCatalog {
   private constructor(
     private readonly qualified: ReadonlyMap<string, ModelPrice>,
     private readonly bare: ReadonlyMap<string, ModelPrice>,
+    private readonly qualifiedWindows: ReadonlyMap<string, number>,
+    private readonly bareWindows: ReadonlyMap<string, number>,
   ) {}
 
   static fromModelsDev(payload: unknown): PricingCatalog | undefined {
     const root = obj(payload);
     if (root === null) return undefined;
     const qualified = new Map<string, ModelPrice>();
+    const qualifiedWindows = new Map<string, number>();
     const providerOrder = (id: string): number => {
       const index = PROVIDER_PRIORITY.indexOf(id);
       return index === -1 ? PROVIDER_PRIORITY.length : index;
@@ -131,7 +137,18 @@ export class PricingCatalog {
       const models = obj(obj(root[providerId])?.['models']);
       if (models === null) continue;
       for (const [modelId, raw] of Object.entries(models)) {
-        const cost = obj(obj(raw)?.['cost']);
+        const modelObj = obj(raw);
+        const contextLimit = price(obj(modelObj?.['limit'])?.['context']);
+        if (contextLimit !== undefined && contextLimit > 0) {
+          const rounded = Math.round(contextLimit);
+          const qualifiedId = `${providerId}/${normalizeModelId(modelId)}`;
+          qualifiedWindows.set(qualifiedId, rounded);
+          for (const candidate of modelCandidates(modelId).slice(1)) {
+            const key = `${providerId}/${candidate}`;
+            if (!qualifiedWindows.has(key)) qualifiedWindows.set(key, rounded);
+          }
+        }
+        const cost = obj(modelObj?.['cost']);
         if (cost === null) continue;
         const input = price(cost['input']);
         const output = price(cost['output']);
@@ -158,14 +175,20 @@ export class PricingCatalog {
     // First provider in priority order wins a bare id; provider-qualified and
     // adapter-hinted lookups still reach every other provider's price.
     const bare = new Map<string, ModelPrice>();
+    const bareWindows = new Map<string, number>();
     for (const providerId of providers) {
       for (const [key, entry] of qualified) {
         if (!key.startsWith(`${providerId}/`)) continue;
         const id = key.slice(providerId.length + 1);
         if (!bare.has(id)) bare.set(id, entry);
       }
+      for (const [key, limit] of qualifiedWindows) {
+        if (!key.startsWith(`${providerId}/`)) continue;
+        const id = key.slice(providerId.length + 1);
+        if (!bareWindows.has(id)) bareWindows.set(id, limit);
+      }
     }
-    return new PricingCatalog(qualified, bare);
+    return new PricingCatalog(qualified, bare, qualifiedWindows, bareWindows);
   }
 
   priceFor: PriceLookup = (model, adapterId) => {
@@ -184,6 +207,23 @@ export class PricingCatalog {
       // Free tiers publish a real $0 price, but a `-free` id with no catalogue
       // entry is still a free model, not an unknown one.
       if (bareId.endsWith('-free')) return { inputPerMillion: 0, outputPerMillion: 0, cacheReadPerMillion: 0 };
+    }
+    return undefined;
+  };
+
+  contextWindowFor: ContextWindowLookup = (model, adapterId) => {
+    if (model === undefined || model.trim() === '') return undefined;
+    const hint = adapterId === undefined ? undefined : ADAPTER_PROVIDERS[baseAdapterId(adapterId)];
+    for (const candidate of modelCandidates(model)) {
+      const qualifiedHit = this.qualifiedWindows.get(candidate);
+      if (qualifiedHit !== undefined) return qualifiedHit;
+      const bareId = candidate.includes('/') ? candidate.split('/').slice(1).join('/') : candidate;
+      if (hint !== undefined) {
+        const hinted = this.qualifiedWindows.get(`${hint}/${bareId}`);
+        if (hinted !== undefined) return hinted;
+      }
+      const bareHit = this.bareWindows.get(bareId);
+      if (bareHit !== undefined) return bareHit;
     }
     return undefined;
   };
@@ -265,6 +305,11 @@ export class ModelPricingService {
     if(!rule?.price)return this.catalog?.priceFor(rule?.model??model,adapterId);
     const {inputPerMillion,outputPerMillion,cacheReadPerMillion,cacheWritePerMillion}=rule.price;
     return {inputPerMillion,outputPerMillion,...(cacheReadPerMillion!==undefined?{cacheReadPerMillion}:{}),...(cacheWritePerMillion!==undefined?{cacheWritePerMillion}:{})};
+  };
+
+  contextWindowFor: ContextWindowLookup = (model, adapterId) => {
+    const rule = model ? this.index.get(model.toLowerCase()) : undefined;
+    return this.catalog?.contextWindowFor(rule?.model ?? model, adapterId);
   };
 
   start(): void {

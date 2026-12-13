@@ -1,7 +1,7 @@
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
-import { Suspense, lazy, memo, createContext, useContext, isValidElement, type ReactNode } from 'react';
+import { Suspense, lazy, memo, createContext, useContext, useState, isValidElement, type ImgHTMLAttributes, type ReactNode } from 'react';
 import type { Element } from 'hast';
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
 import { LocalFileLink, isLocalFileHref } from './LocalFileLink';
@@ -17,6 +17,8 @@ import { ChartVisual } from './ChartVisual';
 import { GeneratedArtifact } from './GeneratedArtifact';
 import { Assembling } from './HtmlVisual';
 import { VisualErrorBoundary } from './VisualErrorBoundary';
+import { VisualExpandDialog } from './VisualExpandDialog';
+import { ExpandIcon } from '../ui/icons';
 
 // Interactive agent UI (A2UI) pulls in its own runtime; load it only when a reply has one.
 const A2uiBlock = lazy(() => import('./a2ui/A2uiBlock').then((m) => ({ default: m.A2uiBlock })));
@@ -32,8 +34,9 @@ const InPreContext = createContext(false);
 /** Context to track list nesting depth for indentation. */
 const ListDepthContext = createContext(0);
 
-/** Hoisted plugin array so react-markdown keeps one unified processor across renders. */
-const REMARK_PLUGINS = [remarkGfm,remarkMath];
+/** Hoisted plugin arrays so react-markdown keeps one unified processor across renders. */
+const REMARK_PLUGINS = [remarkGfm, remarkMath];
+const REHYPE_PLUGINS = [rehypeKatex];
 
 // Matches a reference-style link/footnote definition like `[id]: https://...`.
 // Documents using reference definitions are parsed as a single block so
@@ -42,6 +45,65 @@ const REFERENCE_DEF_RE = /^ {0,3}\[[^\]]+\]:[ \t]/m;
 const FENCE_RE = /^ {0,3}(`{3,}|~{3,})/;
 const INDENTED_LINE_RE = /^[ \t]+/;
 const LIST_OR_QUOTE_RE = /^(?:[-*+][ \t]|\d+[.)][ \t]|>)/;
+const INCOMPLETE_FENCE_LINE_RE = /^ {0,3}(?:`{3,}[^`\n]*|~{3,}[^~\n]*|`{1,2}[ \t]*|~{1,2}[ \t]*)$/;
+const INCOMPLETE_HEADING_LINE_RE = /^ {0,3}#{1,6}[ \t]*$/;
+const INCOMPLETE_SETEXT_LINE_RE = /^ {0,3}(?:-+|=+)[ \t]*$/;
+const INCOMPLETE_LINK_RE = /(!?)\[([^\]]*)\]\([^)\n]*$/;
+
+/**
+ * Stabilizes incomplete trailing Markdown syntax while a reply is actively
+ * streaming so block types and line wrapping don't oscillate up and down
+ * (e.g., partial ATX headings, setext underlines turning the previous
+ * paragraph into an H2, partial fence openers, or raw link URLs wrapping
+ * and then collapsing when `)` arrives). Never called on finished text.
+ */
+export function stabilizeStreamingMarkdown(source: string): string {
+  if (source === '') return source;
+  const lines = source.split('\n');
+  let fenceChar: '`' | '~' | null = null;
+  let fenceLen = 0;
+  for (let i = 0; i < lines.length - 1; i += 1) {
+    const line = lines[i]!;
+    const fenceMatch = FENCE_RE.exec(line);
+    if (fenceMatch === null) continue;
+    const marker = fenceMatch[1]!;
+    const ch = marker[0] as '`' | '~';
+    if (fenceChar === null) {
+      fenceChar = ch;
+      fenceLen = marker.length;
+    } else if (fenceChar === ch && marker.length >= fenceLen && line.trim() === marker) {
+      fenceChar = null;
+      fenceLen = 0;
+    }
+  }
+  if (fenceChar !== null) return source;
+
+  const lastIndex = lines.length - 1;
+  const lastLine = lines[lastIndex]!;
+  const prevLine = lastIndex > 0 ? lines[lastIndex - 1]! : '';
+
+  if (
+    INCOMPLETE_FENCE_LINE_RE.test(lastLine)
+    || INCOMPLETE_HEADING_LINE_RE.test(lastLine)
+    || (prevLine.trim() !== '' && INCOMPLETE_SETEXT_LINE_RE.test(lastLine))
+  ) {
+    return lines.slice(0, lastIndex).join('\n');
+  }
+
+  const linkMatch = INCOMPLETE_LINK_RE.exec(lastLine);
+  if (linkMatch !== null) {
+    const beforeLink = lastLine.slice(0, linkMatch.index);
+    const backticksBefore = (beforeLink.match(/`/g) ?? []).length;
+    if (backticksBefore % 2 === 0) {
+      const isImage = linkMatch[1] === '!';
+      const label = linkMatch[2] ?? '';
+      lines[lastIndex] = beforeLink + (isImage ? '' : label);
+      return lines.join('\n');
+    }
+  }
+
+  return source;
+}
 
 /**
  * Split markdown text into independent top-level blocks on blank lines outside
@@ -50,7 +112,7 @@ const LIST_OR_QUOTE_RE = /^(?:[-*+][ \t]|\d+[.)][ \t]|>)/;
  * the growing tail — cutting streaming markdown work from O(N^2) to O(N).
  */
 export function splitMarkdownBlocks(source: string): string[] {
-  if (source.length < 256 || !source.includes('\n\n') || REFERENCE_DEF_RE.test(source)) {
+  if (!source.includes('\n\n') || REFERENCE_DEF_RE.test(source)) {
     return [source];
   }
   const lines = source.split('\n');
@@ -99,7 +161,7 @@ export function splitMarkdownBlocks(source: string): string[] {
 const MarkdownBlock = memo(function MarkdownBlock({ text, embeddedImages }: { text: string; embeddedImages?: readonly string[] | undefined }): React.JSX.Element {
   return (
     <ReactMarkdown
-      remarkPlugins={REMARK_PLUGINS} rehypePlugins={[rehypeKatex]}
+      remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS}
       skipHtml={true}
       urlTransform={embeddedImages !== undefined
         ? (url, key) => {
@@ -113,6 +175,54 @@ const MarkdownBlock = memo(function MarkdownBlock({ text, embeddedImages }: { te
     </ReactMarkdown>
   );
 });
+
+function ExpandableMarkdownImage({ src, alt, className, ...props }: ImgHTMLAttributes<HTMLImageElement>): React.JSX.Element {
+  const [expanded, setExpanded] = useState(false);
+  const label = alt && alt.trim().length > 0 ? alt : 'Image';
+  if (!src) {
+    return (
+      <img
+        src={src}
+        alt={alt}
+        className={cn('mx-auto h-auto max-w-full rounded-lg border border-border', className)}
+        {...props}
+      />
+    );
+  }
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => { setExpanded(true); }}
+        aria-label={`Expand ${label}`}
+        title={`Click to expand ${label}`}
+        className="group/visual relative mx-auto block max-w-full cursor-zoom-in rounded-lg focus-visible:outline-2 focus-visible:outline-ring"
+      >
+        <img
+          src={src}
+          alt={alt}
+          className={cn('mx-auto block h-auto max-w-full rounded-lg border border-border', className)}
+          {...props}
+        />
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute top-2 right-2 inline-flex items-center gap-1 rounded-md border border-border/70 bg-surface-raised/90 px-1.5 py-1 text-3xs font-medium text-foreground opacity-0 shadow-sm backdrop-blur-xs transition-opacity group-hover/visual:opacity-100 group-focus-visible/visual:opacity-100"
+        >
+          <ExpandIcon size={11} />
+          Expand
+        </span>
+      </button>
+      <VisualExpandDialog open={expanded} onClose={() => { setExpanded(false); }} title={label}>
+        <img
+          src={src}
+          alt={alt}
+          draggable={false}
+          className="mx-auto block max-h-[66vh] max-w-full rounded-md object-contain"
+        />
+      </VisualExpandDialog>
+    </>
+  );
+}
 
 const components: Components = {
   h1: ({ node: _node, children, className, ...props }) => (
@@ -366,12 +476,7 @@ const components: Components = {
     </td>
   ),
   img: ({ node: _node, src, alt, className, ...props }) => (
-    <img
-      src={src}
-      alt={alt}
-      className={cn('mx-auto h-auto max-w-full rounded-lg border border-border', className)}
-      {...props}
-    />
+    <ExpandableMarkdownImage src={src} alt={alt} className={className} {...props} />
   ),
 };
 
@@ -395,7 +500,8 @@ export interface MarkdownProps {
  * scrolling when wide. Usable for streaming assistant replies and attachment previews.
  */
 function MarkdownView({ text, children, className, live = false, embeddedImages }: MarkdownProps): React.JSX.Element {
-  const content = typeof text === 'string' ? text : typeof children === 'string' ? children : '';
+  const rawContent = typeof text === 'string' ? text : typeof children === 'string' ? children : '';
+  const content = live ? stabilizeStreamingMarkdown(rawContent) : rawContent;
   // ```chart blocks become in-app data charts, ```html blocks (diagrams the
   // user asked for) become live visuals,
   // ```mermaid blocks become rendered diagrams, and ```artifact blocks

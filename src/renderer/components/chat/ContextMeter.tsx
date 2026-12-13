@@ -1,5 +1,5 @@
 import type { Task } from '@shared/domain';
-import type { TaskDetails } from '@shared/task-view';
+import type { ContextUsage, TaskDetails } from '@shared/task-view';
 import { useTaskDetails } from '../../hooks/useTaskDetails';
 import { contextPercent, latestContextUsage } from '@shared/context-usage';
 import { compactNumber } from '../../lib/usage-format';
@@ -9,8 +9,8 @@ import { cn } from '../../lib/cn';
 // `row` is the thread-insights line with a bar; `compact` is the small ring
 // beside the composer. Nothing renders until an agent reports usage.
 
-export function ContextMeter({ details, variant }: { details: TaskDetails | null; variant: 'row' | 'compact' }): React.JSX.Element | null {
-  const usage = details !== null ? latestContextUsage(details) : undefined;
+export function ContextMeter({ details, usage: directUsage, variant }: { details?: TaskDetails | null; usage?: ContextUsage | undefined; variant: 'row' | 'compact' }): React.JSX.Element | null {
+  const usage = directUsage ?? (details !== null && details !== undefined ? latestContextUsage(details) : undefined);
   if (usage === undefined) return null;
   const percent = contextPercent(usage);
   const used = compactNumber(usage.usedTokens);

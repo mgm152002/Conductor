@@ -1,10 +1,13 @@
 import {alertUser} from '../stores/preferences';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { GENERAL_WORKSPACE_ID, type ApprovalRequest, type Task, type TaskEvent } from '@shared/domain';
-import { useApprovalStore, useQuestionStore, useTaskStore, useWorkspaceStore } from '../stores';
+import { useApprovalStore, useQuestionStore, useTaskStore, useThreadTierStore, useWorkspaceStore } from '../stores';
 import { isTerminalTask } from '../stores/task-store';
 import { lastTaskStreamAt, useTaskDetailsStore } from '../stores/task-details-store';
 import { pickFocusedTask } from '../components/workspace/useFocusedTask';
+import { isWorkingState } from '../lib/thread-status';
+import { threadKey } from '../lib/threads';
+import { isSnoozeExpired } from '../lib/thread-tiers';
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : 'Unexpected error';
@@ -98,6 +101,13 @@ export function useTaskEvents(): { errors: string[]; retry: () => void } {
           if(task.state==='FAILED'||task.state==='BLOCKED')alertUser('failure');
         }
         useTaskStore.getState().upsert(task);
+        if (isWorkingState(task.state)) {
+          const key = threadKey(task);
+          const pref = useThreadTierStore.getState().prefs[key];
+          if (pref !== undefined && (pref.mode === 'settled' || isSnoozeExpired(pref))) {
+            useThreadTierStore.getState().clear(key);
+          }
+        }
         if (previous === undefined || previous.state !== task.state || previous.updatedAt !== task.updatedAt) {
           useTaskStore.getState().bumpDetails(task.id);
         }

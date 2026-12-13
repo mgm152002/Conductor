@@ -19,6 +19,14 @@ export type DelegationWorkState =
   | 'failed'
   | 'cancelled';
 
+/** True while a delegated subagent is still running or awaiting interaction. */
+export function isDelegationActive(state: DelegationWorkState): boolean {
+  return state === 'working'
+    || state === 'waiting_for_children'
+    || state === 'waiting_for_approval'
+    || state === 'waiting_for_question';
+}
+
 /** Maximum parent -> child -> grandchild delegation nesting depth. */
 export const MAX_DELEGATION_DEPTH = 3;
 

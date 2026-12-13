@@ -41,7 +41,7 @@ import { RenameThreadDialog } from './threads/RenameThreadDialog';
 import { useChatStore } from '../stores/chat-store';
 import { Archive, Star } from 'lucide-react';
 import { archiveProject, toggleFavoriteProject, usePickerProjects } from '../hooks/useProjectPicker';
-import { useDelegatedChildKeys } from '../hooks/useDelegations';
+import { useActiveSubagentParentKeys, useDelegatedChildKeys } from '../hooks/useDelegations';
 import { isMessageKey, useT } from '../lib/i18n';
 import { formatDateTime } from '../lib/time';
 
@@ -69,12 +69,13 @@ function compactAge(iso: string): string {
   return `${Math.round(minutes / 43_200)}mo`;
 }
 
-const ThreadRow = memo(function ThreadRow({ thread, project, selected, pendingApproval, tierInfo, snoozedUntil, onOpen, onOpenPr, onRename, onDelete, onMarkSettled, onSnooze, onClearTier }: {
+const ThreadRow = memo(function ThreadRow({ thread, project, selected, pendingApproval, hasActiveSubagents = false, tierInfo, snoozedUntil, onOpen, onOpenPr, onRename, onDelete, onMarkSettled, onSnooze, onClearTier }: {
   thread: ThreadView;
   /** In the all-projects list, the project badge leading the row. */
   project?: Workspace | undefined;
   selected: boolean;
   pendingApproval: boolean;
+  hasActiveSubagents?: boolean;
   tierInfo: ThreadTierInfo;
   snoozedUntil?: string | undefined;
   onOpen: (thread: ThreadView, tierInfo: ThreadTierInfo) => void;
@@ -91,7 +92,7 @@ const ThreadRow = memo(function ThreadRow({ thread, project, selected, pendingAp
   const task = thread.latest;
   const prNumber = thread.root.prNumber ?? prNumberFromUrl(thread.root.prUrl);
   const snoozeCountdown = snoozedUntil !== undefined ? formatSnoozeCountdown(snoozedUntil) : null;
-  const status = threadStatus(task, pendingApproval);
+  const status = threadStatus(task, pendingApproval, hasActiveSubagents);
   const title = threadTitle(thread.root);
   const attentionPill = tierInfo.tier === 'needs-attention' && tierInfo.attentionReason !== undefined
     ? ATTENTION_PILL_CLASSES[tierInfo.attentionReason]
@@ -236,7 +237,7 @@ const ThreadRow = memo(function ThreadRow({ thread, project, selected, pendingAp
  * sorted into tier sections, each row led by its project's badge. Filtered
  * to one project (`project`), a header row carries that project's actions.
  */
-function WorkThreads({ project, projects, active, tasks, focusedKey, pendingTaskIds, pendingQuestionTaskIds, query = '', onNavigate, onClearProject }: {
+function WorkThreads({ project, projects, active, tasks, focusedKey, pendingTaskIds, pendingQuestionTaskIds, activeSubagentParents, query = '', onNavigate, onClearProject }: {
   project: Workspace | null;
   projects: ReadonlyMap<string, Workspace>;
   active: boolean;
@@ -245,6 +246,7 @@ function WorkThreads({ project, projects, active, tasks, focusedKey, pendingTask
   focusedKey: string | null;
   pendingTaskIds: ReadonlySet<string>;
   pendingQuestionTaskIds: ReadonlySet<string>;
+  activeSubagentParents: ReadonlySet<string>;
   query?: string;
   onNavigate?: (() => void) | undefined;
 }): React.JSX.Element {
@@ -315,6 +317,7 @@ function WorkThreads({ project, projects, active, tasks, focusedKey, pendingTask
   const signalsFor = (thread: ThreadView): ThreadTierSignals => ({
     hasPendingApproval: thread.tasks.some((task) => pendingTaskIds.has(task.id)),
     hasPendingQuestion: thread.tasks.some((task) => pendingQuestionTaskIds.has(task.id)),
+    hasActiveSubagents: activeSubagentParents.has(thread.key),
   });
   const { tierGroups, tierInfoByKey } = useMemo(() => {
     const groups = groupThreadsByTier(threads, tierPrefs, signalsFor, now);
@@ -323,9 +326,9 @@ function WorkThreads({ project, projects, active, tasks, focusedKey, pendingTask
       info.set(thread.key, classifyThreadTier(thread, tierPrefs[thread.key], signalsFor(thread), now));
     }
     return { tierGroups: groups, tierInfoByKey: info };
-    // signalsFor is derived from the two id sets below.
+    // signalsFor is derived from the sets below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [threads, tierPrefs, pendingTaskIds, pendingQuestionTaskIds, now]);
+  }, [threads, tierPrefs, pendingTaskIds, pendingQuestionTaskIds, activeSubagentParents, now]);
   // Snooze timer: arm a timeout for the earliest pending wake in this
   // project. When it fires, `now` passes `snoozedUntil`, so the thread
   // leaves Snoozed and lands in Needs attention ("Snooze ended") on time
@@ -531,6 +534,7 @@ function WorkThreads({ project, projects, active, tasks, focusedKey, pendingTask
                             project={project === null ? projects.get(thread.root.workspaceId) : undefined}
                             selected={focusedKey === thread.key}
                             pendingApproval={pendingTaskIds.has(thread.latest.id) || thread.tasks.some((task) => pendingTaskIds.has(task.id))}
+                            hasActiveSubagents={activeSubagentParents.has(thread.key)}
                             tierInfo={tierInfo}
                             snoozedUntil={pref?.mode === 'snoozed' ? pref.snoozedUntil : undefined}
                             onOpen={handleOpenThread}
@@ -787,6 +791,7 @@ export function Sidebar({ onNavigate,width=256 }: { onNavigate?: () => void;widt
   const workProjectId = useUiStore((s) => s.workProject);
   const setWorkProject = useUiStore((s) => s.setWorkProject);
   const delegatedChildren = useDelegatedChildKeys();
+  const activeSubagentParents = useActiveSubagentParentKeys();
   const projectsById = useMemo(() => new Map(workspaces.map((project) => [project.id, project])), [workspaces]);
   const workProject = workProjectId !== null ? projectsById.get(workProjectId) ?? null : null;
   // Every project's threads in one list, newest first; a project filter narrows it.
@@ -861,6 +866,7 @@ export function Sidebar({ onNavigate,width=256 }: { onNavigate?: () => void;widt
                 focusedKey={focusedKey}
                 pendingTaskIds={pendingTaskIds}
                 pendingQuestionTaskIds={pendingQuestionTaskIds}
+                activeSubagentParents={activeSubagentParents}
                 onNavigate={onNavigate}
                 onClearProject={() => { setWorkProject(null); }}
               />

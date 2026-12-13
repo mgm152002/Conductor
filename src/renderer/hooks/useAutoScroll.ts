@@ -38,18 +38,26 @@ export function useAutoScroll({ resetKey, threshold = 80 }: AutoScrollOptions): 
   const [showJump, setShowJump] = useState(false);
   const lastScrollTop = useRef(0);
   const lastScrollHeight = useRef(0);
+  const programmaticScroll = useRef(false);
+  const smoothScrolling = useRef(false);
   const frame = useRef<number | null>(null);
 
   const pinNow = useCallback(() => {
     const el = ref.current;
     if (el === null || !stick.current) return;
-    el.scrollTop = el.scrollHeight;
+    const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    if (Math.abs(el.scrollTop - maxScrollTop) > 0.5) {
+      programmaticScroll.current = true;
+      el.scrollTop = maxScrollTop;
+    }
     lastScrollTop.current = el.scrollTop;
     lastScrollHeight.current = el.scrollHeight;
   }, []);
 
   const follow = useCallback(() => {
-    if (!stick.current || frame.current !== null) return;
+    if (!stick.current) return;
+    pinNow();
+    if (frame.current !== null) return;
     frame.current = requestAnimationFrame(() => {
       frame.current = null;
       pinNow();
@@ -61,19 +69,28 @@ export function useAutoScroll({ resetKey, threshold = 80 }: AutoScrollOptions): 
     stick.current = true;
     setShowJump(false);
     if (el === null) return;
+    const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
     const resolved: ScrollBehavior = behavior ?? (prefersReducedMotion() ? 'auto' : 'smooth');
+    programmaticScroll.current = true;
+    smoothScrolling.current = resolved === 'smooth' && Math.abs(el.scrollTop - maxScrollTop) > 1;
     if (typeof el.scrollTo === 'function') {
-      el.scrollTo({ top: el.scrollHeight, behavior: resolved });
+      el.scrollTo({ top: maxScrollTop, behavior: resolved });
     } else {
-      el.scrollTop = el.scrollHeight;
+      el.scrollTop = maxScrollTop;
     }
-    lastScrollTop.current = el.scrollHeight;
+    lastScrollTop.current = el.scrollTop;
     lastScrollHeight.current = el.scrollHeight;
   }, []);
 
-  // Re-engage auto-scroll when switching threads/chats.
+  // Re-engage auto-scroll when switching threads/chats and disable browser
+  // scroll anchoring so DOM reflows during streaming never fight pinning.
   useLayoutEffect(() => {
+    const el = ref.current;
+    if (el !== null) {
+      el.style.overflowAnchor = 'none';
+    }
     stick.current = true;
+    smoothScrolling.current = false;
     setShowJump(false);
     pinNow();
   }, [resetKey, pinNow]);
@@ -82,15 +99,25 @@ export function useAutoScroll({ resetKey, threshold = 80 }: AutoScrollOptions): 
   useEffect(() => {
     const el = ref.current;
     if (el === null) return;
+    el.style.overflowAnchor = 'none';
 
     const handleGrowth = () => {
       if (stick.current) {
-        follow();
+        // Pin synchronously inside ResizeObserver / MutationObserver (both run
+        // before paint) so streaming text never renders a 1-frame unpinned jump.
+        pinNow();
       } else {
         const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
         setShowJump(distance > threshold && el.scrollHeight > el.clientHeight + 40);
       }
     };
+
+    const handleWheel = (event: WheelEvent) => {
+      if (event.deltaY < 0) {
+        smoothScrolling.current = false;
+      }
+    };
+    el.addEventListener('wheel', handleWheel, { passive: true });
 
     let resizeObserver: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
@@ -113,6 +140,7 @@ export function useAutoScroll({ resetKey, threshold = 80 }: AutoScrollOptions): 
     }
 
     return () => {
+      el.removeEventListener('wheel', handleWheel);
       resizeObserver?.disconnect();
       mutationObserver?.disconnect();
       if (frame.current !== null) {
@@ -120,19 +148,47 @@ export function useAutoScroll({ resetKey, threshold = 80 }: AutoScrollOptions): 
         frame.current = null;
       }
     };
-  }, [resetKey, threshold, follow]);
+  }, [resetKey, threshold, pinNow]);
 
   const onScroll = useCallback((event: React.UIEvent<HTMLDivElement>) => {
     const el = event.currentTarget;
-    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    const distance = maxScrollTop - el.scrollTop;
     const atBottom = distance <= threshold;
     const scrolledUp = el.scrollTop < lastScrollTop.current - 2;
     const grewWithoutUserScroll = el.scrollHeight > lastScrollHeight.current && !scrolledUp;
+    const shrankWhileStuck = stick.current && el.scrollHeight < lastScrollHeight.current && atBottom;
 
     lastScrollTop.current = el.scrollTop;
     lastScrollHeight.current = el.scrollHeight;
 
-    if (atBottom) {
+    if (programmaticScroll.current) {
+      programmaticScroll.current = false;
+      if (atBottom) {
+        smoothScrolling.current = false;
+        stick.current = true;
+        setShowJump(false);
+        return;
+      }
+      if (smoothScrolling.current && !scrolledUp) {
+        return;
+      }
+    }
+
+    if (smoothScrolling.current) {
+      if (atBottom) {
+        smoothScrolling.current = false;
+        stick.current = true;
+        setShowJump(false);
+        return;
+      }
+      if (!scrolledUp) {
+        return;
+      }
+      smoothScrolling.current = false;
+    }
+
+    if (atBottom || shrankWhileStuck) {
       stick.current = true;
       setShowJump(false);
     } else if (!grewWithoutUserScroll) {

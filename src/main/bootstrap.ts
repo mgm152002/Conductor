@@ -542,6 +542,7 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
     (snapshot) => chatEvents.emit(snapshot),
     {
       memory, catalogs: modelCatalogs, settings, attachments,
+      contextWindow: (model, adapterId) => modelPricing.contextWindowFor(model, adapterId),
       mcpServers: () => mcp.forAgents(),
       generateTitle: (firstMessage, pin) => threadTitles.generateTitle(firstMessage, pin),
       workingStyle: {
@@ -1123,7 +1124,7 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
     consentGate.require(RemoteHostService.provider(host.host), host.host);
     consentGate.require('codex', 'Agent CLI provider');
   }, grantConsentOnce);
-  const taskQueries = new TaskQueries(store,orchestrator,permissions,storage,(taskId) => planner.view(taskId),attachments,modelPricing.priceFor,(taskId) => limitRecovery.wait(taskId));
+  const taskQueries = new TaskQueries(store,orchestrator,permissions,storage,(taskId) => planner.view(taskId),attachments,modelPricing.priceFor,(taskId) => limitRecovery.wait(taskId),modelPricing.contextWindowFor);
 
   // M5 connector framework + ingestion worker (Requirement 14). The service
   // owns durable connector lifecycle state and the ingested-item/proposal

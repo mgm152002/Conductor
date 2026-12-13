@@ -30,6 +30,7 @@ import {
   TaskSuggestNextRequest,
   DelegationListRequest,
   DelegationChildKeysRequest,
+  DelegationActiveParentKeysRequest,
   DelegationSendRequest,
   DelegationCancelRequest,
   TaskQueueListRequest,
@@ -72,7 +73,7 @@ import { UsageSummaryRequest, WorkspaceDeleteRequest } from '@shared/ipc-contrac
 import { listWorkspaceChanges, readWorkspaceFileDiff } from '../domain/workspace-changes';
 import { listWorkspaceFiles } from '../domain/workspace-files';
 import { replyFor } from '../orchestrator/thread-context';
-import { authorizeCheckout,existingCheckout,resolveShared } from '../domain/checkout';
+import { authorizeCheckout, checkoutId, checkouts, existingCheckout, resolveShared, sharedCheckout } from '../domain/checkout';
 import type { AgentQuestionBroker } from '../orchestrator/agent-questions';
 import type { ToolApprovalBroker } from '../orchestrator/tool-approvals';
 import { generateArtifactFile } from '../artifacts/generate-artifact';
@@ -406,7 +407,28 @@ export function registerDomainHandlers(deps: DomainHandlerDeps): void {
         }
         return delegated;
       }
-      return deps.runner.create({workspaceId:resolvedWorkspaceId,objective:input.objective,...(input.attachmentIds ? {attachmentIds:input.attachmentIds}:{}),...(input.acceptanceCriteria ? {acceptanceCriteria:input.acceptanceCriteria}:{}),...(parentTaskId ? {parentTaskId}:{}),...(fork !== undefined ? {fork:true}:{}),...(agentId ? {agentId}:{}),...(input.plan === true && bindTo === undefined ? {plan:true}:{}),...(input.runOptions||input.checkoutId ? {runOptions:{...parseRunOptions(input.runOptions),...(input.checkoutId?{sharedCheckout:input.checkoutId}:{})}}:{}),
+      let inheritedSharedCheckout: string | undefined;
+      if (fork !== undefined && input.shareParentCheckout === true && forkSource !== undefined && input.checkoutId === undefined) {
+        const workspace = workspaces.get(resolvedWorkspaceId);
+        if (workspace !== undefined) {
+          const parentKey = forkSource.threadId ?? forkSource.id;
+          const parentShared = sharedCheckout(deps.store, parentKey);
+          if (parentShared !== undefined) {
+            inheritedSharedCheckout = parentShared;
+          } else {
+            try {
+              const info = await existingCheckout(deps.store, workspace.rootPath, parentKey);
+              const id = checkoutId(info.path);
+              const listed = await checkouts(workspace.rootPath);
+              if (listed.some((c) => c.id === id)) inheritedSharedCheckout = id;
+            } catch {
+              // Non-git workspace or parent has no registered worktree yet.
+            }
+          }
+        }
+      }
+      const effectiveSharedCheckout = input.checkoutId ?? inheritedSharedCheckout;
+      return deps.runner.create({workspaceId:resolvedWorkspaceId,objective:input.objective,...(input.attachmentIds ? {attachmentIds:input.attachmentIds}:{}),...(input.acceptanceCriteria ? {acceptanceCriteria:input.acceptanceCriteria}:{}),...(parentTaskId ? {parentTaskId}:{}),...(fork !== undefined ? {fork:true}:{}),...(agentId ? {agentId}:{}),...(input.plan === true && bindTo === undefined ? {plan:true}:{}),...(input.runOptions||effectiveSharedCheckout ? {runOptions:{...parseRunOptions(input.runOptions),...(effectiveSharedCheckout?{sharedCheckout:effectiveSharedCheckout}:{})}}:{}),
         onCreated: (task: Task) => {
           if (bindTo !== undefined && deps.sandboxAgents !== undefined) {
             deps.sandboxAgents.bindThread(task.threadId ?? task.id, bindTo);
@@ -440,6 +462,9 @@ export function registerDomainHandlers(deps: DomainHandlerDeps): void {
   });
   router.handle('delegation.childKeys', DelegationChildKeysRequest, (): string[] => {
     return deps.subagents !== undefined ? [...deps.subagents.allChildThreadKeys()] : [];
+  });
+  router.handle('delegation.activeParentKeys', DelegationActiveParentKeysRequest, (): string[] => {
+    return deps.subagents !== undefined ? [...deps.subagents.activeParentThreadKeys()] : [];
   });
   router.handle('delegation.send', DelegationSendRequest, async (_event, input) => {
     if (deps.subagents === undefined) throw new Error('Subagent orchestration is not available.');

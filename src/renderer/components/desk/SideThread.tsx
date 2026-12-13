@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
-import { ExternalLink, MessagesSquare, Send, TextQuote } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ExternalLink, MessagesSquare, Send, Square, TextQuote } from 'lucide-react';
 import type { Task } from '@shared/domain';
 import { useThreadNavigation } from '../../hooks/useThreadNavigation';
 import { useTaskDetails } from '../../hooks/useTaskDetails';
@@ -28,30 +28,39 @@ function SideTurn({ task, live }: { task: Task; live: boolean }): React.JSX.Elem
 
 export function SideThread({ parent, draft }: { parent: Task; draft: { text: string } | null }): React.JSX.Element {
   const tasks = useTaskStore((s) => s.tasks);
+  const parentKey = threadKey(parent);
   const threads = useMemo(
-    () => groupThreads(Object.values(tasks)).filter((t) => t.key !== threadKey(parent)),
-    [tasks, parent],
+    () => groupThreads(Object.values(tasks)).filter((t) => t.key !== parentKey),
+    [tasks, parentKey],
   );
   const [key, select] = useState('');
   const side = threads.find((t) => t.key === key);
   const [text, setText] = useState('');
   const [error, fail] = useState('');
   const [busy, setBusy] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
   const agents = useAgents();
   const availableAgents = useMemo(() => agents.filter((a) => a.available), [agents]);
   const [agentId, setAgentId] = useState(() => localStorage.getItem('conductor.side.agent') ?? '');
-  const autoScroll = useAutoScroll({ resetKey: key });
+  const autoScroll = useAutoScroll({ resetKey: side?.key ?? '' });
   const scrollRef = autoScroll.ref;
   const { openThread } = useThreadNavigation();
+
+  useEffect(() => {
+    select((current) => (current === parentKey ? '' : current));
+    fail('');
+  }, [parentKey]);
 
   useEffect(() => {
     if (draft) {
       select('');
       setText(draft.text);
+      requestAnimationFrame(() => { inputRef.current?.focus(); });
     }
   }, [draft]);
 
-  const sideTurns = useMemo(() => (key ? threadTasks(tasks, key) : []), [tasks, key]);
+  const sideTurns = useMemo(() => (side ? threadTasks(tasks, side.key) : []), [tasks, side]);
   const sideMarkers = useMemo<ChatMarkerItem[]>(
     () => sideTurns.map((turn) => ({
       id: turn.id,
@@ -61,12 +70,12 @@ export function SideThread({ parent, draft }: { parent: Task; draft: { text: str
     })),
     [sideTurns],
   );
-  const latestTurn = sideTurns[sideTurns.length - 1] ?? side?.latest ?? null;
+  const latestTurn = side ? (sideTurns[sideTurns.length - 1] ?? side.latest) : null;
   const working = latestTurn !== null && isWorkingState(latestTurn.state);
   const status = latestTurn ? threadStatus(latestTurn, false) : null;
 
   async function send(): Promise<void> {
-    if (!text.trim() || busy) return;
+    if (!text.trim() || busy || working) return;
     setBusy(true);
     fail('');
     try {
@@ -75,7 +84,9 @@ export function SideThread({ parent, draft }: { parent: Task; draft: { text: str
         objective: text.trim(),
         workspaceId: side?.latest.workspaceId ?? parent.workspaceId,
         ...(chosen ? { agentId: chosen } : {}),
-        ...(side ? { parentTaskId: side.latest.id } : { forkFromTaskId: parent.id }),
+        ...(side
+          ? { parentTaskId: side.latest.id }
+          : { forkFromTaskId: parent.id, shareParentCheckout: true }),
       });
       useTaskStore.getState().upsert(task);
       select(threadKey(task));
@@ -84,6 +95,19 @@ export function SideThread({ parent, draft }: { parent: Task; draft: { text: str
       fail(errorText(e));
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function stop(): Promise<void> {
+    if (!latestTurn || !working || stopping) return;
+    setStopping(true);
+    fail('');
+    try {
+      await window.conductor.task.cancel(latestTurn.id);
+    } catch (e) {
+      fail(errorText(e));
+    } finally {
+      setStopping(false);
     }
   }
 
@@ -109,7 +133,7 @@ export function SideThread({ parent, draft }: { parent: Task; draft: { text: str
           variant="box"
           searchable={threads.length > 6}
           className="h-7 min-w-0 flex-1"
-          value={key}
+          value={side?.key ?? ''}
           onChange={(next) => {
             select(next);
             fail('');
@@ -206,6 +230,7 @@ export function SideThread({ parent, draft }: { parent: Task; draft: { text: str
       >
         <div className="flex items-center gap-1.5">
           <input
+            ref={inputRef}
             type="text"
             placeholder={side ? 'Follow up in side thread…' : 'Ask in side thread…'}
             className="desk-input min-w-0 flex-1"
@@ -213,14 +238,26 @@ export function SideThread({ parent, draft }: { parent: Task; draft: { text: str
             onChange={(e) => { setText(e.target.value); }}
             disabled={busy}
           />
-          <button
-            type="submit"
-            disabled={busy || !text.trim() || working}
-            className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md bg-primary px-2.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:cursor-default disabled:opacity-40"
-          >
-            <Send size={11} />
-            Send
-          </button>
+          {working ? (
+            <button
+              type="button"
+              onClick={() => { void stop(); }}
+              disabled={stopping}
+              className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-destructive/40 bg-destructive/10 px-2.5 text-xs font-medium text-destructive transition-colors hover:bg-destructive/15 disabled:cursor-default disabled:opacity-40"
+            >
+              <Square size={10} className="fill-current" />
+              Stop
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={busy || !text.trim()}
+              className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md bg-primary px-2.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:cursor-default disabled:opacity-40"
+            >
+              <Send size={11} />
+              Send
+            </button>
+          )}
         </div>
         {availableAgents.length > 0 ? (
           <div className="flex items-center justify-between gap-2">
@@ -234,7 +271,7 @@ export function SideThread({ parent, draft }: { parent: Task; draft: { text: str
                 localStorage.setItem('conductor.side.agent', next);
               }}
               options={[
-                { value: '', label: 'Auto agent' },
+                { value: '', label: 'Same as main thread' },
                 ...availableAgents.map((a) => ({
                   value: a.id,
                   label: a.name,

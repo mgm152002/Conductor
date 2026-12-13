@@ -4,12 +4,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { AcpAgentAdapter } from '@main/adapters/acp-agent-adapter';
+import { agyContextUsage } from '@main/adapters/antigravity-adapter';
 import { ClaudeCodeAdapter, claudeContextUsed, claudeContextWindow } from '@main/adapters/claude-code-adapter';
 import { ApprovalBridge } from '@main/adapters/approval-bridge';
 import { codexContextUsage } from '@main/adapters/codex-app-server-adapter';
 import type { CliEnvironment } from '@main/adapters/local-cli-adapter';
+import { PricingCatalog } from '@main/usage/pricing';
 import type { AdapterStreamEvent } from '@shared/adapter';
-import { contextFromData, contextFromEvent, contextPercent, contextSample, latestContextUsage } from '@shared/context-usage';
+import { contextFromData, contextFromEvent, contextPercent, contextSample, knownContextWindow, latestContextUsage } from '@shared/context-usage';
 
 // A stand-in ACP agent that reports context usage, then answers.
 const AGENT = String.raw`
@@ -120,6 +122,53 @@ out({ type: 'result', subtype: 'success', is_error: false, result: 'Done.', usag
       .toEqual({ usedTokens: 7, windowTokens: 100 });
     expect(codexContextUsage({ msg: { type: 'token_count', info: null } })).toBeUndefined();
   });
+
+  it('extracts Antigravity context usage from final usage with reported or fallback window', () => {
+    expect(agyContextUsage({ input_tokens: 15_000, output_tokens: 1_200, total_tokens: 16_200 }, 'gemini-3-pro'))
+      .toEqual({ usedTokens: 16_200, windowTokens: 1_000_000 });
+    expect(agyContextUsage({ input_tokens: 5_000, output_tokens: 500, context_window: 500_000 }, 'gemini-3-pro'))
+      .toEqual({ usedTokens: 5_500, windowTokens: 500_000 });
+    expect(agyContextUsage({ total_tokens: 0 }, 'gemini-3-pro')).toBeUndefined();
+    expect(agyContextUsage(null, 'gemini-3-pro')).toBeUndefined();
+  });
+
+  it('falls back to reply.usage for ACP agents that omit usage_update', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'conductor-acp-fallback-ctx-'));
+    dirs.push(dir);
+    const script = join(dir, 'agent.mjs');
+    writeFileSync(script, String.raw`
+let buffer = '';
+const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  buffer += chunk;
+  let at;
+  while ((at = buffer.indexOf('\n')) >= 0) {
+    const message = JSON.parse(buffer.slice(0, at));
+    buffer = buffer.slice(at + 1);
+    if (message.method === 'initialize') send({ id: message.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+    else if (message.method === 'session/new') send({ id: message.id, result: { sessionId: 's', models: { currentModelId: 'claude-sonnet-4-5', availableModels: [] } } });
+    else if (message.method === 'session/prompt') {
+      send({ method: 'session/update', params: { sessionId: 's', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done.' } } } });
+      send({ id: message.id, result: { stopReason: 'end_turn', usage: { inputTokens: 8000, outputTokens: 500, totalTokens: 8500 } } });
+    }
+  }
+});
+`);
+    const adapter = new AcpAgentAdapter(
+      { id: 'kiro', name: 'Kiro', command: 'fake-acp', capabilities: [{
+        id: 'objective.fulfill.kiro', title: 'Work', inputSchema: {}, outputSchema: {},
+        streaming: true, cancellable: true, resumable: false, requiredPermissions: [] }] },
+      { args: [script], modelKey: 'kiro', loginHint: 'n/a' },
+      async () => 'decline', fakeEnvironment(),
+    );
+    const handle = await adapter.start({ objective: 'hi', rootPath: dir, mode: 'read_only', taskId: 't', stepId: 's' });
+    const events: AdapterStreamEvent[] = [];
+    for await (const event of adapter.stream(handle)) events.push(event);
+    expect((await adapter.await(handle)).status).toBe('succeeded');
+    const contexts = events.filter((e) => e.kind === 'log').map((e) => contextFromData(e.data)).filter((c) => c !== undefined);
+    expect(contexts).toEqual([{ usedTokens: 8500, windowTokens: 200_000 }]);
+  }, 20_000);
 });
 
 describe('normalized context usage', () => {
@@ -141,5 +190,17 @@ describe('normalized context usage', () => {
     });
     expect(usage).toEqual({ usedTokens: 300, windowTokens: 1000, adapterId: 'codex', at: 'b' });
     expect(latestContextUsage({ events: [] })).toBeUndefined();
+  });
+
+  it('resolves model context windows from models.dev and built-in fallbacks', () => {
+    const catalog = PricingCatalog.fromModelsDev({
+      google: { models: { 'gemini-3-pro': { cost: { input: 2, output: 12 }, limit: { context: 1_048_576 } } } },
+      anthropic: { models: { 'claude-sonnet-4-5-20250929': { cost: { input: 3, output: 15 }, limit: { context: 200_000 } } } },
+    });
+    expect(catalog?.contextWindowFor('gemini-3-pro', 'antigravity')).toBe(1_048_576);
+    expect(catalog?.contextWindowFor('claude-sonnet-4-5', 'claude-code')).toBe(200_000);
+    expect(knownContextWindow('gemini-4-neon', 'antigravity')).toBe(1_000_000);
+    expect(knownContextWindow('claude-opus-4', 'claude-code')).toBe(200_000);
+    expect(knownContextWindow(undefined, 'antigravity')).toBe(1_000_000);
   });
 });

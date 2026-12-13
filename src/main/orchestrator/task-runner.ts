@@ -36,8 +36,11 @@ interface TaskRunnerDeps {
   toolApprovals?: ToolApprovalBroker;
   /** Plan mode: records that a task is planned by a chosen agent. */
   planMode?: { request(taskId: string, plannerAdapterId: string): void };
-  /** Saves the composer's model/effort choices for a message. */
-  runOptions?: { save(taskId: string, options: RunOptions, mainAgentId?: string): void };
+  /** Saves and reads the composer's model/effort choices for a message. */
+  runOptions?: {
+    save(taskId: string, options: RunOptions, mainAgentId?: string): void;
+    options?(taskId: string): RunOptions;
+  };
   /** Loads agents' model lists so Auto routing can pick a model (bounded wait). */
   warmModels?: (agentIds: string[]) => Promise<void>;
   /** Names a new thread from its first message (fire-and-forget, background). */
@@ -93,8 +96,12 @@ export class TaskRunner {
     // CLI: if the step later falls back to another provider, that provider
     // runs its own Settings/Auto model instead of a foreign model id.
     const mainAgentId = plan === true ? agentId : (agentId ?? this.continueAdapterId(task));
-    if (runOptions !== undefined || mainAgentId !== undefined) {
-      this.deps.runOptions?.save(task.id, runOptions ?? {}, mainAgentId);
+    const inheritedMain = plan === true ? undefined : this.inheritedMainChoice(task, mainAgentId, runOptions);
+    const effectiveRunOptions = inheritedMain !== undefined
+      ? { ...(runOptions ?? {}), main: inheritedMain }
+      : runOptions;
+    if (effectiveRunOptions !== undefined || mainAgentId !== undefined) {
+      this.deps.runOptions?.save(task.id, effectiveRunOptions ?? {}, mainAgentId);
     }
     // Name the thread from its first message in the background; creation and
     // execution never wait on the title call. Scheduled only after the run
@@ -168,8 +175,29 @@ export class TaskRunner {
   /** The previous turn's agent when a follow-up will continue on it, if still available. */
   private continueAdapterId(task: Task): string | undefined {
     if (task.parentTaskId === undefined) return undefined;
-    const adapterId = lastAdapterFor(this.deps.store, task.parentTaskId);
+    const adapterId = lastAdapterFor(this.deps.store, task.parentTaskId)
+      ?? this.deps.runOptions?.options?.(task.parentTaskId).mainAgentId;
     return adapterId !== undefined && this.agentAvailable(adapterId) ? adapterId : undefined;
+  }
+
+  /**
+   * Inherit the parent turn's composer model/effort choice on follow-ups and
+   * forks when the caller did not specify one and the turn continues on the
+   * same agent, without leaking a foreign model slug across adapters.
+   */
+  private inheritedMainChoice(
+    task: Task,
+    mainAgentId: string | undefined,
+    runOptions: RunOptions | undefined,
+  ): RunOptions['main'] {
+    if (task.parentTaskId === undefined || mainAgentId === undefined || runOptions?.main !== undefined) return undefined;
+    const parentOptions = this.deps.runOptions?.options?.(task.parentTaskId);
+    if (parentOptions?.main === undefined) return undefined;
+    const parentLast = lastAdapterFor(this.deps.store, task.parentTaskId);
+    const parentOwner = parentOptions.mainAgentId ?? parentLast;
+    if (parentOwner !== mainAgentId) return undefined;
+    if (parentLast !== undefined && parentLast !== mainAgentId) return undefined;
+    return parentOptions.main;
   }
 
   private followUpPlan(task: Task): PlanDecomposition | undefined {

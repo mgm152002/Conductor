@@ -13,6 +13,7 @@ import { cn } from '../../lib/cn';
 import { Tool,useDimension,insertContext } from './controls';
 import { MenuSelect } from '../ui/MenuSelect';
 import { SideThread } from './SideThread';
+import { isDelegationActive } from '@shared/delegation';
 import { useDelegations } from '../../hooks/useDelegations';
 import type { ContextItem } from '../chat/drafting';
 import type { ReviewTarget } from './Reviews';
@@ -70,6 +71,7 @@ export function Desk({task,turns,children,header,details}:{task:Task;turns:Task[
   const { lineage, refresh: refreshDelegations } = useDelegations(taskId);
   const [selectedSubagent, setSelectedSubagent] = useState<string | null>(null);
   const subagentCount = lineage.children.length;
+  const subagentRunning = lineage.children.some((c) => isDelegationActive(c.workState));
   const subagentAttention = lineage.children.reduce((n, c) => n + c.pendingApprovals + c.pendingQuestions, 0);
   const priorSubagents = useRef(0);
   useEffect(() => {
@@ -219,7 +221,7 @@ export function Desk({task,turns,children,header,details}:{task:Task;turns:Task[
       {local&&<ProjectActions project={task.workspaceId} launch={action=>void launch(action)}/>}
       {local&&<Tool icon={SquareTerminal} label="Terminal" active={terminal} click={()=>{showTerminal(!terminal);maximize(null);}}/>}
       <span className="mx-0.5 h-4 w-px shrink-0 bg-border/80" aria-hidden="true"/>
-      {(Object.keys(tabs) as Tab[]).filter(t=>local||t==='side').map(t=><Tool key={t} label={tabs[t][1]} icon={tabs[t][0]} active={tab===t} click={()=>toggle(t)}>{tabs[t][1]}{t==='subagents'&&subagentCount>0?<span className={cn('ml-0.5 rounded-full px-1.5 py-px text-[10px] font-semibold leading-tight',subagentAttention>0?'bg-warning/20 text-warning':'bg-muted text-muted-foreground')}>{subagentCount}</span>:null}</Tool>)}
+      {(Object.keys(tabs) as Tab[]).filter(t=>local||t==='side').map(t=><Tool key={t} label={tabs[t][1]} icon={tabs[t][0]} active={tab===t} click={()=>toggle(t)}>{tabs[t][1]}{t==='subagents'&&subagentCount>0?<span className={cn('ml-0.5 inline-flex items-center gap-1 rounded-full px-1.5 py-px text-[10px] font-semibold leading-tight tabular-nums',subagentAttention>0?'bg-amber-500/15 text-amber-600 dark:text-amber-300':subagentRunning?'bg-sky-500/12 text-sky-600 dark:text-sky-300':'bg-muted text-muted-foreground')}>{subagentRunning&&subagentAttention===0?<span className="size-1.5 animate-pulse rounded-full bg-sky-500 dark:bg-sky-400" aria-hidden="true" />:null}{subagentCount}</span>:null}</Tool>)}
     </div>
     {find&&<div className="desk-bar"><input autoFocus className="flex-1" placeholder="Find a message…" value={query} onChange={e=>search(e.target.value)} onKeyDown={e=>{if(e.key==='Escape')showFind(false);if(e.key==='Enter')step(e.shiftKey?-1:1);}}/>
       <span className="px-1 text-[11px] tabular-nums text-muted-foreground">{matches.length?position+1:0} / {matches.length}</span>

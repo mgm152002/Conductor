@@ -10,6 +10,7 @@ import type { CliEnvironment } from './local-cli-adapter';
 import { argvPrompt } from './objective-cli-adapter';
 import { isAccept, type GateRequest, type QuestionAsker, type ToolApprover } from './tool-gate';
 import { AGY_QUESTION_TOOL, askThroughTool } from './question-tools';
+import { contextSample, knownContextWindow, type ContextSample } from '@shared/context-usage';
 
 // Antigravity CLI (`agy -p`) asking Conductor before each tool call.
 //
@@ -345,6 +346,8 @@ export class AntigravityAdapter extends GatedAgentAdapter {
         const step = obj(event['step_update']) ?? {};
         const conversation = str(step['conversation_id']);
         if (conversation !== undefined) this.conversations.set(live.handle.sessionId, conversation);
+        const stepContext = agyContextUsage(obj(step['usage']), this.models.get(live.handle.sessionId) ?? pinnedModel(live.data, 'antigravity'));
+        if (stepContext !== undefined) live.events.push('log', { context: stepContext, source: 'Antigravity' });
         if (step['step_type'] === 'agent_response' && typeof step['text_delta'] === 'string') {
           reply += step['text_delta'];
           pushReply();
@@ -403,6 +406,8 @@ export class AntigravityAdapter extends GatedAgentAdapter {
           inputTokens: n('input_tokens'), cachedInputTokens: n('cache_read_tokens'), outputTokens: n('output_tokens'),
           reasoningTokens: n('thinking_tokens'), totalTokens: n('total_tokens'), ...(model ? { model } : {}),
         } });
+        const context = agyContextUsage(usage, model);
+        if (context !== undefined) live.events.push('log', { context, source: 'Antigravity' });
       }
       if (status === 'SUCCESS') {
         if (response.trim() !== '') live.events.push('stdout', response.replace(/\n$/, ''));
@@ -448,6 +453,18 @@ export class AntigravityAdapter extends GatedAgentAdapter {
     });
     return true;
   }
+}
+
+/** Context-window usage from an Antigravity usage payload. */
+export function agyContextUsage(usage: Json | null, model?: string): ContextSample | undefined {
+  if (usage === null) return undefined;
+  const n = (key: string): number | undefined => (typeof usage[key] === 'number' && Number.isFinite(usage[key]) ? usage[key] as number : undefined);
+  const input = n('input_tokens');
+  const output = n('output_tokens');
+  const used = n('total_tokens') ?? (input !== undefined || output !== undefined ? (input ?? 0) + (output ?? 0) : undefined);
+  if (used === undefined || used <= 0) return undefined;
+  const window = n('context_window') ?? n('window_tokens') ?? n('max_context_tokens') ?? knownContextWindow(model, 'antigravity');
+  return contextSample(used, window);
 }
 
 /** The same launch, resuming the conversation with a new prompt. */
