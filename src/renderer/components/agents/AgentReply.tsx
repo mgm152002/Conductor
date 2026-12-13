@@ -3,7 +3,8 @@ import { MessageActions } from '../chat/MessageActions';
 import type { Task } from '@shared/domain';
 import type { SandboxAgent } from '@shared/sandbox-agents';
 import { useTaskDetails } from '../../hooks/useTaskDetails';
-import { betweenTurnHandoff, buildTimeline, latestActivity, turnRun, type TurnRun } from '../../lib/timeline';
+import { betweenTurnHandoff, buildTimeline, hasRunningWork, turnRun, type TurnRun } from '../../lib/timeline';
+import { usePreferences } from '../../stores/preferences';
 import { agentLabel } from '../../lib/usage-format';
 import { isWorkingState } from '../../lib/thread-status';
 import { relativeTime } from '../../lib/time';
@@ -64,8 +65,10 @@ export function AgentReply({ agent, task, onText, previousRun, onRun, onFork, na
     return undefined;
   }, [items]);
   useEffect(() => { if (reply !== '' && !live) onText?.(task.id, reply); }, [reply, live, onText, task.id]);
-  const current = live ? latestActivity(items) : undefined;
   const visible = capacity !== undefined ? items.filter((item) => item.kind !== 'work' || !item.entries.some((entry) => CAPACITY.test(entry.label))) : items;
+  const activityPref = usePreferences((s) => s.activity);
+  const workVisible = activityPref !== 'hidden' && activityPref !== 'zen';
+  const showWorking = live && !(workVisible && hasRunningWork(visible));
 
   return (
     <div className="group/msg min-w-0">
@@ -78,10 +81,10 @@ export function AgentReply({ agent, task, onText, previousRun, onRun, onFork, na
       ) : null}
       <div className="min-w-0">
         {capacity !== undefined ? <div className="mb-2"><Alert tone="warning">{capacity}</Alert></div> : null}
-        {visible.length > 0 ? <MessagesTimeline items={visible} live={live} /> : null}
+        {visible.length > 0 ? <MessagesTimeline items={visible} live={live} taskId={task.id} /> : null}
         {details !== null ? <div className="mt-3 empty:hidden"><DeliveredFiles taskId={task.id} artifacts={details.artifacts} /></div> : null}
-        {live ? (
-          <WorkingIndicator className="mt-1" label={current !== undefined || visible.length > 0 ? 'Working' : 'Thinking'} since={task.createdAt} />
+        {showWorking ? (
+          <WorkingIndicator className="mt-1" label={visible.length > 0 ? 'Working' : 'Thinking'} since={task.createdAt} />
         ) : null}
         {!live && visible.length === 0 && capacity === undefined && details !== null && !details.artifacts.some((artifact) => artifact.delivered === true) ? <p className="text-xs text-muted-foreground">No reply.</p> : null}
         <div className="mt-2 empty:hidden"><PendingApprovalPanel task={task} /></div>

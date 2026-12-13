@@ -80,6 +80,7 @@ beforeEach(() => {
   useApprovalStore.setState({ pending: [] });
   useQuestionStore.setState({ pending: [] });
   useThreadTierStore.setState({ prefs: {} });
+  useUiStore.setState({ expandedSpaces: {} });
 });
 
 it('offers simple casual Chat without requiring a project or exposing task controls', () => {
@@ -124,7 +125,7 @@ it('offers rename actions for populated Chat history and the open chat', () => {
   expect(open).toContain('aria-label="Rename chat: Saved chat"');
 });
 
-it('renders personal chats as draggable with space and ungrouped drop targets', () => {
+it('renders spaces collapsed by default and reveals draggable member chats when expanded', () => {
   useChatStore.setState({
     spaces: [{ id: 'space-1', name: 'Trip planning', createdAt: '2026-10-25', updatedAt: '2026-10-25', threadCount: 1 }],
     threads: [
@@ -133,16 +134,30 @@ it('renders personal chats as draggable with space and ungrouped drop targets', 
     ],
   });
 
-  const html = renderToStaticMarkup(createElement(MemoryRouter, { initialEntries: ['/home'] }, createElement(Sidebar)));
+  const collapsed = renderToStaticMarkup(createElement(MemoryRouter, { initialEntries: ['/home'] }, createElement(Sidebar)));
+
+  expect(collapsed).toContain('data-chat-space-id="space-1"');
+  expect(collapsed).toContain('aria-expanded="false"');
+  expect(collapsed).toContain('aria-label="Expand space: Trip planning"');
+  expect(collapsed).not.toContain('data-chat-thread-id="chat-1"');
+  expect(collapsed).toContain('data-chat-thread-id="chat-2"');
+  expect(collapsed).toContain('draggable="true"');
+  expect(collapsed).toContain('data-chat-ungrouped-drop-target=""');
+  expect(collapsed).toContain('Drag to a space');
+
+  useUiStore.getState().toggleSpace('space-1');
+  const expanded = renderToStaticMarkup(createElement(MemoryRouter, { initialEntries: ['/home'] }, createElement(Sidebar)));
 
   // Rows carry the drag source, spaces and the ungrouped Chats list the targets:
   // dropping on a space calls chat.setThreadSpace(id, spaceId); dropping on
   // Chats calls it with null, which stops context sharing in both directions.
-  expect(html).toContain('data-chat-thread-id="chat-1"');
-  expect(html).toContain('draggable="true"');
-  expect(html).toContain('data-chat-space-id="space-1"');
-  expect(html).toContain('data-chat-ungrouped-drop-target=""');
-  expect(html).toContain('Drag to a space');
+  expect(expanded).toContain('aria-expanded="true"');
+  expect(expanded).toContain('aria-label="Collapse space: Trip planning"');
+  expect(expanded).toContain('data-chat-thread-id="chat-1"');
+  expect(expanded).toContain('draggable="true"');
+  expect(expanded).toContain('data-chat-space-id="space-1"');
+  expect(expanded).toContain('data-chat-ungrouped-drop-target=""');
+  expect(expanded).toContain('Drag to a space');
 });
 
 it('shows the renamed Work thread title with a rename action in the sidebar', () => {

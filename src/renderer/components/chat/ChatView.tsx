@@ -9,7 +9,7 @@ import { useTaskStore, useUiStore, useWorkspaceStore } from '../../stores';
 import { threadKey, threadTasks } from '../../lib/threads';
 import { useFocusedTask } from '../workspace/useFocusedTask';
 import { useTaskDetails } from '../../hooks/useTaskDetails';
-import { betweenTurnHandoff, buildTimeline, turnRun, type TimelineItem, type TurnRun } from '../../lib/timeline';
+import { betweenTurnHandoff, buildTimeline, hasRunningWork, turnRun, type TimelineItem, type TurnRun } from '../../lib/timeline';
 import { isWorkingState } from '../../lib/thread-status';
 import { formatDuration } from '../../lib/time';
 import { Alert, Button } from '../ui/primitives';
@@ -37,6 +37,9 @@ import { useElementHeight } from '../../hooks/useElementHeight';
 import { WorkBoard } from './WorkBoard';
 import { agentLabel, formatCost, outputRate, usageBreakdown } from '../../lib/usage-format';
 import { WorkingIndicator } from './WorkingIndicator';
+import { ChatMarkers, type ChatMarkerItem } from './ChatMarkers';
+import { ScrollToBottomButton } from './ScrollToBottomButton';
+import { useAutoScroll } from '../../hooks/useAutoScroll';
 import { ReplyContext, type ReplySender } from '../../lib/reply-context';
 
 // The main surface: a thread header, a centred message
@@ -57,12 +60,18 @@ function useNow(active: boolean): number {
 function StatusLine({ task, details, items }: { task: Task; details: TaskDetails | null; items: TimelineItem[] }): React.JSX.Element | null {
   const working = isWorkingState(task.state);
   const now = useNow(working);
+  const activity = usePreferences((s) => s.activity);
   if (working) {
-    // One quiet row while the agent works: three pulsing dots and the elapsed
-    // time. What it is doing is already listed in the steps above.
-    const label = task.state === 'VERIFYING' ? 'Verifying' : 'Working';
     const runningSteps = details?.steps.filter((step) => step.status === 'running') ?? [];
     const source = runningSteps.length > 1 ? `${runningSteps.length} agents` : undefined;
+    const workVisible = activity !== 'hidden' && activity !== 'zen';
+    // When a running tool call is already animating at the tail of the timeline,
+    // let that row be the live indicator instead of stacking a second "Working" line.
+    if (workVisible && task.state !== 'VERIFYING' && source === undefined && hasRunningWork(items)) {
+      return null;
+    }
+    const hasOutput = items.some((item) => item.kind !== 'user');
+    const label = task.state === 'VERIFYING' ? 'Verifying' : hasOutput ? 'Working' : 'Thinking';
     const elapsed = Math.max(0, now - Date.parse(task.createdAt));
     return (
       <WorkingIndicator label={label} elapsed={formatDuration(elapsed)} detail={source} />
@@ -212,8 +221,9 @@ function Thread({ focused, project }: { focused: Task; project: Workspace | unde
   const detailsOpen = useUiStore((s) => s.detailsOpen);
   const noFloat = !usePreferences(s=>s.showDetails) || detailsOpen;
   const openDetails = useUiStore((s) => s.openDetails);
-  const scroller = useRef<HTMLDivElement>(null);
-  const stick = useRef(true);
+  const autoScroll = useAutoScroll({ resetKey: key });
+  const scroller = autoScroll.ref;
+  const follow = autoScroll.follow;
   const composerReply = useRef<ReplySender | null>(null);
   const replyToThread = useCallback<ReplySender>(async (text) => {
     const send = composerReply.current;
@@ -227,20 +237,6 @@ function Thread({ focused, project }: { focused: Task; project: Workspace | unde
     void window.conductor.task.thread(key).then((list) => { if (active) useTaskStore.getState().setTasks(list); }).catch(() => {});
     return () => { active = false; };
   }, [key, latest.id]);
-  useEffect(() => { stick.current = true; }, [key]);
-
-  const followFrame = useRef<number | null>(null);
-  const follow = useCallback(() => {
-    if (!stick.current || followFrame.current !== null) return;
-    followFrame.current = requestAnimationFrame(() => {
-      followFrame.current = null;
-      const element = scroller.current;
-      if (element !== null && stick.current) element.scrollTop = element.scrollHeight;
-    });
-  }, []);
-  useEffect(() => () => {
-    if (followFrame.current !== null) cancelAnimationFrame(followFrame.current);
-  }, []);
   const handleTurnDetails = useCallback((taskId: string) => {
     useTaskStore.getState().focus(taskId);
     openDetails('files');
@@ -257,6 +253,18 @@ function Thread({ focused, project }: { focused: Task; project: Workspace | unde
   useLayoutEffect(() => { follow(); }, [dockHeight, follow]);
   const root = turns[0] ?? latest;
   const forkedFrom = isForkRoot(root) ? root.parentTaskId : undefined;
+  const sections = useMemo(() => threadSections(turns), [turns]);
+  const markerItems = useMemo<ChatMarkerItem[]>(
+    () => sections
+      .filter((section): section is Extract<typeof section, { kind: 'turn' }> => section.kind === 'turn')
+      .map((section) => ({
+        id: section.task.id,
+        label: section.task.objective,
+        at: section.task.createdAt,
+        live: isWorkingState(section.task.state),
+      })),
+    [sections],
+  );
 
   return (
     <Desk task={latest} turns={turns}
@@ -265,10 +273,7 @@ function Thread({ focused, project }: { focused: Task; project: Workspace | unde
         <div className="relative flex min-h-0 flex-1 flex-col">
         <div
           ref={scroller}
-          onScroll={(event) => {
-            const el = event.currentTarget;
-            stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-          }}
+          onScroll={autoScroll.onScroll}
           // Room on the right for the floating details card, so it never covers the chat.
           className={cn('min-h-0 flex-1 overflow-y-auto', !noFloat && '@min-[60rem]:pr-[300px]')}
         >
@@ -277,7 +282,7 @@ function Thread({ focused, project }: { focused: Task; project: Workspace | unde
             {forkedFrom !== undefined ? <ForkedHistory sourceId={forkedFrom} onLoaded={follow} depth={0} /> : null}
             {/* Interactive agent UI in this thread answers through the docked composer. */}
             <ReplyContext.Provider value={replyToThread}>
-            {threadSections(turns).map((section) => section.kind === 'earlier' ? (
+            {sections.map((section) => section.kind === 'earlier' ? (
               <EarlierVersion key={section.id} count={section.tasks.length} open={openVersions.has(section.id)}
                 toggle={() => { setOpenVersions((current) => { const next = new Set(current); if (!next.delete(section.id)) next.add(section.id); return next; }); }}>
                 {section.tasks.map((turn) => <Turn key={turn.id} task={turn} isLatest={false} onLoaded={follow} onDetails={handleTurnDetails} />)}
@@ -301,6 +306,19 @@ function Thread({ focused, project }: { focused: Task; project: Workspace | unde
             </ReplyContext.Provider>
           </div>
         </div>
+        <ChatMarkers
+          scrollerRef={scroller}
+          items={markerItems}
+          bottomOffset={dockHeight}
+          className={cn(!noFloat && '@min-[60rem]:right-[308px]')}
+        />
+        <ScrollToBottomButton
+          visible={autoScroll.showJump}
+          onClick={() => { autoScroll.scrollToBottom(); }}
+          bottomOffset={dockHeight}
+          streaming={isWorkingState(latest.state)}
+          className={cn(!noFloat && '@min-[60rem]:pr-[300px]')}
+        />
         {/* The composer floats over the end of the conversation; messages
             scroll underneath it, blurred by its glass. */}
         <div ref={dock} className={cn('pointer-events-none absolute inset-x-0 bottom-0 px-5 [&>*]:pointer-events-auto', !noFloat && '@min-[60rem]:pr-[320px]')}>
@@ -412,6 +430,10 @@ function ForkDraft({ sourceId, project }: { sourceId: string; project: Workspace
     if (element !== null) element.scrollTop = element.scrollHeight;
   }, []);
   useLayoutEffect(() => { toBottom(); }, [dockHeight, turns.length, toBottom]);
+  const forkMarkers = useMemo<ChatMarkerItem[]>(
+    () => turns.map((turn) => ({ id: turn.id, label: turn.objective, at: turn.createdAt })),
+    [turns],
+  );
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <header className="window-header flex shrink-0 items-center gap-2 px-4">
@@ -434,6 +456,7 @@ function ForkDraft({ sourceId, project }: { sourceId: string; project: Workspace
             </p>
           </div>
         </div>
+        <ChatMarkers scrollerRef={scroller} items={forkMarkers} bottomOffset={dockHeight} />
         <div ref={dock} className="pointer-events-none absolute inset-x-0 bottom-0 px-5 [&>*]:pointer-events-auto">
           {source !== undefined ? <Composer task={null} fork={source} autoFocus /> : null}
         </div>

@@ -11,6 +11,7 @@ import { projectActions } from './repo-actions';
 import { threadKey } from '../../lib/threads';
 import { cn } from '../../lib/cn';
 import { Tool,useDimension,insertContext } from './controls';
+import { MenuSelect } from '../ui/MenuSelect';
 import { SideThread } from './SideThread';
 import { useDelegations } from '../../hooks/useDelegations';
 import type { ContextItem } from '../chat/drafting';
@@ -204,22 +205,25 @@ export function Desk({task,turns,children,header,details}:{task:Task;turns:Task[
   const step=(delta:number)=>{if(matches.length)jump(n=>(n+delta+matches.length)%matches.length);};
   const expand=(which:'right'|'bottom')=><Tool label={max?'Restore size':'Maximize'} icon={max?Minimize2:Maximize2} click={()=>maximize(max?null:which)}/>;
   const panel=tab!==null;
+  const TabIcon=tab?tabs[tab][0]:null;
   return <div className="flex h-full min-h-0 flex-col">
     {header}
     <div className="desk-bar">
       <Tool icon={Search} label="Find in conversation" active={find} click={()=>showFind(!find)}/>
       <Tool icon={Copy} label="Copy thread reference" click={()=>void navigator.clipboard.writeText('conductor://thread/'+taskId)}/>
       {local&&<Tool icon={detached?PanelTopClose:AppWindow} label={detached?'Return to main window':'Open thread in new window'} click={()=>void window.conductor.desk.window(taskId).catch(e=>useUiStore.getState().setNotice(String(e)))}/>}
-      {minimap&&turns.length>1&&<select aria-label="Jump to message" className="max-w-36" value="" onChange={e=>document.getElementById('turn-'+e.target.value)?.scrollIntoView({block:'start'})}><option value="" disabled>{turns.length} turns</option>{turns.map((t,i)=><option key={t.id} value={t.id}>{i+1}. {t.objective.slice(0,85)}</option>)}</select>}
+      {minimap&&turns.length>1&&<MenuSelect label="Jump to message" className="max-w-36" value="" onChange={v=>{if(v)document.getElementById('turn-'+v)?.scrollIntoView({block:'start'});}} options={[{value:'',label:`${turns.length} turns`,disabled:true},...turns.map((t,i)=>({value:t.id,label:`${i+1}. ${t.objective.slice(0,85)}`}))]}/>}
       {quote&&<Tool icon={TextQuote} label="Quote selection" click={()=>{insertContext(quote);setQuote('');}}>Quote</Tool>}
       <span className="flex-1"/>
       <Tool icon={Info} label="Thread details card" active={showDetails} click={()=>usePreferences.setState({showDetails:!showDetails})}/>
       {local&&<ProjectActions project={task.workspaceId} launch={action=>void launch(action)}/>}
       {local&&<Tool icon={SquareTerminal} label="Terminal" active={terminal} click={()=>{showTerminal(!terminal);maximize(null);}}/>}
-      {(Object.keys(tabs) as Tab[]).filter(t=>local||t==='side').map(t=><Tool key={t} label={tabs[t][1]} icon={tabs[t][0]} active={tab===t} click={()=>toggle(t)}>{tabs[t][1]}{t==='subagents'&&subagentCount>0?<span className={cn('ml-1 rounded-full px-1.5 text-[10px] font-semibold',subagentAttention>0?'bg-warning/20 text-warning':'bg-muted text-muted-foreground')}>{subagentCount}</span>:null}</Tool>)}
+      <span className="mx-0.5 h-4 w-px shrink-0 bg-border/80" aria-hidden="true"/>
+      {(Object.keys(tabs) as Tab[]).filter(t=>local||t==='side').map(t=><Tool key={t} label={tabs[t][1]} icon={tabs[t][0]} active={tab===t} click={()=>toggle(t)}>{tabs[t][1]}{t==='subagents'&&subagentCount>0?<span className={cn('ml-0.5 rounded-full px-1.5 py-px text-[10px] font-semibold leading-tight',subagentAttention>0?'bg-warning/20 text-warning':'bg-muted text-muted-foreground')}>{subagentCount}</span>:null}</Tool>)}
     </div>
     {find&&<div className="desk-bar"><input autoFocus className="flex-1" placeholder="Find a message…" value={query} onChange={e=>search(e.target.value)} onKeyDown={e=>{if(e.key==='Escape')showFind(false);if(e.key==='Enter')step(e.shiftKey?-1:1);}}/>
-      {matches.length?position+1:0} / {matches.length}<Tool label="Previous result" icon={ChevronUp} click={()=>step(-1)}/><Tool label="Next result" icon={ChevronDown} click={()=>step(1)}/><Tool label="Close search" icon={X} click={()=>showFind(false)}/></div>}
+      <span className="px-1 text-[11px] tabular-nums text-muted-foreground">{matches.length?position+1:0} / {matches.length}</span>
+      <Tool label="Previous result" icon={ChevronUp} click={()=>step(-1)}/><Tool label="Next result" icon={ChevronDown} click={()=>step(1)}/><Tool label="Close search" icon={X} click={()=>showFind(false)}/></div>}
     <div className="relative flex min-h-0 flex-1">
       <div className={cn('relative min-w-0 flex-1 flex-col',max==='right'?'hidden':'flex')}>
         <div data-area="conversation" className={cn('thread-layout relative min-h-0 flex-1 flex-col',max==='bottom'?'hidden':'flex')} onMouseUp={()=>{
@@ -227,28 +231,42 @@ export function Desk({task,turns,children,header,details}:{task:Task;turns:Task[
           const turn=selection?.anchorNode?.parentElement?.closest<HTMLElement>('[data-turn]');
           setQuote(text&&turn?'[Turn '+turn.dataset.turn+']\n> '+text.replaceAll('\n','\n> ')+'\n':'');
         }}>{!changes&&showDetails?details:null}{children}
-          {minimap&&turns.length>2&&<div className="absolute top-16 left-0 flex max-h-[50%] w-4 flex-col gap-1 overflow-auto px-1">{turns.map((t,i)=><button key={t.id} title={t.objective} aria-label={'Jump to turn '+(i+1)} className="h-2 shrink-0 cursor-pointer rounded bg-muted-foreground/30 hover:bg-primary" onClick={()=>document.getElementById('turn-'+t.id)?.scrollIntoView({block:'start'})}/>)}</div>}
         </div>
         {terminal&&local&&<>
           {!max&&bottom.handle}
-          <section data-area="terminal" aria-label="Thread terminal" style={max?{flex:1}:{height:bottom.value,maxHeight:'65%'}} className="flex min-h-0 flex-col border-t border-border">
-            <div className="desk-bar"><SquareTerminal size={14}/>Local terminal<span className="flex-1"/>{expand('bottom')}<Tool icon={X} label="Hide terminal" click={()=>{showTerminal(false);maximize(null);}}/></div>
-            <Suspense fallback="Loading terminal…"><Terminal taskId={taskId} preferred={shellRequest} preview={openPreview}/></Suspense>
+          <section data-area="terminal" aria-label="Thread terminal" style={max?{flex:1}:{height:bottom.value,maxHeight:'65%'}} className="flex min-h-0 flex-col border-t border-border bg-background">
+            <div className="desk-bar"><SquareTerminal size={13.5} className="text-muted-foreground"/><span className="font-medium text-foreground">Terminal</span><span className="flex-1"/>{expand('bottom')}<Tool icon={X} label="Hide terminal" click={()=>{showTerminal(false);maximize(null);}}/></div>
+            <Suspense fallback={<div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">Loading terminal…</div>}><Terminal taskId={taskId} preferred={shellRequest} preview={openPreview}/></Suspense>
           </section>
         </>}
       </div>
       {panel&&!max&&right.handle}
       <aside data-area="tools" aria-label="Workspace tools" className={cn('min-h-0 min-w-0 shrink-0 flex-col border-l border-border bg-background',panel&&max!=='bottom'?'flex':'hidden')} style={max?{flex:1}:{width:right.value,maxWidth:'min(65%, max(300px, 100% - 370px))'}}>
-        <div className="desk-bar"><span className="flex-1 pl-1 font-medium">{tab&&tabs[tab][1]}</span>{expand('right')}<Tool label="Close panel" icon={X} click={()=>{setTab(null);maximize(null);}}/></div>
-        <Suspense fallback="Opening…">
+        <div className="desk-bar">
+          {TabIcon&&<TabIcon size={13.5} className="shrink-0 text-muted-foreground"/>}
+          <span className="flex-1 font-medium text-foreground">{tab&&tabs[tab][1]}</span>
+          {expand('right')}
+          <Tool label="Close panel" icon={X} click={()=>{setTab(null);maximize(null);}}/>
+        </div>
+        <Suspense fallback={<div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">Opening…</div>}>
           {[...mounted].map(t=><div key={t} className={cn('min-h-0 flex-1',t!==tab&&'hidden')}>
             {t==='subagents'?<SubagentsPanel selectedId={selectedSubagent} onSelect={setSelectedSubagent} onRefresh={refreshDelegations}>{lineage.children}</SubagentsPanel>:t==='reviews'?<Reviews workspaceId={task.workspaceId} review={review}/>:t==='files'?<Editor taskId={taskId} review={review} reveal={reveal}/>:t==='git'?<GitPanel taskId={taskId} review={review}/>:t==='side'?<SideThread parent={task} draft={sideDraft}/>:<Browser taskId={taskId} active={tab==='browser'&&max!=='bottom'} request={request}/>}
           </div>)}
         </Suspense>
-        {line&&<div className="flex flex-col gap-2 border-t border-border p-2 text-xs"><pre className="max-h-20 overflow-auto">{line}</pre>
-          <textarea autoFocus className="desk-input" placeholder="Review comment" value={comment} onChange={e=>write(e.target.value)}/>
-          <div className="desk-bar"><button onClick={()=>{review('');write('');}}>Cancel</button><button disabled={!comment.trim()} onClick={()=>{collect([...notes,{text:line+'\n'+comment,...(target?{target:{...target,body:comment.trim()}}:{})}]);write('');review('');}}>Add comment</button></div></div>}
-        {notes.length>0&&<div className="desk-bar"><button onClick={()=>{insertContext('Review comments:\n\n'+notes.map(n=>n.text).join('\n\n'));collect([]);maximize(null);}}>Add {notes.length} comments to draft</button>{remote.length>0&&<button disabled={posting} title="Post the PR line comments as one GitHub review" onClick={()=>void submitToGitHub()}>{posting?'Submitting…':'Submit '+remote.length+' to GitHub'}</button>}<button onClick={()=>collect(notes.slice(0,-1))}>Undo last</button></div>}
+        {line&&<div className="flex flex-col gap-2 border-t border-border bg-surface/60 p-2.5 text-xs">
+          <pre className="max-h-20 overflow-auto rounded-md border border-border/70 bg-muted/40 px-2 py-1.5 font-mono text-[11px] text-muted-foreground">{line}</pre>
+          <textarea autoFocus className="desk-input" placeholder="Write a review comment…" value={comment} onChange={e=>write(e.target.value)}/>
+          <div className="flex items-center justify-end gap-1.5">
+            <button type="button" className="inline-flex h-7 cursor-pointer items-center rounded-md px-2.5 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground" onClick={()=>{review('');write('');}}>Cancel</button>
+            <button type="button" className="inline-flex h-7 cursor-pointer items-center rounded-md bg-primary px-2.5 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40" disabled={!comment.trim()} onClick={()=>{collect([...notes,{text:line+'\n'+comment,...(target?{target:{...target,body:comment.trim()}}:{})}]);write('');review('');}}>Add comment</button>
+          </div>
+        </div>}
+        {notes.length>0&&<div className="desk-bar desk-bar-footer">
+          <button type="button" className="desk-btn-primary" onClick={()=>{insertContext('Review comments:\n\n'+notes.map(n=>n.text).join('\n\n'));collect([]);maximize(null);}}>Add {notes.length} {notes.length===1?'comment':'comments'} to draft</button>
+          {remote.length>0&&<button type="button" className="desk-btn-outline" disabled={posting} title="Post the PR line comments as one GitHub review" onClick={()=>void submitToGitHub()}>{posting?'Submitting…':'Submit '+remote.length+' to GitHub'}</button>}
+          <span className="flex-1"/>
+          <button type="button" onClick={()=>collect(notes.slice(0,-1))}>Undo</button>
+        </div>}
       </aside>
     </div>
   </div>;

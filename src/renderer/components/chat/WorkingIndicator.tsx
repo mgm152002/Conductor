@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Brain } from 'lucide-react';
+import { BrainIcon } from '../ui/icons';
 import { cn } from '../../lib/cn';
 import { formatDuration } from '../../lib/time';
 
@@ -37,9 +37,9 @@ export function WorkingIndicator({ label, elapsed, since, detail, className }: {
   // "Thinking" reads on its own; other states carry the elapsed time.
   const text = time !== undefined && !thinking ? `${label} for ${time}` : `${label}…`;
   return (
-    <div role="status" className={cn('cc-working flex h-6 min-w-0 items-center gap-1.5 px-1 text-[13px] text-muted-foreground tabular-nums', className)}>
+    <div role="status" className={cn('cc-working flex min-w-0 items-center gap-2.5 px-2.5 py-1 text-[13px] leading-[1.45] text-muted-foreground tabular-nums', className)}>
       <span className="sr-only">{text}</span>
-      {thinking ? <Brain aria-hidden="true" className="size-3.5 shrink-0 opacity-70" /> : null}
+      {thinking ? <BrainIcon size={15} aria-hidden="true" className="shrink-0 text-muted-foreground/80 animate-pulse" /> : null}
       <span aria-hidden="true" className="cc-shimmer whitespace-nowrap">{text}</span>
       {detail !== undefined && detail !== '' ? (
         <span aria-hidden="true" className="cc-meta truncate">· {detail}</span>

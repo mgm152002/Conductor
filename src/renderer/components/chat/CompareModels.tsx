@@ -3,6 +3,8 @@ import { Columns2,Plus,X } from 'lucide-react';
 import type { RunChoice } from '@shared/agent-models';
 import { useTaskStore,useUiStore } from '../../stores';
 import { Dialog,Button } from '../ui/primitives';
+import { MenuSelect } from '../ui/MenuSelect';
+import { ProviderAvatar, agentBrand } from '../ui/BrandMarks';
 import { Tool,errorText } from '../desk/controls';
 import { ModelEffortPicker } from './ModelEffortPicker';
 
@@ -36,7 +38,7 @@ export function CompareModels({agents,projectId,objective,done,startCommit}:{sta
     <Dialog open={open} onClose={()=>{if(!busy)setOpen(false);}} title="Compare models" description="Run this prompt in separate Work threads. Git projects with a commit get one worktree per thread. Other folders share files."
       footer={<><Button variant="ghost" disabled={busy} onClick={()=>setOpen(false)}>Cancel</Button><Button disabled={busy||!rows.length||!objective} onClick={()=>void launch()}>Start {rows.length} threads</Button></>}>
       <p className="mb-3 line-clamp-3 text-sm">{objective||'Enter a prompt before starting.'}</p>
-      {rows.map(row=><div key={row.id} className="flex items-center gap-2 py-2 text-xs"><select aria-label="Provider" value={row.agent} onChange={e=>update(row.id,{agent:e.target.value,choice:{}})}>{agents.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select>
+      {rows.map(row=><div key={row.id} className="flex items-center gap-2 py-2 text-xs"><MenuSelect variant="box" className="w-40 shrink-0" label="Provider" value={row.agent} onChange={v=>update(row.id,{agent:v,choice:{}})} options={agents.map(a=>({value:a.id,label:a.name,mark:<ProviderAvatar brand={agentBrand(a.id)} label={a.name} size={14}/>}))}/>
         <ModelEffortPicker variant="box" agentId={row.agent} value={row.choice} onChange={choice=>update(row.id,{choice})}/>
         <Tool icon={X} label="Remove model" disabled={busy||rows.length<2} click={()=>setRows(rows.filter(r=>r.id!==row.id))}/></div>)}
       <Tool icon={Plus} label="Add model" disabled={busy||rows.length>=6} click={()=>setRows([...rows,candidate(rows.length)])}>Add model</Tool>

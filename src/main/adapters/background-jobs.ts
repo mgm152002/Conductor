@@ -55,8 +55,8 @@ export function processFamily(rootPid: number, table: readonly ProcessInfo[]): S
   return family;
 }
 
-/** Long-lived helpers a CLI starts for itself (MCP servers, language servers), not the agent's jobs. */
-export const HELPER = /modelcontextprotocol|\bmcp\b|mcp[-_]|[-_]mcp|language-?server|langserver|\blsp\b|--stdio\b|grpc\+stdio|\bnode_repl\b|\b(gopls|rust-analyzer|clangd|jdtls|sourcekit-lsp)\b|daemon|app-server/i;
+/** Long-lived helpers a CLI starts for itself (MCP servers, language servers, Codex computer-use helpers), not the agent's jobs. */
+export const HELPER = /modelcontextprotocol|\bmcp\b|mcp[-_]|[-_]mcp|language-?server|langserver|\blsp\b|--stdio\b|grpc\+stdio|\bnode_repl\b|\b(gopls|rust-analyzer|clangd|jdtls|sourcekit-lsp)\b|daemon|app-server|SkyComputerUse|CUALockScreenGuardian|Codex Computer Use\.app|codex-(?:code-mode-host|exec-server)|[\\/]\.codex[\\/]computer-use[\\/]|\.app[\\/]Contents[\\/](?:SharedSupport|Helpers|XPCServices)[\\/]/i;
 
 /** Runtimes a CLI may be launched through; their folder says nothing about the CLI. */
 const INTERPRETER = /^(node|bun|deno|python[\d.]*|ruby|java|sh|bash|zsh)$/;

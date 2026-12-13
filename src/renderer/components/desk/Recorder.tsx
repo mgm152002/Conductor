@@ -1,6 +1,7 @@
 import {useEffect,useState} from 'react';
 import {Video,Square} from 'lucide-react';
 import {Tool,errorText,insertContext} from './controls';
+import {MenuSelect} from '../ui/MenuSelect';
 import {MAX_ATTACHMENT_BYTES} from '@shared/attachments';
 
 export function Recorder({taskId,id,active}:{taskId:string;id:string;active:boolean}){
@@ -48,15 +49,16 @@ export function Recorder({taskId,id,active}:{taskId:string;id:string;active:bool
  },[recording,active,id,taskId,fps,pointer]);
  return <div className="desk-bar">
    <Tool label={recording?'Stop recording':'Record page'} icon={recording?Square:Video} active={recording} click={()=>{fail('');set(!recording);}}>{recording?'Stop':'Record'}</Tool>
-   {recording?<span role="status" className="text-red-500">Recording page · 2 min max</span>:<>
-     <select aria-label="Frame rate" value={fps} onChange={e=>speed(Number(e.target.value))}>{[5,10,15,24].map(n=><option key={n} value={n}>{n} fps</option>)}</select>
-     <label className="flex items-center gap-1"><input type="checkbox" checked={pointer} onChange={()=>toggle(!pointer)}/>Pointer</label>
+   {recording?<span role="status" className="inline-flex items-center gap-1.5 text-red-500"><span className="h-2 w-2 animate-pulse rounded-full bg-red-500"/>Recording · 2 min max</span>:<>
+     <MenuSelect label="Frame rate" value={String(fps)} onChange={v=>speed(Number(v))} options={[5,10,15,24].map(n=>({value:String(n),label:`${n} fps`}))}/>
+     <label className="inline-flex cursor-pointer items-center gap-1.5 px-1 text-muted-foreground hover:text-foreground"><input type="checkbox" checked={pointer} onChange={()=>toggle(!pointer)}/>Pointer</label>
      {clip&&<>
-       <button disabled={clip.size>MAX_ATTACHMENT_BYTES} onClick={()=>insertContext('Browser recording',clip)}>Attach clip</button>
-       <button onClick={()=>{const a=document.createElement('a');a.href=URL.createObjectURL(clip);a.download=clip.name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),10000);}}>Save WebM</button>
-       <button onClick={()=>save(undefined)}>Discard</button>
+       <span className="flex-1"/>
+       <button type="button" className="desk-btn-primary" disabled={clip.size>MAX_ATTACHMENT_BYTES} onClick={()=>insertContext('Browser recording',clip)}>Attach clip</button>
+       <button type="button" className="desk-btn-outline" onClick={()=>{const a=document.createElement('a');a.href=URL.createObjectURL(clip);a.download=clip.name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),10000);}}>Save WebM</button>
+       <button type="button" onClick={()=>save(undefined)}>Discard</button>
      </>}
    </>}
-   {error&&<span role="alert">{error}</span>}
+   {error&&<span role="alert" className="text-warning">{error}</span>}
  </div>;
 }

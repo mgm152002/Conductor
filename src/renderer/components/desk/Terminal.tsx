@@ -6,6 +6,7 @@ import '@xterm/xterm/css/xterm.css';
 import { Plus, Trash2, TextQuote, Search, Globe, Play } from 'lucide-react';
 import type { ShellInfo, TerminalAction } from '@shared/desk';
 import { errorText, insertContext, Tool } from './controls';
+import { MenuSelect } from '../ui/MenuSelect';
 import { usePreferences } from '../../stores/preferences';
 
 export default function TerminalDrawer({taskId,preview,preferred}:{preferred:string;taskId:string;preview:(url:string)=>void}){
@@ -88,13 +89,14 @@ export default function TerminalDrawer({taskId,preview,preferred}:{preferred:str
       {sessions.map((s,i)=><button type="button" key={s.id} aria-pressed={s.id===id} onClick={()=>choose(s.id)}>{s.name} {i+1}{s.exit!==undefined?' · exited':''}</button>)}
       <Tool label="New shell" icon={Plus} click={()=>void start()}/>
       <Tool label="End shell" icon={Trash2} disabled={!id} click={()=>void window.conductor.desk.terminal(taskId,{op:'kill',id}).then(r=>{setSessions(r.sessions);choose(r.sessions.at(-1)?.id??'');}).catch(e=>fail(errorText(e)))}/>
-      {scripts.length>0&&<label className="flex items-center gap-1"><Play size={12}/><select aria-label="Run project script in new shell" value="" onChange={e=>void start(e.target.value)}><option value="" disabled>Run script</option>{scripts.map(s=><option key={s}>{s}</option>)}</select></label>}
+      {scripts.length>0&&<MenuSelect label="Run project script in new shell" value="" onChange={v=>{if(v)void start(v);}} options={[{value:'',label:'Run script',mark:<Play size={11.5}/>,disabled:true},...scripts.map(s=>({value:s,label:s}))]}/>}
       {active?.links.map(url=><Tool key={url} icon={Globe} label={url} click={()=>preview(url)}>:{url.split(':').at(-1)}</Tool>)}
-      <Tool label="Find in terminal" icon={Search} click={()=>setSearch(!search)}/>
-      {search&&<input autoFocus placeholder="Find output" onKeyDown={e=>{if(e.key==='Enter')finder.current?.findNext(e.currentTarget.value);if(e.key==='Escape')setSearch(false);}}/>}
+      <span className="flex-1"/>
+      {search&&<input autoFocus className="w-40" placeholder="Find output…" onKeyDown={e=>{if(e.key==='Enter')finder.current?.findNext(e.currentTarget.value);if(e.key==='Escape')setSearch(false);}}/>}
+      <Tool label="Find in terminal" icon={Search} active={search} click={()=>setSearch(!search)}/>
       <Tool label="Quote terminal selection" icon={TextQuote} click={()=>{const text=terminal.current?.getSelection(); if(text){insertContext({kind:'terminal',label:'Terminal · '+(active?.name??'shell'),payload:'Terminal output:\n~~~\n'+text+'\n~~~',source:{terminal:id}});fail('');}else fail('Select terminal output to quote it.');}}/>
     </div>
-    {error&&<button role="alert" className="text-xs text-warning" onClick={()=>fail('')}>{error}</button>}
+    {error&&<button type="button" role="alert" className="border-b border-warning/30 bg-warning/10 px-3 py-1.5 text-left text-xs text-foreground" onClick={()=>fail('')}>{error}</button>}
     <div ref={node} className="min-h-0 flex-1 overflow-hidden bg-(--app-theme-terminal-background) px-2 py-1"/>
   </div>;
 }

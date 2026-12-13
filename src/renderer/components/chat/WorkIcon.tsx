@@ -1,19 +1,19 @@
 import type { WorkEntry } from '../../lib/timeline';
 import {
   ActivityIcon,
+  BrainIcon,
   FileTextIcon,
   ListChecksIcon,
   PlayIcon,
   SearchIcon,
   ShieldIcon,
-  SparklesIcon,
   TerminalIcon,
 } from '../ui/icons';
 
 const ICONS: Record<WorkEntry['icon'], (p: { size?: number; className?: string }) => React.JSX.Element> = {
   terminal: TerminalIcon,
   file: FileTextIcon,
-  thinking: SparklesIcon,
+  thinking: BrainIcon,
   tool: PlayIcon,
   search: SearchIcon,
   read: FileTextIcon,

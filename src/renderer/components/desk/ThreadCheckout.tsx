@@ -3,6 +3,7 @@ import {FolderInput,RotateCcw} from 'lucide-react';
 import type {Task} from '@shared/domain';
 import {isWorkingState} from '../../lib/thread-status';
 import {Button,Dialog} from '../ui/primitives';
+import {MenuSelect} from '../ui/MenuSelect';
 import {errorText} from './controls';
 import { usePickerProjects } from '../../hooks/useProjectPicker';
 
@@ -53,9 +54,7 @@ export function ThreadCheckout({task}:{task:Task}){
     {moving&&<Dialog open title="Move thread to project" description="Every turn of this thread moves, with its pull request link. Its current checkout stays with the current repository." onClose={()=>setMoving(false)} footer={<>
       <Button variant="ghost" onClick={()=>setMoving(false)}>Cancel</Button><Button disabled={!target||busy} onClick={()=>void move()}>Move</Button>
     </>}>
-      <select aria-label="Target project" className="desk-input w-full" value={target} onChange={e=>setTarget(e.target.value)}>
-        <option value="">Choose a project…</option>{others.map(w=><option key={w.id} value={w.id}>{w.name}</option>)}
-      </select>
+      <MenuSelect label="Target project" variant="box" searchable={others.length>6} value={target} onChange={setTarget} options={[{value:'',label:'Choose a project…',disabled:true},...others.map(w=>({value:w.id,label:w.name}))]}/>
       {error&&<p role="alert" className="mt-2 text-xs text-destructive-foreground">{error}</p>}
     </Dialog>}
   </>;

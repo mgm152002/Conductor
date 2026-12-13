@@ -3,6 +3,7 @@ import {Copy,Play,Plus,Trash2} from 'lucide-react';
 import {REPO_CONFIG_PATH} from '@shared/repo-config';
 import {usePreferences,type ProjectAction} from '../../stores/preferences';
 import {Button,Dialog} from '../ui/primitives';
+import {MenuSelect} from '../ui/MenuSelect';
 import {Tool} from './controls';
 import {fromRepo,useProjectActions,useRepoConfig} from './repo-actions';
 
@@ -21,14 +22,19 @@ export function ProjectActions({project,launch}:{project:string;launch:(action:P
  const valid=rows?.every(a=>a.name.trim()&&a.command.trim()&&!/[\r\n\0]/.test(a.command)&&(!a.port||(/^\d+$/.test(a.port)&&Number(a.port)>0&&Number(a.port)<65536)));
  const overridden=new Set((rows??[]).map(r=>r.name.trim().toLowerCase()));
  return <>
- <label className="flex items-center gap-1 text-muted-foreground"><Play size={13}/><select aria-label="Project actions" value="" onChange={e=>{
-   if(e.target.value==='edit')edit(local);
-   else launch(actions[Number(e.target.value)]!);
- }}>
-   <option value="" disabled>Run</option>
-   {actions.map((a,i)=><option value={i} key={i}>{a.name}{a.repo?' (repo)':a.overridden?' (local override)':''}{hint(i,a.hotkey)}</option>)}
-   <option value="edit">Configure actions…</option>
- </select></label>
+ <MenuSelect
+   label="Project actions"
+   value=""
+   onChange={v=>{
+     if(v==='edit')edit(local);
+     else if(v)launch(actions[Number(v)]!);
+   }}
+   options={[
+     {value:'',label:'Run',mark:<Play size={12}/>,disabled:true},
+     ...actions.map((a,i)=>{const h=hint(i,a.hotkey).replace(/^ · /,'');return {value:String(i),label:`${a.name}${a.repo?' (repo)':a.overridden?' (local override)':''}`,...(h?{hint:h}:{})};}),
+     {value:'edit',label:'Configure actions…'},
+   ]}
+ />
  {rows&&<Dialog open title="Project actions" width="max-w-2xl" description="Commands run in a new terminal in this thread’s checkout. A preview opens when the command starts listening on the specified port." onClose={()=>edit(null)} footer={<>
    <Button variant="ghost" onClick={()=>edit(null)}>Cancel</Button><Button disabled={!valid} onClick={save}>Save actions</Button>
  </>}>

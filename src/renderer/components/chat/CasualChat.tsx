@@ -29,7 +29,7 @@ import { AttachButton, AttachmentTray, useAttachmentDraft } from '../attachments
 import { cn } from '../../lib/cn';
 import { HostBadge } from '../ui/HostBadge';
 import { DelegateToCloudButton } from '../phone/DelegateToCloudButton';
-import { buildChatMessageTimeline, messageShowsCurrentHandoff } from '../../lib/timeline';
+import { buildChatMessageTimeline, hasRunningWork, messageShowsCurrentHandoff } from '../../lib/timeline';
 import { hasArtifactBlock, hasDeliveredFileLink, requestedArtifactKind, synthesizeSpec } from '@shared/generated-artifacts';
 import { GeneratedArtifact } from './GeneratedArtifact';
 import { MessageActions } from './MessageActions';
@@ -37,6 +37,9 @@ import { useElementHeight } from '../../hooks/useElementHeight';
 import { useMentions, type MentionCommand } from '../mentions/useMentions';
 import { LEARN_COMMAND, runLearnCommand } from '../../lib/learn-command';
 import { WorkingIndicator } from './WorkingIndicator';
+import { ChatMarkers, type ChatMarkerItem } from './ChatMarkers';
+import { ScrollToBottomButton } from './ScrollToBottomButton';
+import { useAutoScroll } from '../../hooks/useAutoScroll';
 import { UserText } from './UserText';
 import { ReplyContext, type ReplySender } from '../../lib/reply-context';
 
@@ -72,8 +75,14 @@ const ChatMessageRow = memo(function ChatMessageRow({
     return kind !== null ? synthesizeSpec(kind, requestText, message.content) : null;
   }, [message.role, message.status, message.content, requestText]);
 
+  const activityPref = usePreferences((s) => s.activity);
+  const workVisible = activityPref !== 'hidden' && activityPref !== 'zen';
+  const showWorking = message.role === 'assistant'
+    && message.status === 'streaming'
+    && !(workVisible && timelineItems !== null && hasRunningWork(timelineItems));
+
   return (
-    <div className="group/msg flex flex-col gap-7">
+    <div data-chat-marker={message.id} className="group/msg flex flex-col gap-7">
       {handoffFrom !== undefined && message.agentId !== undefined ? (
         <HandoffDivider
           fromAgent={handoffFrom.agentName}
@@ -91,9 +100,9 @@ const ChatMessageRow = memo(function ChatMessageRow({
           : (message.content || (message.activity?.length ?? 0) > 0 || message.error) && timelineItems !== null
             ? <MessagesTimeline items={timelineItems} live={message.status === 'streaming'} />
             : null}
-        {message.role === 'assistant' && message.status === 'streaming' ? (
-          // T3-style live row under the reply: "Thinking" until the agent
-          // produces anything, then "Working for 12s" while it streams.
+        {showWorking ? (
+          // Live row under the reply when no tool call is already animating:
+          // "Thinking" until the agent produces anything, then "Working for 12s".
           <WorkingIndicator
             className={message.content || (message.activity?.length ?? 0) > 0 ? 'mt-2' : undefined}
             label={message.content || (message.activity?.length ?? 0) > 0 ? 'Working' : 'Thinking'}
@@ -157,10 +166,11 @@ export function CasualChat(): React.JSX.Element {
     document.addEventListener('conductor:insert',insert);
     return ()=>document.removeEventListener('conductor:insert',insert);
   },[draftKey,text,attachmentDraft]);
-  const scroller = useRef<HTMLDivElement>(null);
+  const autoScroll = useAutoScroll({ resetKey: selectedId });
+  const scroller = autoScroll.ref;
+  const followScroll = autoScroll.follow;
   const textarea = useRef<HTMLTextAreaElement>(null);
   const liveMarkdown = usePreferences((s) => s.liveMarkdown);
-  const stick = useRef(true);
   const [dock, dockHeight] = useElementHeight<HTMLDivElement>();
   const box = useRef<HTMLFormElement>(null);
   const chatCommands = useMemo((): MentionCommand[] => [
@@ -197,7 +207,6 @@ export function CasualChat(): React.JSX.Element {
   useEffect(() => {
     setError(null);
     setLoadFailed(false);
-    stick.current = true;
     textarea.current?.focus();
     if (selectedId === null) { setLoading(false); return; }
     let active = true;
@@ -209,18 +218,9 @@ export function CasualChat(): React.JSX.Element {
     return () => { active = false; };
   }, [selectedId, revision]);
 
-  const scrollFrame = useRef<number | null>(null);
   useEffect(() => {
-    if (!stick.current || scrollFrame.current !== null) return;
-    scrollFrame.current = requestAnimationFrame(() => {
-      scrollFrame.current = null;
-      const element = scroller.current;
-      if (element && stick.current) element.scrollTop = element.scrollHeight;
-    });
-  }, [conversation, dockHeight]);
-  useEffect(() => () => {
-    if (scrollFrame.current !== null) cancelAnimationFrame(scrollFrame.current);
-  }, []);
+    followScroll();
+  }, [conversation, dockHeight, followScroll]);
 
   useEffect(() => {
     const element = textarea.current;
@@ -272,7 +272,7 @@ export function CasualChat(): React.JSX.Element {
       store.receive(snapshot);
       if (fromDraft) { store.setDraft(draftKey, ''); attachmentDraft.reset(); }
       if (currentSelection.current === originatingId) store.select(snapshot.thread.id);
-      stick.current = true;
+      autoScroll.scrollToBottom('auto');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not send message');
       if (!fromDraft) throw err;
@@ -342,6 +342,23 @@ export function CasualChat(): React.JSX.Element {
   }
 
   const hasMessages = (conversation?.messages.length ?? 0) > 0;
+  const markerItems = useMemo<ChatMarkerItem[]>(() => {
+    const list = conversation?.messages ?? [];
+    const userMessages = list.filter((message) => message.role === 'user');
+    const source = userMessages.length > 0 ? userMessages : list;
+    return source.map((message, idx) => {
+      const next = source[idx + 1];
+      const msgIndex = list.indexOf(message);
+      const nextIndex = next !== undefined ? list.indexOf(next) : list.length;
+      const streaming = list.slice(msgIndex + 1, nextIndex).some((m) => m.role === 'assistant' && m.status === 'streaming');
+      return {
+        id: message.id,
+        label: message.content || (message.attachments.length > 0 ? 'Attachment' : 'Message'),
+        at: message.createdAt,
+        live: streaming,
+      };
+    });
+  }, [conversation?.messages]);
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col bg-background">
       <header className={cn('window-header flex shrink-0 items-center gap-2 px-4', hasMessages || conversation !== undefined ? 'border-b border-border' : '')}>
@@ -405,7 +422,7 @@ export function CasualChat(): React.JSX.Element {
       {deletingThread !== null ? <DeleteChatDialog thread={deletingThread} open onClose={() => { setDeletingThread(null); }} /> : null}
       {renamingThread !== null ? <RenameChatDialog key={renamingThread.id} thread={renamingThread} open onClose={() => { setRenamingThread(null); }} /> : null}
       <div className={hasMessages ? 'relative flex min-h-0 flex-1 flex-col' : 'contents'}>
-      <div ref={scroller} onScroll={(event) => { const el = event.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }} className={hasMessages ? 'min-h-0 flex-1 overflow-y-auto' : 'shrink-0 pt-[22vh]'}>
+      <div ref={scroller} onScroll={autoScroll.onScroll} className={hasMessages ? 'min-h-0 flex-1 overflow-y-auto' : 'shrink-0 pt-[22vh]'}>
         {hasMessages ? (
           <div className="mx-auto flex w-full max-w-(--chat-max) flex-col gap-7 px-6 pt-8" style={{ paddingBottom: dockHeight + 24 }} aria-label="Chat messages">
             <ReplyContext.Provider value={stableReply}>
@@ -428,6 +445,15 @@ export function CasualChat(): React.JSX.Element {
           </div>
         )}
       </div>
+      {hasMessages ? <ChatMarkers scrollerRef={scroller} items={markerItems} bottomOffset={dockHeight} /> : null}
+      {hasMessages ? (
+        <ScrollToBottomButton
+          visible={autoScroll.showJump}
+          onClick={() => { autoScroll.scrollToBottom(); }}
+          bottomOffset={dockHeight}
+          streaming={busy}
+        />
+      ) : null}
       {/* With messages, the composer floats over the conversation's end. */}
       <div ref={dock} className={cn('mx-auto w-full max-w-(--chat-max) px-5 pb-5', hasMessages ? 'pointer-events-none absolute inset-x-0 bottom-0 [&>*]:pointer-events-auto' : 'min-h-0 flex-1 overflow-y-auto pt-1')}>
         {loading ? <p role="status" className="composer-glass mb-2 w-fit rounded-lg px-2.5 py-1 text-xs text-muted-foreground">Loading conversation…</p> : null}

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Task, TaskEvent } from '../../src/shared/domain';
 import type { TaskDetails } from '../../src/shared/task-view';
-import { betweenTurnHandoff, buildChatMessageTimeline, buildTimeline, latestActivity, messageShowsCurrentHandoff, recentActivities, turnRun } from '../../src/renderer/lib/timeline';
+import { betweenTurnHandoff, buildChatMessageTimeline, buildTimeline, formatWorkLabel, hasRunningWork, latestActivity, messageShowsCurrentHandoff, recentActivities, turnRun } from '../../src/renderer/lib/timeline';
 import type { ChatMessage } from '../../src/shared/chat-contract';
 
 const task: Task = { id: 't', workspaceId: 'w', objective: 'Add a test', state: 'COMPLETED', acceptanceCriteria: ['response: nonempty'], contextRefs: [], createdAt: '2026-10-24T00:00:00Z', updatedAt: '2026-10-24T00:00:00Z' };
@@ -314,4 +314,31 @@ it('keeps tool screenshots with their activity between streamed replies',()=>{
   ]));
   expect(items.map(i=>i.kind)).toEqual(['user','assistant','work','assistant']);
   expect(items[2]).toMatchObject({entries:[{screenshots:[hash]},{screenshots:[hash]}]});
+});
+
+describe('tool call loading labels', () => {
+  it('splits tool verbs and subjects with progressive verbs while running', () => {
+    expect(formatWorkLabel({ icon: 'terminal', label: 'Run find', tone: 'running' })).toEqual({ verb: 'Running', subject: 'find' });
+    expect(formatWorkLabel({ icon: 'terminal', label: 'find', tone: 'running' })).toEqual({ verb: 'Running', subject: 'find' });
+    expect(formatWorkLabel({ icon: 'terminal', label: 'find', tone: 'success' })).toEqual({ verb: 'Ran', subject: 'find' });
+    expect(formatWorkLabel({ icon: 'read', label: 'Read ChatView.tsx', tone: 'running' })).toEqual({ verb: 'Reading', subject: 'ChatView.tsx' });
+    expect(formatWorkLabel({ icon: 'read', label: 'Read ChatView.tsx', tone: 'success' })).toEqual({ verb: 'Read', subject: 'ChatView.tsx' });
+    expect(formatWorkLabel({ icon: 'search', label: 'Search WorkingIndicator', tone: 'running' })).toEqual({ verb: 'Searching', subject: 'WorkingIndicator' });
+    expect(formatWorkLabel({ icon: 'file', label: 'Edit timeline.ts', tone: 'running' })).toEqual({ verb: 'Editing', subject: 'timeline.ts' });
+    expect(formatWorkLabel({ icon: 'tool', label: 'Called github.get_issue', tone: 'running' })).toEqual({ verb: 'Calling', subject: 'github.get_issue' });
+    expect(formatWorkLabel({ icon: 'thinking', label: 'Discovery reveals the helper.', tone: 'neutral' })).toEqual({ subject: 'Discovery reveals the helper.' });
+  });
+
+  it('detects when the tail of the timeline is an actively running tool call', () => {
+    const runningItems = buildTimeline(task, details([
+      log({ message: 'Run find', kind: 'execute', key: 't1', status: 'running' }),
+    ]));
+    expect(hasRunningWork(runningItems)).toBe(true);
+
+    const finishedItems = buildTimeline(task, details([
+      log({ message: 'Run find', kind: 'execute', key: 't1', status: 'running' }),
+      log({ key: 't1', status: 'completed' }),
+    ]));
+    expect(hasRunningWork(finishedItems)).toBe(false);
+  });
 });

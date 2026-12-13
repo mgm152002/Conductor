@@ -139,6 +139,59 @@ export function betweenTurnHandoff(
   };
 }
 
+export interface FormattedWorkLabel {
+  /** Leading action verb rendered in muted text (and shimmered while running), e.g. "Running". */
+  verb?: string;
+  /** Primary target/subject rendered in brighter bold text, e.g. "find" or "ChatView.tsx". */
+  subject: string;
+}
+
+const WORK_VERBS: ReadonlyArray<{ match: RegExp; running: string; done: string }> = [
+  { match: /^(?:run|ran|running)\s+(.+)$/i, running: 'Running', done: 'Ran' },
+  { match: /^(?:read|reading)\s+(.+)$/i, running: 'Reading', done: 'Read' },
+  { match: /^(?:search|searched|searching)\s+(.+)$/i, running: 'Searching', done: 'Searched' },
+  { match: /^(?:edit|edited|editing)\s+(.+)$/i, running: 'Editing', done: 'Edited' },
+  { match: /^(?:write|wrote|writing)\s+(.+)$/i, running: 'Writing', done: 'Wrote' },
+  { match: /^(?:view|viewed|viewing)\s+(.+)$/i, running: 'Viewing', done: 'Viewed' },
+  { match: /^(?:fetch|fetched|fetching)\s+(.+)$/i, running: 'Fetching', done: 'Fetched' },
+  { match: /^(?:call|called|calling)\s+(.+)$/i, running: 'Calling', done: 'Called' },
+  { match: /^(?:delete|deleted|deleting)\s+(.+)$/i, running: 'Deleting', done: 'Deleted' },
+  { match: /^(?:move|moved|moving)\s+(.+)$/i, running: 'Moving', done: 'Moved' },
+  { match: /^(?:create|created|creating)\s+(.+)$/i, running: 'Creating', done: 'Created' },
+  { match: /^(?:update|updated|updating)\s+(.+)$/i, running: 'Updating', done: 'Updated' },
+  { match: /^(?:list|listed|listing)\s+(.+)$/i, running: 'Listing', done: 'Listed' },
+  { match: /^(?:open|opened|opening)\s+(.+)$/i, running: 'Opening', done: 'Opened' },
+  { match: /^(?:check|checked|checking)\s+(.+)$/i, running: 'Checking', done: 'Checked' },
+  { match: /^(?:find|found|finding)\s+(.+)$/i, running: 'Finding', done: 'Found' },
+  { match: /^(?:install|installed|installing)\s+(.+)$/i, running: 'Installing', done: 'Installed' },
+  { match: /^(?:build|built|building)\s+(.+)$/i, running: 'Building', done: 'Built' },
+  { match: /^(?:test|tested|testing)\s+(.+)$/i, running: 'Testing', done: 'Tested' },
+];
+
+/**
+ * Splits a tool-call label into a muted action verb and a bold subject
+ * (e.g. "Run find" while running -> verb "Running", subject "find").
+ * Thinking/reasoning entries stay whole muted prose.
+ */
+export function formatWorkLabel(entry: Pick<WorkEntry, 'icon' | 'label' | 'tone'>): FormattedWorkLabel {
+  const label = entry.label.trim();
+  if (entry.icon === 'thinking' || label === '') return { subject: label };
+  const running = entry.tone === 'running';
+  for (const rule of WORK_VERBS) {
+    const m = rule.match.exec(label);
+    if (m !== null && m[1] !== undefined && m[1].trim() !== '') {
+      return { verb: running ? rule.running : rule.done, subject: m[1].trim() };
+    }
+  }
+  if (entry.icon === 'terminal') {
+    return { verb: running ? 'Running' : 'Ran', subject: label };
+  }
+  if (running && entry.icon === 'tool') {
+    return { verb: 'Running', subject: label };
+  }
+  return { subject: label };
+}
+
 /** A compact one-line label for reasoning and other free-form activity. */
 function firstLine(text: string, limit = 120): string {
   const line = text.trim().split('\n').find((entry) => entry.trim() !== '') ?? '';
@@ -542,6 +595,18 @@ export function latestActivity(items: TimelineItem[]): WorkEntry | undefined {
     if (latest !== undefined) return latest;
   }
   return undefined;
+}
+
+/** Whether the tail of the timeline already shows an actively running tool/thinking row. */
+export function hasRunningWork(items: readonly TimelineItem[]): boolean {
+  const last = items[items.length - 1];
+  if (last === undefined || last.kind !== 'work') return false;
+  for (let index = last.entries.length - 1; index >= 0; index -= 1) {
+    const entry = last.entries[index]!;
+    if (entry.notice === true) continue;
+    return entry.tone === 'running';
+  }
+  return false;
 }
 
 /**

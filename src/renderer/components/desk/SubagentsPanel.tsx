@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -26,6 +26,9 @@ import { MessagesTimeline } from '../chat/MessagesTimeline';
 import { WorkingIndicator } from '../chat/WorkingIndicator';
 import { PendingApprovalPanel } from '../chat/PendingApprovalPanel';
 import { PendingQuestionPanel } from '../chat/PendingQuestionPanel';
+import { ScrollToBottomButton } from '../chat/ScrollToBottomButton';
+import { useAutoScroll } from '../../hooks/useAutoScroll';
+import { DeskAlert, DeskEmptyState } from './controls';
 
 function StatusIcon({ state }: { state: DelegationWorkState }): React.JSX.Element {
   switch (state) {
@@ -81,12 +84,13 @@ export default function SubagentsPanel({
   const [sending, setSending] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const scrollRef = useRef<HTMLDivElement>(null);
 
   const selected = useMemo(
     () => subagents.find((s) => s.id === selectedId) ?? subagents[subagents.length - 1] ?? null,
     [subagents, selectedId],
   );
+  const autoScroll = useAutoScroll({ resetKey: selected?.id ?? null });
+  const scrollRef = autoScroll.ref;
 
   // Ensure the child's root & latest task are loaded into the task store.
   useEffect(() => {
@@ -113,12 +117,6 @@ export default function SubagentsPanel({
 
   const latestTurn = childTurns[childTurns.length - 1] ?? null;
   const working = selected !== null && (selected.workState === 'working' || selected.workState === 'waiting_for_children');
-
-  useEffect(() => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-    }
-  }, [selected?.id, childTurns.length, selected?.updatedAt]);
 
   async function send(): Promise<void> {
     if (!selected || !draft.trim() || sending) return;
@@ -151,13 +149,16 @@ export default function SubagentsPanel({
 
   if (subagents.length === 0) {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground">
-        <Users size={20} className="opacity-45" />
-        <p className="font-medium text-foreground/80">No subagents yet</p>
-        <p className="max-w-xs leading-relaxed">
-          When an agent delegates research, reviews, tests, or parallel worktree edits via <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px]">delegate_task</code>, each child thread appears here live.
-        </p>
-      </div>
+      <DeskEmptyState
+        icon={Users}
+        title="No subagents yet"
+        description={
+          <>
+            When an agent delegates research, reviews, tests, or parallel worktree edits via{' '}
+            <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px]">delegate_task</code>, each child thread appears here live.
+          </>
+        }
+      />
     );
   }
 
@@ -246,22 +247,30 @@ export default function SubagentsPanel({
             </button>
           </div>
 
-          <div ref={scrollRef} className="min-h-0 flex-1 space-y-5 overflow-y-auto px-3 py-3">
-            {childTurns.map((turn, idx) => (
-              <ChildTurn
-                key={turn.id}
-                task={turn}
-                live={idx === childTurns.length - 1 && isWorkingState(turn.state)}
-              />
-            ))}
-            {working ? (
-              <WorkingIndicator label={selected.workState === 'waiting_for_children' ? 'Waiting for children' : 'Working'} elapsed={formatDuration(elapsedMs)} />
-            ) : null}
-            {selected.error ? (
-              <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive/10 px-2.5 py-2 text-destructive-foreground">
-                {selected.error}
-              </div>
-            ) : null}
+          <div className="relative flex min-h-0 flex-1 flex-col">
+            <div ref={scrollRef} onScroll={autoScroll.onScroll} className="min-h-0 flex-1 space-y-5 overflow-y-auto px-3 py-3">
+              {childTurns.map((turn, idx) => (
+                <ChildTurn
+                  key={turn.id}
+                  task={turn}
+                  live={idx === childTurns.length - 1 && isWorkingState(turn.state)}
+                />
+              ))}
+              {working ? (
+                <WorkingIndicator label={selected.workState === 'waiting_for_children' ? 'Waiting for children' : 'Working'} elapsed={formatDuration(elapsedMs)} />
+              ) : null}
+              {selected.error ? (
+                <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive/10 px-2.5 py-2 text-destructive-foreground">
+                  {selected.error}
+                </div>
+              ) : null}
+            </div>
+            <ScrollToBottomButton
+              visible={autoScroll.showJump}
+              onClick={() => { autoScroll.scrollToBottom(); }}
+              streaming={working}
+              compact
+            />
           </div>
 
           {/* Inline child approvals & questions */}
@@ -272,13 +281,11 @@ export default function SubagentsPanel({
             </div>
           ) : null}
 
-          {error ? (
-            <p className="shrink-0 px-3 py-1 text-[11px] text-destructive">{error}</p>
-          ) : null}
+          {error ? <DeskAlert message={error} onDismiss={() => { setError(null); }} /> : null}
 
           {/* Direct message / steer composer */}
           <form
-            className="flex shrink-0 items-center gap-1.5 border-t border-border p-2"
+            className="flex shrink-0 items-center gap-1.5 border-t border-border bg-surface/50 p-2"
             onSubmit={(e) => { e.preventDefault(); void send(); }}
           >
             <input
@@ -287,12 +294,12 @@ export default function SubagentsPanel({
               onChange={(e) => { setDraft(e.target.value); }}
               placeholder={working ? `Steer ${selected.title}…` : `Message ${selected.title}…`}
               disabled={sending}
-              className="min-w-0 flex-1 rounded-md border border-border bg-background px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground/60 focus:border-ring focus:outline-none"
+              className="desk-input min-w-0 flex-1"
             />
             <button
               type="submit"
               disabled={!draft.trim() || sending}
-              className="inline-flex h-7 items-center gap-1 rounded-md bg-primary px-2.5 text-xs font-medium text-primary-foreground disabled:opacity-40"
+              className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md bg-primary px-2.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:cursor-default disabled:opacity-40"
               title={working ? 'Steer running subagent' : 'Send message to subagent'}
             >
               <Send size={11} />

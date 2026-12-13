@@ -27,6 +27,14 @@ import { MessageActions } from '../chat/MessageActions';
 import { useElementHeight } from '../../hooks/useElementHeight';
 import { useMentions, type MentionCommand } from '../mentions/useMentions';
 import { usePickerProjects } from '../../hooks/useProjectPicker';
+import { usePreferences } from '../../stores/preferences';
+import { LiveMarkdownLayer, LIVE_MARKDOWN_TEXTAREA_STYLE } from '../chat/LiveMarkdownLayer';
+import { DictationButton } from '../chat/Dictation';
+import { EditQueuedMessage } from '../chat/EditQueuedMessage';
+import { PromptSuggestion, dismissedSuggestion, dismissSuggestion } from '../chat/PromptSuggestion';
+import { ChatMarkers, type ChatMarkerItem } from '../chat/ChatMarkers';
+import { ScrollToBottomButton } from '../chat/ScrollToBottomButton';
+import { useAutoScroll } from '../../hooks/useAutoScroll';
 
 // The two conversation panes of the Agents screen: a 1:1 chat with one agent
 // (its own thread, continued message by message) and a group chat, where a
@@ -49,13 +57,17 @@ function UserBubble({ text, at, task }: { text: string; at: string; task?: Task 
 }
 
 /** Message box shared by both panes, with attachments (picked, pasted or dropped). */
-function ChatComposer({ placeholder, disabled, working = false, workingName, onSend, onStop, onHeight, workspaceId, commands, currentThreadKey, children }: {
+function ChatComposer({ placeholder, disabled, working = false, workingName, activeTaskId, suggestionTaskId, onSend, onStop, onHeight, workspaceId, commands, currentThreadKey, children }: {
   /** Project whose files @ lists. */
   workspaceId?: string | null | undefined;
   /** What / offers besides skills. */
   commands?: readonly MentionCommand[] | undefined;
   /** This conversation, left out of @. */
   currentThreadKey?: string | null | undefined;
+  /** Active working task id for live in-place steer detection. */
+  activeTaskId?: string | undefined;
+  /** Latest completed task id for next-prompt suggestions while idle. */
+  suggestionTaskId?: string | undefined;
   /** The composer floats over the conversation; its height lets the messages scroll clear of it. */
   onHeight?: ((height: number) => void) | undefined;
   placeholder: string;
@@ -69,8 +81,35 @@ function ChatComposer({ placeholder, disabled, working = false, workingName, onS
   onStop?: (() => Promise<void>) | undefined;
   children?: React.ReactNode;
 }): React.JSX.Element {
+  const modifiedEnter = usePreferences((s) => s.modifiedEnter);
+  const steerPref = usePreferences((s) => s.steer);
+  const liveMarkdown = usePreferences((s) => s.liveMarkdown);
+  const suggestionsOn = usePreferences((s) => s.suggestions);
   const [text, setText] = useState('');
-  const [mode, setMode] = useState<QueuedMessageMode>('queue');
+  const [mode, setMode] = useState<QueuedMessageMode>(steerPref ? 'steer' : 'queue');
+  useEffect(() => { setMode(steerPref ? 'steer' : 'queue'); }, [steerPref]);
+  const [steerInPlace, setSteerInPlace] = useState(false);
+  useEffect(() => {
+    if (!working || !activeTaskId) { setSteerInPlace(false); return; }
+    let active = true;
+    const poll = (): void => {
+      void window.conductor.task.steerSupport(activeTaskId)
+        .then((r) => { if (active) setSteerInPlace(r.inPlace); })
+        .catch(() => { if (active) setSteerInPlace(false); });
+    };
+    poll();
+    const timer = window.setInterval(poll, 4000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [working, activeTaskId]);
+  const [suggestion, setSuggestion] = useState<{ taskId: string; text: string } | null>(null);
+  useEffect(() => {
+    if (!suggestionsOn || working || !suggestionTaskId || dismissedSuggestion(suggestionTaskId)) { setSuggestion(null); return; }
+    let active = true;
+    void window.conductor.task.suggestNext(suggestionTaskId)
+      .then((res) => { if (active) setSuggestion(res?.text ? { taskId: suggestionTaskId, text: res.text } : null); })
+      .catch(() => { if (active) setSuggestion(null); });
+    return () => { active = false; };
+  }, [suggestionsOn, working, suggestionTaskId]);
   const who = workingName ?? 'the agent';
   const [busy, setBusy] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -87,11 +126,11 @@ function ChatComposer({ placeholder, disabled, working = false, workingName, onS
     element.style.height = '0px';
     element.style.height = `${Math.min(element.scrollHeight, 200)}px`;
   }, [text]);
-  const send = async (): Promise<void> => {
-    const trimmed = text.trim();
+  const send = async (overrideText?: string): Promise<void> => {
+    const trimmed = (overrideText ?? text).trim();
     if (trimmed === '' || busy || disabled !== undefined || draft.busy || draft.errors.length > 0) return;
     setBusy(true); setError(null);
-    try { await onSend(trimmed, draft.attachmentIds, mode); setText(''); draft.reset(); }
+    try { await onSend(trimmed, draft.attachmentIds, mode); setText(''); draft.reset(); setSuggestion(null); }
     catch (err) { setError(message(err)); }
     finally { setBusy(false); area.current?.focus(); }
   };
@@ -106,6 +145,16 @@ function ChatComposer({ placeholder, disabled, working = false, workingName, onS
   return (
     <div ref={dock} className="pointer-events-none absolute inset-x-0 bottom-0 mx-auto w-full max-w-3xl px-5 pt-3 pb-4 [&>*]:pointer-events-auto">
       {error !== null ? <div className="composer-glass mb-2 rounded-xl"><Alert>{error}</Alert></div> : null}
+      {suggestion !== null && text === '' && !working ? (
+        <div className="mb-2">
+          <PromptSuggestion
+            text={suggestion.text}
+            onAccept={() => { setText(suggestion.text); dismissSuggestion(suggestion.taskId); setSuggestion(null); area.current?.focus(); }}
+            onSend={() => { const next = suggestion.text; dismissSuggestion(suggestion.taskId); setSuggestion(null); void send(next); }}
+            onDismiss={() => { dismissSuggestion(suggestion.taskId); setSuggestion(null); }}
+          />
+        </div>
+      ) : null}
       {mentions.menu}
       <form
         ref={box}
@@ -129,27 +178,36 @@ function ChatComposer({ placeholder, disabled, working = false, workingName, onS
         ) : null}
         <div className="flex items-end gap-2">
         <AttachButton onPick={() => { void draft.pick(); }} count={draft.attachments.length} disabled={busy || draft.busy || disabled !== undefined} />
+        <DictationButton disabled={busy || disabled !== undefined} onError={(msg) => { setError(msg); }} onText={(spoken) => { setText((prev) => (prev.trim() === '' ? spoken : `${prev} ${spoken}`)); area.current?.focus(); }} />
         <label className="sr-only" htmlFor="agent-chat-input">Message</label>
-        <textarea
-          id="agent-chat-input"
-          ref={area}
-          rows={1}
-          value={text}
-          maxLength={10_000}
-          disabled={disabled !== undefined}
-          placeholder={placeholder}
-          onChange={(event) => { setText(event.target.value); }}
-          onPaste={draft.onPaste}
-          {...mentions.textareaProps}
-          onKeyDown={(event) => { if (mentions.onKeyDown(event)) return; if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }}
-          className="max-h-50 min-h-6 flex-1 resize-none bg-transparent py-1 text-[14px] leading-relaxed text-foreground outline-none placeholder:text-muted-foreground/70 disabled:cursor-not-allowed"
-        />
+        <div className="relative min-w-0 flex-1">
+          {liveMarkdown ? <LiveMarkdownLayer text={text} textarea={area} /> : null}
+          <textarea
+            id="agent-chat-input"
+            ref={area}
+            rows={1}
+            value={text}
+            maxLength={10_000}
+            disabled={disabled !== undefined}
+            placeholder={placeholder}
+            onChange={(event) => { setText(event.target.value); }}
+            onPaste={draft.onPaste}
+            {...mentions.textareaProps}
+            onKeyDown={(event) => {
+              if (mentions.onKeyDown(event)) return;
+              const submit = modifiedEnter ? event.key === 'Enter' && (event.metaKey || event.ctrlKey) : event.key === 'Enter' && !event.shiftKey;
+              if (submit && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); }
+            }}
+            style={liveMarkdown ? LIVE_MARKDOWN_TEXTAREA_STYLE : undefined}
+            className="relative z-10 max-h-50 min-h-6 w-full resize-none bg-transparent py-1 text-[14px] leading-relaxed text-foreground outline-none placeholder:text-muted-foreground/70 disabled:cursor-not-allowed"
+          />
+        </div>
         {working ? (
           <div role="group" aria-label="How to send while the agent is working" className="mb-1 flex shrink-0 items-center rounded-full border border-border p-0.5">
-            <button type="button" aria-pressed={mode === 'steer'} title={`Stop what ${who} is doing and answer this next`}
+            <button type="button" aria-pressed={mode === 'steer'} title={steerInPlace ? `Guide ${who} mid-turn without restarting` : `Interrupt ${who} and answer this next`}
               onClick={() => { setMode('steer'); }}
               className={cn('flex h-6 cursor-pointer items-center gap-1 rounded-full px-2 text-2xs transition-colors focus-visible:outline-2 focus-visible:outline-ring', mode === 'steer' ? 'bg-warning/20 text-foreground' : 'text-muted-foreground hover:text-foreground')}>
-              <ArrowUpIcon size={11} /> Steer
+              <ArrowUpIcon size={11} /> {steerInPlace ? 'Steer' : 'Interrupt'}
             </button>
             <button type="button" aria-pressed={mode === 'queue'} title={`Let ${who} finish, then answer this`}
               onClick={() => { setMode('queue'); }}
@@ -180,7 +238,9 @@ function ChatComposer({ placeholder, disabled, working = false, workingName, onS
 }
 
 /** A message held while an agent works: steering it, or queued behind it. */
-function HeldMessage({ mode, label, starting, onCancel }: { mode: QueuedMessageMode; label: string; starting?: boolean; onCancel: () => void }): React.JSX.Element {
+function HeldMessage({ item, mode, label, starting, onCancel }: { item?: QueuedMessage; mode: QueuedMessageMode; label: string; starting?: boolean; onCancel: () => void }): React.JSX.Element {
+  const [editing, setEditing] = useState(false);
+  if (editing && item !== undefined) return <li><EditQueuedMessage item={item} close={() => { setEditing(false); }} /></li>;
   return (
     <li className="flex min-w-0 items-center gap-2 rounded-lg border border-border bg-surface-raised px-2.5 py-1.5 text-xs">
       <span className={cn('shrink-0 rounded-full px-1.5 py-px text-3xs font-medium', mode === 'steer' ? 'bg-warning/15 text-warning' : 'bg-primary/12 text-primary')}>
@@ -188,11 +248,20 @@ function HeldMessage({ mode, label, starting, onCancel }: { mode: QueuedMessageM
       </span>
       <span className="min-w-0 flex-1 truncate text-foreground" title={label}>{label}</span>
       {starting === true ? <span className="shrink-0 text-3xs text-muted-foreground">Starting…</span> : (
-        <button type="button" aria-label={`Cancel: ${label.slice(0, 40)}`} title="Don’t send this"
-          onClick={onCancel}
-          className="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
-          <XIcon size={12} />
-        </button>
+        <>
+          {item !== undefined ? (
+            <button type="button" aria-label={`Edit: ${label.slice(0, 40)}`} title="Edit queued message"
+              onClick={() => { setEditing(true); }}
+              className="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
+              <PencilIcon size={11} />
+            </button>
+          ) : null}
+          <button type="button" aria-label={`Cancel: ${label.slice(0, 40)}`} title="Don’t send this"
+            onClick={onCancel}
+            className="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
+            <XIcon size={12} />
+          </button>
+        </>
       )}
     </li>
   );
@@ -221,14 +290,8 @@ const cancelQueued = (id: string): void => { void window.conductor.task.queueCan
 const isBusy = (task: Task | undefined): boolean => task !== undefined && (isWorkingState(task.state) || task.state === 'WAITING_FOR_APPROVAL');
 
 /** Keeps a conversation scrolled to the newest message unless the user scrolled up. */
-function useStickToBottom(dependency: unknown): { ref: React.RefObject<HTMLDivElement | null>; onScroll: (event: React.UIEvent<HTMLDivElement>) => void } {
-  const ref = useRef<HTMLDivElement | null>(null);
-  const stick = useRef(true);
-  useLayoutEffect(() => {
-    if (stick.current && ref.current !== null) ref.current.scrollTop = ref.current.scrollHeight;
-  });
-  useEffect(() => { stick.current = true; }, [dependency]);
-  return { ref, onScroll: (event) => { const el = event.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; } };
+function useStickToBottom(dependency: unknown) {
+  return useAutoScroll({ resetKey: typeof dependency === 'string' || typeof dependency === 'number' ? dependency : null });
 }
 
 // ---- project ----------------------------------------------------------------------
@@ -424,6 +487,15 @@ export function AgentChat({ agent, onEdit, onDelete, sandboxRunning }: {
     const root = Object.values(tasks).find((task) => task.id === id);
     return root !== undefined ? threadTitle(root) : 'Chat';
   };
+  const agentMarkers = useMemo<ChatMarkerItem[]>(
+    () => shownTurns.map((task) => ({
+      id: task.id,
+      label: task.objective,
+      at: task.createdAt,
+      live: isWorkingState(task.state),
+    })),
+    [shownTurns],
+  );
 
   return (
     <section aria-label={`Chat with ${agent.name}`} className="relative flex min-h-0 min-w-0 flex-1 flex-col">
@@ -452,6 +524,7 @@ export function AgentChat({ agent, onEdit, onDelete, sandboxRunning }: {
         <Button size="icon" variant="ghost" aria-label={`Edit ${agent.name}`} title="Edit" onClick={onEdit}><PencilIcon size={14} /></Button>
         <Button size="icon" variant="ghost" aria-label={`Delete ${agent.name}`} title="Delete" onClick={onDelete} className="hover:text-destructive-foreground"><TrashIcon size={14} /></Button>
       </header>
+      <div className="relative flex min-h-0 flex-1 flex-col">
       <div ref={scroll.ref} onScroll={scroll.onScroll} className="min-h-0 flex-1 overflow-y-auto">
         {turns.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
@@ -462,7 +535,7 @@ export function AgentChat({ agent, onEdit, onDelete, sandboxRunning }: {
         ) : (
           <div className="mx-auto flex max-w-3xl flex-col gap-6 px-5 pt-6" style={{ paddingBottom: dockHeight + 24 }}>
             {shownTurns.map((task, index) => (
-              <div key={task.id} className="flex flex-col gap-4">
+              <div key={task.id} data-chat-marker={task.id} className="flex flex-col gap-4">
                 <UserBubble text={task.objective} at={task.createdAt} task={task} />
                 <AgentReply agent={agent} task={task} previousRun={index > 0 ? turnRuns.get(shownTurns[index - 1]!.id) : undefined} onRun={reportRun}
                   {...(forkFrom === null && !isWorkingState(task.state) ? { onFork: () => { setForkFrom(task); } } : {})} />
@@ -479,12 +552,20 @@ export function AgentChat({ agent, onEdit, onDelete, sandboxRunning }: {
           </div>
         )}
       </div>
-      <ChatComposer placeholder={forkFrom !== null ? `Message ${agent.name} in a new chat` : busy ? `Steer ${agent.name}, or queue a follow-up` : `Message ${agent.name}`} working={busy && forkFrom === null} workingName={agent.name} onSend={send} onStop={stopWork} onHeight={setDockHeight}
+      <ChatMarkers scrollerRef={scroll.ref} items={agentMarkers} bottomOffset={dockHeight} />
+      <ScrollToBottomButton
+        visible={scroll.showJump}
+        onClick={() => { scroll.scrollToBottom(); }}
+        bottomOffset={dockHeight}
+        streaming={busy}
+      />
+      </div>
+      <ChatComposer placeholder={forkFrom !== null ? `Message ${agent.name} in a new chat` : busy ? `Steer ${agent.name}, or queue a follow-up` : `Message ${agent.name}`} working={busy && forkFrom === null} workingName={agent.name} activeTaskId={busy ? latest?.id : undefined} suggestionTaskId={!busy && latest?.state === 'COMPLETED' ? latest.id : undefined} onSend={send} onStop={stopWork} onHeight={setDockHeight}
         workspaceId={chatProject} currentThreadKey={current} commands={agentCommands}>
         {queued.length > 0 ? (
           <ul aria-label="Waiting messages" className="flex flex-col gap-1.5">
             {queued.map((item) => (
-              <HeldMessage key={item.id} mode={item.mode} label={item.objective} starting={item.status === 'dispatching'} onCancel={() => { cancelQueued(item.id); }} />
+              <HeldMessage key={item.id} item={item} mode={item.mode} label={item.objective} starting={item.status === 'dispatching'} onCancel={() => { cancelQueued(item.id); }} />
             ))}
           </ul>
         ) : null}
@@ -593,6 +674,16 @@ export function GroupChat({ group, agents, sandboxRunning, onDelete }: {
     await load();
   }
 
+  const groupMarkers = useMemo<ChatMarkerItem[]>(
+    () => messages.map((item) => ({
+      id: item.id,
+      label: item.text,
+      at: item.createdAt,
+      live: item.waiting !== undefined || Object.values(item.replies).some((taskId) => isBusy(tasks[taskId])),
+    })),
+    [messages, tasks],
+  );
+
   return (
     <section aria-label={`Group chat ${group.name}`} className="relative flex min-h-0 min-w-0 flex-1 flex-col">
       <header className="window-header flex shrink-0 items-center gap-2 border-b border-border px-4">
@@ -604,6 +695,7 @@ export function GroupChat({ group, agents, sandboxRunning, onDelete }: {
         ) : null}
         <Button size="icon" variant="ghost" aria-label={`Delete group ${group.name}`} title="Delete group" onClick={onDelete} className="hover:text-destructive-foreground"><TrashIcon size={14} /></Button>
       </header>
+      <div className="relative flex min-h-0 flex-1 flex-col">
       <div ref={scroll.ref} onScroll={scroll.onScroll} className="min-h-0 flex-1 overflow-y-auto">
         {messages.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
@@ -613,7 +705,7 @@ export function GroupChat({ group, agents, sandboxRunning, onDelete }: {
         ) : (
           <div className="mx-auto flex max-w-3xl flex-col gap-6 px-5 pt-6" style={{ paddingBottom: groupDockHeight + 24 }}>
             {messages.map((item) => (
-              <div key={item.id} className="flex flex-col gap-4">
+              <div key={item.id} data-chat-marker={item.id} className="flex flex-col gap-4">
                 <UserBubble text={item.text} at={item.createdAt} task={tasks[Object.values(item.replies)[0] ?? '']} />
                 {item.plan !== undefined ? <GroupPlanCard plan={item.plan} agents={agents} /> : null}
                 {repliesInOrder(item, tasks).map(([agentId, taskId]) => {
@@ -637,6 +729,14 @@ export function GroupChat({ group, agents, sandboxRunning, onDelete }: {
             ))}
           </div>
         )}
+      </div>
+      <ChatMarkers scrollerRef={scroll.ref} items={groupMarkers} bottomOffset={groupDockHeight} />
+      <ScrollToBottomButton
+        visible={scroll.showJump}
+        onClick={() => { scroll.scrollToBottom(); }}
+        bottomOffset={groupDockHeight}
+        streaming={busyMembers.length > 0 || working}
+      />
       </div>
       <ChatComposer placeholder={targets.length === 0 ? `Message everyone in ${group.name}` : `Message ${targets.map((id) => members.find((member) => member.id === id)?.name).join(', ')}`}
         working={busyMembers.length > 0 || working} workingName={busyMembers.length === 1 ? busyMembers[0]!.name : 'the members still working'} onSend={send} onStop={stopGroup} onHeight={setGroupDockHeight} workspaceId={projectId}>

@@ -3,6 +3,7 @@ import {usePreferences} from '../../stores/preferences';
 import { useEffect, useState,useRef } from 'react';
 import { cn } from '../../lib/cn';
 import { CheckIcon, CopyIcon, ForkIcon, PencilIcon } from '../ui/icons';
+import { MenuSelect } from '../ui/MenuSelect';
 
 // The quiet row under a message that appears on hover: copy, fork from here,
 // and the time. The parent marks the hover area with the `group/msg` class.
@@ -75,7 +76,7 @@ export function MessageActions({ text, at, onFork, onEdit, forkLabel = 'Fork fro
           reading.current=true;utterance.onend=utterance.onerror=()=>{reading.current=false;speak('off');};engine.speak(utterance);speak('playing');
         }}>{voice==='off'?<Volume2 size={14}/>:voice==='playing'?<Pause size={14}/>:<Play size={14}/>}</ActionButton>
         {voice!=='off'?<ActionButton label="Stop reading" onClick={()=>{window.speechSynthesis.cancel();speak('off');}}><Square size={13}/></ActionButton>:
-          <select aria-label="Reading speed" value={speed} onChange={e=>rate(Number(e.target.value))} className="text-[11px] text-muted-foreground">{[0.75,1,1.25,1.5,2].map(n=><option value={n} key={n}>{n}×</option>)}</select>}
+          <MenuSelect label="Reading speed" className="h-6 text-[11px]" value={String(speed)} onChange={v=>rate(Number(v))} options={[0.75,1,1.25,1.5,2].map(n=>({value:String(n),label:`${n}×`}))}/>}
       </>}
       {onEdit !== undefined ? <ActionButton label="Edit message" onClick={onEdit}><PencilIcon size={14} /></ActionButton> : null}
       {onFork !== undefined ? <ActionButton label={forkLabel} onClick={onFork}><ForkIcon size={14} /></ActionButton> : null}

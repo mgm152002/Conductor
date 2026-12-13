@@ -37,16 +37,21 @@ describe('backgroundJobs', () => {
     expect(backgroundJobs(cli, table, new Set([110, 120, 121, 140, 160]))).toEqual([]);
   });
 
-  it('skips Codex helpers it starts mid-turn and keeps alive (code-mode host, node_repl)', () => {
+  it('skips Codex helpers it starts mid-turn and keeps alive (code-mode host, node_repl, SkyComputerUse)', () => {
     const bin = '/u/.codex/packages/standalone/releases/0.172.0/bin';
     const codex = [
       p(cli, 1, cli, '/u/.local/bin/codex app-server -c x=y'),
       p(210, cli, 210, `${bin}/codex-code-mode-host --listen grpc+stdio://`),
+      p(211, cli, 211, `${bin}/codex-exec-server`),
       p(220, cli, 220, '/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl --require-browser-access'),
+      p(221, cli, 221, '/u/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient'),
+      p(222, cli, 222, 'SkyComputerUseCl'),
+      p(223, cli, 223, '/u/.codex/computer-use/Codex Computer Use.app/Contents/MacOS/SkyComputerUseService'),
+      p(224, cli, 224, '/u/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/CUALockScreenGuardian.app/Contents/MacOS/CUALockScreenGuardian'),
       p(230, cli, 230, '/bin/zsh -lc npm test'),
     ];
     expect(backgroundJobs(cli, codex, new Set(), bin).map((j) => j.pid)).toEqual([230]);
-    // Without the bin folder, the grpc+stdio listener alone still marks the host a helper.
+    // Without the bin folder, helper patterns alone still skip Codex's internal helpers.
     expect(backgroundJobs(cli, codex, new Set()).map((j) => j.pid)).toEqual([230]);
   });
 

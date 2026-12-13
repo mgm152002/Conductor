@@ -569,7 +569,7 @@ function ChatHistory({ query = '', onNavigate }: { query?: string; onNavigate?: 
   const [creatingSpace, setCreatingSpace] = useState(false);
   const [renamingSpace, setRenamingSpace] = useState<ChatSpace | null>(null);
   const [deletingSpace, setDeletingSpace] = useState<ChatSpace | null>(null);
-  const collapsedSpaces = useUiStore((state) => state.collapsedSpaces);
+  const expandedSpaces = useUiStore((state) => state.expandedSpaces);
   const toggleSpace = useUiStore((state) => state.toggleSpace);
   const [iconSpace, setIconSpace] = useState<ChatSpace | null>(null);
   const [draggedId, setDraggedId] = useState<string | null>(null);
@@ -685,8 +685,8 @@ function ChatHistory({ query = '', onNavigate }: { query?: string; onNavigate?: 
       : spaces.map((space) => {
         const members = threads.filter((thread) => thread.spaceId === space.id);
         if (query !== '' && members.length === 0) return null;
-        // Spaces collapse like project groups; searching always reveals matches.
-        const spaceCollapsed = query === '' && collapsedSpaces[space.id] === true;
+        // Spaces start collapsed; searching always reveals matches.
+        const spaceCollapsed = query === '' && expandedSpaces[space.id] !== true;
         return (
           <section
             key={space.id}

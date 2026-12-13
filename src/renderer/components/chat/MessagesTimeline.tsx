@@ -2,7 +2,7 @@ import {ScreenshotGallery} from './ScreenshotGallery';
 import {imageRuns,workImages} from '../../lib/screenshots';
 import {usePreferences} from '../../stores/preferences';
 import { Suspense, lazy, memo, useState, type ReactNode } from 'react';
-import type { TimelineItem, WorkEntry } from '../../lib/timeline';
+import { formatWorkLabel, type TimelineItem, type WorkEntry } from '../../lib/timeline';
 import { cn } from '../../lib/cn';
 
 // The markdown engine is the heaviest renderer dependency and no first
@@ -25,7 +25,7 @@ function MarkdownText({ text, live = false }: { text: string; live?: boolean }):
 }
 import { WorkIcon } from './WorkIcon';
 import {
-  AlertCircleIcon, CheckIcon, ChevronRightIcon, ListChecksIcon, SparklesIcon, TerminalIcon, XIcon,
+  AlertCircleIcon, ChevronRightIcon, ListChecksIcon, SparklesIcon, TerminalIcon, XIcon,
 } from '../ui/icons';
 import { AttachmentTray } from '../attachments';
 import { HandoffDivider } from './AgentMark';
@@ -66,37 +66,61 @@ const UserMessage = memo(function UserMessage({ item, onEdit, editor }: { item: 
 
 const WorkRow = memo(function WorkRow({ entry }: { entry: WorkEntry }): React.JSX.Element {
   const [manualOpen, setManualOpen] = useState<boolean | null>(null);
-  const expandable = entry.detail !== undefined && entry.detail !== '';
+  const isThinking = entry.icon === 'thinking';
+  const isRunning = entry.tone === 'running';
+  const expandable = entry.detail !== undefined && entry.detail !== '' && (!isThinking || entry.detail.trim() !== entry.label.trim());
   // Rows stay still while the agent works: no auto-expanding output, no
-  // spinners. The single "Working for…" row under the turn shows progress.
+  // spinners. Running tool calls use a soft shimmer on the action verb.
   const open = manualOpen ?? false;
-  const toneIcon = entry.tone === 'running'
-    ? null
-    : entry.tone === 'error'
-      ? <XIcon size={12} className="text-destructive" />
-      : entry.tone === 'success' && (entry.icon === 'terminal' || entry.icon === 'tool')
-        ? <CheckIcon size={12} className="text-success" />
-        : null;
+  const { verb, subject } = formatWorkLabel(entry);
   const content = (
     <>
-      <WorkIcon icon={entry.icon} size={14} className="shrink-0 text-muted-foreground" />
-      {entry.source !== undefined ? <span className="shrink-0 rounded-full bg-accent px-1.5 py-px text-3xs font-medium text-foreground/80">{entry.source}</span> : null}
-      <span className={cn('min-w-0 flex-1 truncate text-left', entry.icon === 'terminal' ? 'font-mono text-xs' : 'text-[13px]', entry.tone === 'error' ? 'text-destructive-foreground' : 'text-foreground/80')}>{entry.label}</span>
-      {toneIcon}
-      {expandable ? <ChevronRightIcon size={12} className={cn('shrink-0 text-muted-foreground transition-transform', open && 'rotate-90')} /> : null}
+      <WorkIcon icon={entry.icon} size={15} className={cn('mt-[2px] shrink-0 text-muted-foreground/80', isRunning && 'animate-pulse')} />
+      {entry.source !== undefined ? <span className="mt-0.5 shrink-0 rounded-full bg-accent px-1.5 py-px text-3xs font-medium text-foreground/80">{entry.source}</span> : null}
+      {isThinking ? (
+        <span className={cn('min-w-0 flex-1 break-words whitespace-pre-wrap text-[13px] leading-[1.45] text-muted-foreground', isRunning && 'cc-shimmer')}>
+          {subject}
+        </span>
+      ) : (
+        <span className={cn('min-w-0 flex-1 truncate text-left text-[13px] leading-[1.45]', entry.tone === 'error' ? 'text-destructive-foreground' : 'text-muted-foreground')}>
+          {verb !== undefined ? (
+            <>
+              <span className={cn(isRunning ? 'cc-shimmer' : 'text-muted-foreground')}>{verb}</span>{' '}
+              <span className={cn('font-semibold', entry.tone === 'error' ? 'text-destructive-foreground' : 'text-foreground')}>{subject}</span>
+            </>
+          ) : (
+            <span className={cn(isRunning ? 'cc-shimmer font-medium' : entry.tone === 'error' ? 'text-destructive-foreground' : 'text-foreground/85')}>{subject}</span>
+          )}
+        </span>
+      )}
+      {entry.tone === 'error' ? <XIcon size={12} className="mt-1 shrink-0 text-destructive" /> : null}
+      {expandable ? (
+        <ChevronRightIcon
+          size={12}
+          className={cn(
+            'mt-1 shrink-0 text-muted-foreground/60 transition-all',
+            open ? 'rotate-90 opacity-100' : 'opacity-0 group-hover/row:opacity-100 group-focus-visible/row:opacity-100',
+          )}
+        />
+      ) : null}
     </>
   );
   return (
     <li>
       {expandable ? (
-        <button type="button" onClick={() => { setManualOpen(!open); }} aria-expanded={open} className="flex h-7 w-full cursor-pointer items-center gap-2 rounded-md px-2 hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
+        <button
+          type="button"
+          onClick={() => { setManualOpen(!open); }}
+          aria-expanded={open}
+          className="group/row flex w-full cursor-pointer items-start gap-2.5 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-accent/70 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+        >
           {content}
         </button>
       ) : (
-        <div className="flex h-7 items-center gap-2 px-2">{content}</div>
+        <div className="flex items-start gap-2.5 px-1.5 py-1">{content}</div>
       )}
       {open && expandable ? (
-        <pre className="mx-2 mt-1 mb-2 max-h-72 overflow-auto rounded-lg border border-border bg-code px-3 py-2 font-mono text-2xs leading-relaxed whitespace-pre-wrap break-words text-muted-foreground">{entry.detail}</pre>
+        <pre className="mx-1.5 mt-1 mb-2 max-h-72 overflow-auto rounded-lg border border-border bg-code px-3 py-2 font-mono text-2xs leading-relaxed whitespace-pre-wrap break-words text-muted-foreground">{entry.detail}</pre>
       ) : null}
     </li>
   );
@@ -141,7 +165,7 @@ const WorkGroup = memo(function WorkGroup({ item, live }: { item: Extract<Timeli
           {!expanded ? <span className="ms-auto min-w-0 truncate ps-4 text-xs text-muted-foreground/70">{entries.length} steps · {last.label}</span> : null}
         </button>
       ) : null}
-      {expanded ? <ul className="flex flex-col py-1">{entries.map((entry) => <WorkRow key={entry.id} entry={entry} />)}</ul> : null}
+      {expanded ? <ul className="flex flex-col gap-1 py-0.5">{entries.map((entry) => <WorkRow key={entry.id} entry={entry} />)}</ul> : null}
     </div>
   );
 });

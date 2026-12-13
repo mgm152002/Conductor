@@ -30,8 +30,8 @@ interface UiState {
   detailsOpen: boolean;
   detailsTab: DetailsTab;
   collapsedProjects: Record<string, boolean>;
-  /** Sidebar Spaces whose thread list is collapsed (default: expanded). */
-  collapsedSpaces: Record<string, boolean>;
+  /** Sidebar Spaces whose thread list is expanded (default: collapsed). */
+  expandedSpaces: Record<string, boolean>;
   toggleSpace: (id: string) => void;
   addProjectOpen: boolean;
   /** First-run setup walkthrough. */
@@ -90,9 +90,9 @@ export const useUiStore = create<UiState>((set) => ({
   detailsOpen: false,
   detailsTab: 'files',
   collapsedProjects: {},
-  collapsedSpaces: {},
+  expandedSpaces: {},
   toggleSpace: (id): void => {
-    set((state) => ({ collapsedSpaces: { ...state.collapsedSpaces, [id]: !state.collapsedSpaces[id] } }));
+    set((state) => ({ expandedSpaces: { ...state.expandedSpaces, [id]: !state.expandedSpaces[id] } }));
   },
   addProjectOpen: false,
   onboardingOpen: false,
