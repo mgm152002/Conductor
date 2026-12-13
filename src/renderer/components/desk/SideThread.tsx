@@ -56,8 +56,10 @@ export function SideThread({ parent, draft }: { parent: Task; draft: { text: str
     if (draft) {
       select('');
       setText(draft.text);
-      requestAnimationFrame(() => { inputRef.current?.focus(); });
+      const id = requestAnimationFrame(() => { inputRef.current?.focus(); });
+      return () => cancelAnimationFrame(id);
     }
+    return undefined;
   }, [draft]);
 
   const sideTurns = useMemo(() => (side ? threadTasks(tasks, side.key) : []), [tasks, side]);

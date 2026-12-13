@@ -29,6 +29,10 @@ vi.mock('../../src/renderer/components/chat/PendingQuestionPanel', () => ({
   PendingQuestionPanel: () => null,
 }));
 
+vi.mock('../../src/renderer/components/chat/MessagesTimeline', () => ({
+  MessagesTimeline: () => null,
+}));
+
 function makeTask(id: string, overrides: Partial<Task> = {}): Task {
   return {
     id,
