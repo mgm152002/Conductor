@@ -5,6 +5,7 @@ import { createServer, request as httpRequest, type IncomingMessage, type Server
 import type { AddressInfo } from 'node:net';
 import { arch as osArch, hostname as osHostname, platform as osPlatform } from 'node:os';
 import type { Duplex } from 'node:stream';
+import { MAX_ATTACHMENT_BYTES } from '@shared/attachments';
 import type { IpcResult } from '@shared/ipc-contract';
 import { decodeRpcValue, encodeRpcValue } from '@shared/rpc-codec';
 import type { Task } from '@shared/domain';
@@ -81,7 +82,8 @@ const MAX_DEVICES = 5;
 const MAX_BODY = 64 * 1024;
 /** A file request may carry an agent's whole artifact block. */
 const MAX_FILE_BODY = 1024 * 1024;
-const MAX_UPLOAD = 25 * 1024 * 1024;
+/** Base64-encoded binary RPC payloads (e.g. attachment uploads) expand by ~4/3. */
+const MAX_REMOTE_RPC_BODY = Math.ceil((MAX_ATTACHMENT_BYTES * 4) / 3) + 64 * 1024;
 const FAIL_WINDOW_MS = 60_000;
 const FAIL_LIMIT = 8;
 /** Visuals kept for phones to load; the oldest go first. */
@@ -337,7 +339,7 @@ export class PhoneServer {
     const session = this.authorised(req);
     if (session === undefined) { this.failures.push(this.now()); this.send(res, 401, { error: 'Signed out. Scan the QR code or enter your access token.' }); return; }
     if (upload) { await this.upload(req, res, url); return; }
-    const limit = url.pathname === '/api/remote/rpc' ? MAX_UPLOAD
+    const limit = url.pathname === '/api/remote/rpc' ? MAX_REMOTE_RPC_BODY
       : url.pathname === '/api/file' || url.pathname === '/api/preview' ? MAX_FILE_BODY
         : MAX_BODY;
     let body: unknown;
@@ -539,7 +541,7 @@ export class PhoneServer {
     let size = 0;
     try {
       await new Promise<void>((resolve, reject) => {
-        req.on('data', (chunk: Buffer) => { size += chunk.length; if (size > MAX_UPLOAD) { reject(new Error('too large')); req.destroy(); return; } chunks.push(chunk); });
+        req.on('data', (chunk: Buffer) => { size += chunk.length; if (size > MAX_ATTACHMENT_BYTES) { reject(new Error('too large')); req.destroy(); return; } chunks.push(chunk); });
         req.on('end', () => { resolve(); });
         req.on('error', reject);
       });

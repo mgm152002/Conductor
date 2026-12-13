@@ -444,7 +444,7 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
   });
 
   const attachments = new AttachmentService(store, storage);
-  registerAttachmentHandlers(router, attachments);
+  registerAttachmentHandlers(router, attachments, { headless: host.headless === true });
 
   // Follow-ups: earlier turns as reference data, and the provider session to
   // resume when the step is pinned to the agent that ran the previous turn.
@@ -568,6 +568,7 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
         ...(spaceId !== undefined && spaceId !== null ? { spaceId } : {}),
         ...(input.agentId !== undefined ? { agentId: input.agentId } : {}),
         ...(input.runOptions !== undefined ? { runOptions: input.runOptions } : {}),
+        ...(input.attachments !== undefined && input.attachments.length > 0 ? { attachments: input.attachments } : {}),
       });
       if (input.threadId === undefined) {
         remoteDelegationRef.setDelegation(`chat:${conv.thread.id}`, hostId);
@@ -1312,6 +1313,7 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
     taskEvents,
     mem0,
     memory,
+    attachments,
     storage,
     remoteConductor,
     checkCliStatus: (target) => remoteCliAuth.checkStatus(target),

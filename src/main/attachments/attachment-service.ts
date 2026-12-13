@@ -147,6 +147,12 @@ export class AttachmentService {
     return row;
   }
 
+  /** Read stored attachment metadata and raw bytes by id (main-process only). */
+  read(id: string): { ref: AttachmentRef; bytes: Buffer } {
+    const row = this.row(id);
+    return { ref: ref(row), bytes: this.storage.get(row.blob_id) };
+  }
+
   validate(ids: readonly string[]): AttachmentRef[] {
     AttachmentIdsSchema.parse(ids);
     if (new Set(ids).size !== ids.length) throw new Error('Duplicate attachment ids.');

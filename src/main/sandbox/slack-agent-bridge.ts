@@ -143,6 +143,7 @@ export interface SlackAgentBridgeDeps {
       agentId?: string;
       sandboxAgentId?: string;
       runOptions?: RunOptions;
+      attachmentIds?: string[];
       slackReply?: {
         threadTs: string;
         statusMessageTs?: string;
@@ -1254,6 +1255,7 @@ export class SlackAgentBridge {
           ...(parentTaskId !== undefined ? { parentTaskId } : {}),
           agentId: cliId,
           ...(target.kind === 'sandbox' ? { sandboxAgentId: target.id } : {}),
+          ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
           ...(runOptions !== undefined ? { runOptions } : {}),
           ...(cloudHandlesSlack ? {
             slackReply: {

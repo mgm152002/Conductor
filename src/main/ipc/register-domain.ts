@@ -145,6 +145,7 @@ export interface DomainHandlerDeps {
     sandboxAgentId?: string;
     plan?: boolean;
     runOptions?: unknown;
+    attachmentIds?: string[];
   }) => Promise<Task | undefined>;
   /**
    * Token usage overview. The extended summary keeps the legacy totals and
@@ -397,6 +398,7 @@ export function registerDomainHandlers(deps: DomainHandlerDeps): void {
         ...((bindTo ?? parentAgentId) !== undefined ? { sandboxAgentId: (bindTo ?? parentAgentId)! } : {}),
         ...(input.plan === true && (bindTo ?? parentAgentId) === undefined ? { plan: true } : {}),
         ...(input.runOptions !== undefined ? { runOptions: input.runOptions } : {}),
+        ...(input.attachmentIds !== undefined && input.attachmentIds.length > 0 ? { attachmentIds: input.attachmentIds } : {}),
       });
       if (delegated !== undefined) {
         if (bindTo !== undefined && deps.sandboxAgents !== undefined) {

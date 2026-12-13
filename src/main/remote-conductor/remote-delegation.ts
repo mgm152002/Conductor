@@ -2,11 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import type { AttachmentIngestResult } from '@shared/attachments';
 import type { ChatConversation } from '@shared/chat-contract';
 import type { CloudHostSandboxStatus } from '@shared/remote-conductor';
 import type { SandboxStatus } from '@shared/sandbox-agents';
 import type { Task } from '@shared/domain';
 import type { FlowRun } from '@shared/agent-flows';
+import type { AttachmentService } from '../attachments/attachment-service';
 import type { Store } from '../db/types';
 import type { WorkspaceService } from '../domain/workspace-service';
 import type { SandboxAgentService } from '../sandbox/sandbox-agents';
@@ -64,6 +66,7 @@ export interface DelegationDeps {
   taskEvents: IpcTaskEventEmitter;
   mem0: Mem0Client;
   memory: MemoryEngine;
+  attachments: AttachmentService;
   storage?: DiskManagedStorage;
   remoteConductor: RemoteConductorService;
   checkCliStatus?: (target: { sshHost: string; sshPort?: number | undefined; sshKeyPath?: string | undefined }) => Promise<Array<{ cli: string; installed: boolean; signedIn: boolean }>>;
@@ -221,6 +224,39 @@ export class RemoteDelegationService {
     }
   }
 
+  /** Upload locally-ingested attachments to a remote Cloud host and return their remote ids. */
+  private async uploadAttachmentsToHost(
+    hostId: string,
+    attachmentIds: readonly string[] | undefined,
+  ): Promise<string[]> {
+    if (attachmentIds === undefined || attachmentIds.length === 0) return [];
+    const remoteIds: string[] = [];
+    try {
+      for (const localId of attachmentIds) {
+        const { ref, bytes } = this.deps.attachments.read(localId);
+        const isDocument = ref.kind === 'pdf' || ref.kind === 'docx' || ref.kind === 'doc' || ref.kind === 'archive';
+        const result = await this.deps.remoteConductor.callHost<AttachmentIngestResult>(hostId, 'attachment.ingestBytes', {
+          name: ref.name,
+          mimeType: ref.mimeType,
+          bytes: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+          ...(isDocument ? { allowDocuments: true } : {}),
+        });
+        const uploaded = result.attachments[0];
+        if (uploaded === undefined) {
+          const reason = result.rejected[0]?.message ?? 'The remote host rejected the attachment.';
+          throw new Error(`Could not send attachment "${ref.name}" to Cloud: ${reason}`);
+        }
+        remoteIds.push(uploaded.id);
+      }
+    } catch (error) {
+      // No message has been sent yet. Remove the unbound drafts from this batch.
+      await Promise.allSettled(remoteIds.map(id =>
+        this.deps.remoteConductor.callHost(hostId, 'attachment.discard', { id })));
+      throw error;
+    }
+    return remoteIds;
+  }
+
   /** Delegate a project / work thread with all project files & memories to a Cloud host. */
   async delegateProjectTask(input: {
     hostId: string;
@@ -231,6 +267,7 @@ export class RemoteDelegationService {
     agentId?: string | undefined;
     plan?: boolean | undefined;
     runOptions?: unknown;
+    attachmentIds?: readonly string[] | undefined;
     slackReply?: SlackReplyHandoff | undefined;
   }): Promise<DelegationResult> {
     const creds = this.deps.remoteConductor.getCredentials(input.hostId);
@@ -273,6 +310,7 @@ export class RemoteDelegationService {
     const combined = [history, extra].filter(Boolean).join('\n\n');
     let remoteId = remoteWs.id;
     if (combined !== '') {
+      const remoteAttachmentIds = await this.uploadAttachmentsToHost(input.hostId, input.attachmentIds);
       const created = await this.deps.remoteConductor.callHost<{ id: string }>(input.hostId, 'task.create', {
         workspaceId: remoteWs.id,
         objective: combined,
@@ -280,6 +318,7 @@ export class RemoteDelegationService {
         ...(input.agentId !== undefined ? { agentId: input.agentId } : {}),
         ...(input.plan === true ? { plan: true } : {}),
         ...(input.runOptions !== undefined ? { runOptions: input.runOptions } : {}),
+        ...(remoteAttachmentIds.length > 0 ? { attachmentIds: remoteAttachmentIds } : {}),
         ...(input.slackReply !== undefined ? { slackReply: input.slackReply } : {}),
       });
       remoteId = created.id;
@@ -318,6 +357,7 @@ export class RemoteDelegationService {
     excludeTaskId?: string | undefined;
     agentId?: string | undefined;
     runOptions?: unknown;
+    attachmentIds?: readonly string[] | undefined;
     slackReply?: SlackReplyHandoff | undefined;
   }): Promise<DelegationResult> {
     const creds = this.deps.remoteConductor.getCredentials(input.hostId);
@@ -388,11 +428,13 @@ export class RemoteDelegationService {
         ? this.threadContextPrefix(input.threadId, input.excludeTaskId)
         : '';
       const objective = [history, rawObjective].filter(Boolean).join('\n\n');
+      const remoteAttachmentIds = await this.uploadAttachmentsToHost(input.hostId, input.attachmentIds);
       const created = await this.deps.remoteConductor.callHost<{ id: string }>(input.hostId, 'task.create', {
         ...(remoteParentTaskId !== undefined ? { parentTaskId: remoteParentTaskId } : { sandboxAgentId: remoteAgent.id }),
         objective,
         ...(input.agentId !== undefined ? { agentId: input.agentId } : {}),
         ...(input.runOptions !== undefined ? { runOptions: input.runOptions } : {}),
+        ...(remoteAttachmentIds.length > 0 ? { attachmentIds: remoteAttachmentIds } : {}),
         ...(input.slackReply !== undefined ? { slackReply: input.slackReply } : {}),
       });
       remoteId = created.id;
@@ -484,9 +526,18 @@ export class RemoteDelegationService {
    */
   runDelegatedChat(
     hostId: string,
-    input: { threadId?: string | undefined; spaceId?: string | undefined; content: string; agentId?: string | undefined; runOptions?: unknown },
+    input: {
+      threadId?: string | undefined;
+      spaceId?: string | undefined;
+      content: string;
+      agentId?: string | undefined;
+      runOptions?: unknown;
+      attachments?: readonly string[] | undefined;
+    },
   ): ChatConversation {
     const creds = this.deps.remoteConductor.getCredentials(hostId);
+    const attachmentIds = input.attachments ?? [];
+    this.deps.attachments.validate(attachmentIds);
     const db = this.deps.store.db;
     const now = new Date().toISOString();
     const previous = input.threadId !== undefined ? (() => { try { return this.deps.chat.get(input.threadId); } catch { return undefined; } })() : undefined;
@@ -506,6 +557,7 @@ export class RemoteDelegationService {
       }
       const insert = db.prepare('INSERT INTO chat_messages(id,thread_id,role,content,status,created_at) VALUES(?,?,?,?,?,?)');
       insert.run(userId, threadId, 'user', input.content, 'complete', now);
+      if (attachmentIds.length > 0) this.deps.attachments.linkChat(userId, attachmentIds);
       insert.run(assistantId, threadId, 'assistant', '', 'streaming', now);
     });
 
@@ -521,6 +573,7 @@ export class RemoteDelegationService {
       spaceId: effectiveSpaceId ?? undefined,
       agentId: input.agentId,
       runOptions: input.runOptions,
+      ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
       priorMessages: previous?.messages ?? [],
       threadTitle: previous?.thread.title ?? placeholderTitle,
     });
@@ -536,6 +589,7 @@ export class RemoteDelegationService {
     spaceId?: string | undefined;
     agentId?: string | undefined;
     runOptions?: unknown;
+    attachmentIds?: readonly string[] | undefined;
     priorMessages: Array<{ role: string; content: string }>;
     threadTitle: string;
   }): Promise<void> {
@@ -568,12 +622,15 @@ export class RemoteDelegationService {
         payloadContent = `[Prior conversation in "${args.threadTitle}"${spaceName !== undefined ? ` (${spaceName})` : ''}:\n${recent}]\n\n${payloadContent}`;
       }
 
+      const remoteAttachments = await this.uploadAttachmentsToHost(args.hostId, args.attachmentIds);
+
       const sent = await this.deps.remoteConductor.callHost<ChatConversation>(args.hostId, 'chat.send', {
         content: payloadContent.slice(0, 9_800),
         ...(existingRemoteThreadId !== undefined ? { threadId: existingRemoteThreadId } : {}),
         ...(existingRemoteThreadId === undefined && remoteSpaceId !== undefined ? { spaceId: remoteSpaceId } : {}),
         ...(args.agentId !== undefined ? { agentId: args.agentId } : {}),
         ...(args.runOptions !== undefined ? { runOptions: args.runOptions } : {}),
+        ...(remoteAttachments.length > 0 ? { attachments: remoteAttachments } : {}),
       });
       const remoteThreadId = sent.thread.id;
       this.remoteChatThreads.set(mapKey, remoteThreadId);
@@ -627,16 +684,22 @@ export class RemoteDelegationService {
       sandboxAgentId?: string | undefined;
       plan?: boolean | undefined;
       runOptions?: unknown;
+      attachmentIds?: readonly string[] | undefined;
       slackReply?: SlackReplyHandoff | undefined;
     },
   ): Promise<Task> {
     const creds = this.deps.remoteConductor.getCredentials(hostId);
+    const attachmentIds = input.attachmentIds ?? [];
+    this.deps.attachments.validate(attachmentIds);
     let localTask = await this.deps.orchestrator.createTask({
       workspaceId: input.workspaceId,
       objective: input.objective,
       ...(input.acceptanceCriteria !== undefined ? { acceptanceCriteria: input.acceptanceCriteria } : {}),
       ...(input.parentTaskId !== undefined ? { parentTaskId: input.parentTaskId } : {}),
     });
+    if (attachmentIds.length > 0) {
+      this.deps.attachments.linkTask(localTask.id, attachmentIds);
+    }
     localTask = this.deps.stateMachine.transition({ taskId: localTask.id, to: 'CONTEXT_LOADING', eventPayload: { reason: `Delegating to Cloud (${creds.name})` } }).task;
     localTask = this.deps.stateMachine.transition({ taskId: localTask.id, to: 'PLANNING', eventPayload: { reason: `Delegating to Cloud (${creds.name})` } }).task;
     localTask = this.deps.stateMachine.transition({ taskId: localTask.id, to: 'RUNNING', eventPayload: { reason: `Running on Cloud (${creds.name})` } }).task;
@@ -678,6 +741,7 @@ export class RemoteDelegationService {
       sandboxAgentId?: string | undefined;
       plan?: boolean | undefined;
       runOptions?: unknown;
+      attachmentIds?: readonly string[] | undefined;
       slackReply?: SlackReplyHandoff | undefined;
     },
   ): Promise<void> {
@@ -701,6 +765,7 @@ export class RemoteDelegationService {
           excludeTaskId: localTask.id,
           ...(input.agentId !== undefined ? { agentId: input.agentId } : {}),
           ...(input.runOptions !== undefined ? { runOptions: input.runOptions } : {}),
+          ...(input.attachmentIds?.length ? { attachmentIds: input.attachmentIds } : {}),
           ...(input.slackReply !== undefined ? { slackReply: input.slackReply } : {}),
         });
         remoteTaskId = res.remoteId;
@@ -714,6 +779,7 @@ export class RemoteDelegationService {
           ...(input.agentId !== undefined ? { agentId: input.agentId } : {}),
           ...(input.plan === true ? { plan: true } : {}),
           ...(input.runOptions !== undefined ? { runOptions: input.runOptions } : {}),
+          ...(input.attachmentIds?.length ? { attachmentIds: input.attachmentIds } : {}),
           ...(input.slackReply !== undefined ? { slackReply: input.slackReply } : {}),
         });
         remoteTaskId = res.remoteId;

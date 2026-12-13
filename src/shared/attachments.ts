@@ -299,6 +299,7 @@ export const ATTACHMENT_SCHEMAS = {
     name: z.string().trim().min(1).max(MAX_ATTACHMENT_NAME_LENGTH),
     mimeType: z.string().trim().min(1).max(255),
     bytes: AttachmentBytesSchema,
+    allowDocuments: z.boolean().optional(),
   }).strict(),
   'attachment.preview': z.object({ id: AttachmentIdSchema }).strict(),
   'attachment.thumbnail': z.object({ id: AttachmentIdSchema }).strict(),
