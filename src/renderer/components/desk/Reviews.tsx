@@ -45,11 +45,23 @@ function checkIcon(status: string, conclusion?: string | null) {
   return <Clock size={13} className="shrink-0 text-muted-foreground" />;
 }
 
+export function sortReviewPrs(prs: readonly PullRequestRecord[], workspaceId: string): PullRequestRecord[] {
+  return [...prs].sort(
+    (a, b) =>
+      Number(b.workspaceId === workspaceId) - Number(a.workspaceId === workspaceId) ||
+      Number(b.state === 'open') - Number(a.state === 'open') ||
+      b.updatedAt.localeCompare(a.updatedAt) ||
+      b.number - a.number,
+  );
+}
+
 export default function Reviews({
   workspaceId,
+  active = true,
   review,
 }: {
   workspaceId: string;
+  active?: boolean;
   review: (line: string, target?: ReviewTarget) => void;
 }) {
   const projects = useWorkspaceStore((s) => s.workspaces);
@@ -57,6 +69,7 @@ export default function Reviews({
   const [pr, select] = useState<PullRequestRecord>();
   const [bundle, show] = useState<PullRequestBundle>();
   const [revision, refresh] = useState(0);
+  const [syncing, setSyncing] = useState(false);
   const [watch, monitor] = useState(false);
   const [error, fail] = useState('');
   const [busy, setBusy] = useState('');
@@ -68,6 +81,7 @@ export default function Reviews({
   const [method, setMethod] = useState<PrMergeMethod>('squash');
 
   useEffect(() => {
+    if (!active) return;
     let alive = true;
     void window.conductor.github
       .stacks(workspaceId)
@@ -80,7 +94,7 @@ export default function Reviews({
     return () => {
       alive = false;
     };
-  }, [workspaceId, revision]);
+  }, [workspaceId, revision, active]);
 
   const openLayer = (number: number) => {
     const known = prs.find((p) => p.workspaceId === workspaceId && p.number === number);
@@ -158,21 +172,41 @@ export default function Reviews({
     });
 
   useEffect(() => {
+    if (!active) return;
     let alive = true;
-    const list = async () => {
-      const all = await Promise.all(projects.map((p) => window.conductor.github.listPrs(p.id).catch(() => [])));
-      if (alive)
-        setPrs(
-          all
-            .flat()
-            .sort((a, b) => Number(b.workspaceId === workspaceId) - Number(a.workspaceId === workspaceId) || b.updatedAt.localeCompare(a.updatedAt)),
+    const projectIds = Array.from(new Set([workspaceId, ...projects.map((p) => p.id)]));
+
+    const load = async () => {
+      // Show cached PRs immediately so the list renders without waiting on network.
+      const cached = await Promise.all(projectIds.map((id) => window.conductor.github.listPrs(id).catch(() => [])));
+      if (!alive) return;
+      const cachedByProject = new Map(projectIds.map((id, i) => [id, cached[i] ?? []]));
+      setPrs(sortReviewPrs(Array.from(cachedByProject.values()).flat(), workspaceId));
+
+      // Sync latest open/updated PRs from GitHub for connected projects.
+      setSyncing(true);
+      try {
+        const synced = await Promise.all(
+          projectIds.map(async (id) => {
+            try {
+              return await window.conductor.github.refreshPrs(id);
+            } catch {
+              return cachedByProject.get(id) ?? [];
+            }
+          }),
         );
+        if (alive) {
+          setPrs(sortReviewPrs(synced.flat(), workspaceId));
+        }
+      } finally {
+        if (alive) setSyncing(false);
+      }
     };
-    void list();
+    void load();
     return () => {
       alive = false;
     };
-  }, [projects, workspaceId, revision]);
+  }, [projects, workspaceId, revision, active]);
 
   useEffect(() => {
     if (!pr) return;
@@ -311,7 +345,13 @@ export default function Reviews({
             }}
           />
         )}
-        <Tool icon={RefreshCw} label="Refresh reviews" click={() => refresh((n) => n + 1)} />
+        <Tool
+          icon={RefreshCw}
+          label="Refresh reviews"
+          disabled={syncing}
+          className={syncing ? '[&_svg]:animate-spin' : ''}
+          click={() => refresh((n) => n + 1)}
+        />
       </div>
 
       {error && <DeskAlert message={error} onDismiss={() => fail('')} />}
