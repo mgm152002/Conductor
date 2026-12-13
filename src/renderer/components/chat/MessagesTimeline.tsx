@@ -1,8 +1,12 @@
 import {ScreenshotGallery} from './ScreenshotGallery';
 import {imageRuns,workImages} from '../../lib/screenshots';
 import {usePreferences} from '../../stores/preferences';
-import { Suspense, lazy, memo, useState, type ReactNode } from 'react';
+import { Suspense, lazy, memo, useEffect, useState, type ReactNode } from 'react';
+import { GitBranch } from 'lucide-react';
+import { isDelegationActive } from '@shared/delegation';
 import { formatWorkLabel, type TimelineItem, type WorkEntry } from '../../lib/timeline';
+import { formatDuration } from '../../lib/time';
+import { useDelegationById } from '../../lib/delegation-context';
 import { cn } from '../../lib/cn';
 
 // The markdown engine is the heaviest renderer dependency and no first
@@ -28,7 +32,8 @@ import {
   AlertCircleIcon, ChevronRightIcon, ListChecksIcon, SparklesIcon, TerminalIcon, XIcon,
 } from '../ui/icons';
 import { AttachmentTray } from '../attachments';
-import { HandoffDivider } from './AgentMark';
+import { AgentMark, HandoffDivider } from './AgentMark';
+import { SubagentStatusDot, SubagentStatusIcon, roleBadgeClass, shortModelName, subagentStatusMeta } from './SubagentBadge';
 import { MessageActions } from './MessageActions';
 import { UserText } from './UserText';
 import { useSmoothText } from '../../hooks/useSmoothText';
@@ -186,6 +191,78 @@ const Diagnostics = memo(function Diagnostics({ text }: { text: string }): React
   );
 });
 
+function DelegationCard({ item }: { item: Extract<TimelineItem, { kind: 'delegation' }> }): React.JSX.Element {
+  const live = useDelegationById(item.delegationId);
+  const active = live !== undefined && isDelegationActive(live.workState);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) return;
+    const timer = window.setInterval(() => { setNow(Date.now()); }, 1000);
+    return () => { window.clearInterval(timer); };
+  }, [active]);
+
+  const title = live?.title ?? item.title;
+  const role = live?.role ?? item.role;
+  const agentName = live?.agentName ?? item.agentName ?? live?.agentId ?? 'Subagent';
+  const agentId = live?.agentId ?? agentName;
+  const model = shortModelName(live?.model ?? item.model);
+  const isolation = live?.isolation ?? item.isolation;
+  const statusMeta = live ? subagentStatusMeta(live.workState) : null;
+  const attention = live ? live.pendingApprovals + live.pendingQuestions : 0;
+  const elapsedMs = live
+    ? Math.max(0, (live.completedAt ? Date.parse(live.completedAt) : now) - Date.parse(live.createdAt))
+    : 0;
+
+  return (
+    <button
+      type="button"
+      onClick={() => { document.dispatchEvent(new CustomEvent('conductor:subagent', { detail: item.delegationId })); }}
+      className="group flex w-full cursor-pointer items-center gap-2.5 rounded-xl border border-border/80 bg-card/60 px-3 py-2.5 text-left text-xs transition-all hover:border-ring/50 hover:bg-card"
+    >
+      <div className="relative shrink-0">
+        <AgentMark agentId={agentId} name={agentName} size={24} />
+        {live ? (
+          <span className="absolute -right-0.5 -bottom-0.5 rounded-full bg-background p-[1.5px]">
+            <SubagentStatusDot state={live.workState} />
+          </span>
+        ) : null}
+      </div>
+      <span className="min-w-0 flex-1">
+        <span className="flex items-center gap-2">
+          <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground">{title}</span>
+          {statusMeta && live ? (
+            <span className={cn('inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-medium', statusMeta.pillClass)}>
+              <SubagentStatusIcon state={live.workState} />
+              {statusMeta.label}
+            </span>
+          ) : null}
+          {attention > 0 ? (
+            <span className="shrink-0 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-600 tabular-nums dark:text-amber-300">
+              {attention}
+            </span>
+          ) : null}
+          {elapsedMs > 0 ? (
+            <span className="shrink-0 text-[11px] text-muted-foreground/80 tabular-nums">
+              {formatDuration(elapsedMs)}
+            </span>
+          ) : null}
+        </span>
+        <span className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+          <span className="font-medium text-foreground/75">{agentName}{model ? ` · ${model}` : ''}</span>
+          <span className={cn('rounded px-1.5 py-px text-[10px] font-medium capitalize', roleBadgeClass(role))}>{role}</span>
+          {isolation === 'worktree' ? (
+            <span className="inline-flex items-center gap-0.5 rounded bg-muted/80 px-1.5 py-px text-[10px] text-muted-foreground">
+              <GitBranch size={9} />
+              worktree
+            </span>
+          ) : null}
+        </span>
+      </span>
+      <ChevronRightIcon size={14} className="shrink-0 text-muted-foreground/60 transition-transform group-hover:translate-x-0.5 group-hover:text-foreground" />
+    </button>
+  );
+}
+
 export const MessagesTimeline = memo(function MessagesTimeline({ items, live,taskId,onEdit,editor }: { items: TimelineItem[]; live: boolean;taskId?:string|undefined;
   /** Edit the user's prompt (Work threads, while idle). */ onEdit?: (() => void) | undefined;
   /** Shown in place of the user's prompt while it is being edited. */ editor?: ReactNode }): React.JSX.Element {
@@ -250,28 +327,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({ items, live,tas
             </div>
           ) : null}
           {item.kind === 'diagnostics' ? <Diagnostics text={item.text} /> : null}
-          {item.kind === 'delegation' ? (
-            <button
-              type="button"
-              onClick={() => { document.dispatchEvent(new CustomEvent('conductor:subagent', { detail: item.delegationId })); }}
-              className="group flex w-full items-center gap-2.5 rounded-xl border border-border bg-muted/30 px-3 py-2 text-left text-xs transition-colors hover:border-ring/50 hover:bg-muted/60"
-            >
-              <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-primary/10 text-[11px] font-semibold text-primary">
-                SA
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate font-medium text-foreground">{item.title}</span>
-                <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-                  <span className="rounded bg-muted px-1.5 py-0.5 capitalize">{item.role}</span>
-                  {item.agentName ? <span>{item.agentName}{item.model ? ` · ${item.model}` : ''}</span> : null}
-                  {item.isolation === 'worktree' ? <span className="rounded bg-muted px-1.5 py-0.5">worktree</span> : null}
-                </span>
-              </span>
-              <span className="shrink-0 text-[11px] font-medium text-muted-foreground group-hover:text-foreground">
-                Inspect →
-              </span>
-            </button>
-          ) : null}
+          {item.kind === 'delegation' ? <DelegationCard item={item} /> : null}
         </li>
       ))}
     </ol>

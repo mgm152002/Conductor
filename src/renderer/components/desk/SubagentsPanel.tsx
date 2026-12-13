@@ -1,18 +1,16 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  ArrowUp,
+  ArrowUpRight,
   CheckCircle2,
-  ExternalLink,
+  ChevronDown,
+  ChevronRight,
   GitBranch,
-  HelpCircle,
-  Loader2,
-  Send,
-  ShieldAlert,
   Square,
   Users,
-  XCircle,
 } from 'lucide-react';
-import type { DelegatedSubagent, DelegationWorkState } from '@shared/delegation';
+import { isDelegationActive, type DelegatedSubagent } from '@shared/delegation';
 import type { Task } from '@shared/domain';
 import { useTaskStore } from '../../stores';
 import { useThreadNavigation } from '../../hooks/useThreadNavigation';
@@ -22,6 +20,8 @@ import { buildTimeline } from '../../lib/timeline';
 import { formatDuration } from '../../lib/time';
 import { isWorkingState } from '../../lib/thread-status';
 import { cn } from '../../lib/cn';
+import { AgentMark } from '../chat/AgentMark';
+import { SubagentStatusDot, SubagentStatusIcon, roleBadgeClass, shortModelName, subagentStatusMeta } from '../chat/SubagentBadge';
 import { MessagesTimeline } from '../chat/MessagesTimeline';
 import { WorkingIndicator } from '../chat/WorkingIndicator';
 import { PendingApprovalPanel } from '../chat/PendingApprovalPanel';
@@ -30,34 +30,14 @@ import { ScrollToBottomButton } from '../chat/ScrollToBottomButton';
 import { useAutoScroll } from '../../hooks/useAutoScroll';
 import { DeskAlert, DeskEmptyState } from './controls';
 
-function StatusIcon({ state }: { state: DelegationWorkState }): React.JSX.Element {
-  switch (state) {
-    case 'working':
-    case 'waiting_for_children':
-      return <Loader2 size={13} className="shrink-0 animate-spin text-primary" />;
-    case 'waiting_for_approval':
-      return <ShieldAlert size={13} className="shrink-0 text-warning" />;
-    case 'waiting_for_question':
-      return <HelpCircle size={13} className="shrink-0 text-warning" />;
-    case 'result_available':
-      return <CheckCircle2 size={13} className="shrink-0 text-emerald-500" />;
-    case 'failed':
-      return <AlertCircle size={13} className="shrink-0 text-destructive" />;
-    case 'cancelled':
-      return <XCircle size={13} className="shrink-0 text-muted-foreground" />;
-  }
-}
-
-function statusLabel(state: DelegationWorkState): string {
-  switch (state) {
-    case 'working': return 'Working';
-    case 'waiting_for_children': return 'Waiting for children';
-    case 'waiting_for_approval': return 'Needs approval';
-    case 'waiting_for_question': return 'Needs answer';
-    case 'result_available': return 'Completed';
-    case 'failed': return 'Failed';
-    case 'cancelled': return 'Cancelled';
-  }
+function useTick(active: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) return;
+    const timer = window.setInterval(() => { setNow(Date.now()); }, 1000);
+    return () => { window.clearInterval(timer); };
+  }, [active]);
+  return now;
 }
 
 function ChildTurn({ task, live }: { task: Task; live: boolean }): React.JSX.Element {
@@ -66,7 +46,7 @@ function ChildTurn({ task, live }: { task: Task; live: boolean }): React.JSX.Ele
   return <MessagesTimeline items={items} live={live} taskId={task.id} />;
 }
 
-/** Interactive subagent conversation inspector (T3 Code-style delegation panel). */
+/** Interactive subagent conversation inspector styled after T3 Code's AgentsPanel. */
 export default function SubagentsPanel({
   children: subagents,
   selectedId,
@@ -83,14 +63,28 @@ export default function SubagentsPanel({
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  const [briefOpen, setBriefOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const selected = useMemo(
     () => subagents.find((s) => s.id === selectedId) ?? subagents[subagents.length - 1] ?? null,
     [subagents, selectedId],
   );
+  const anyActive = useMemo(() => subagents.some((s) => isDelegationActive(s.workState)), [subagents]);
+  const runningCount = useMemo(
+    () => subagents.filter((s) => s.workState === 'working' || s.workState === 'waiting_for_children').length,
+    [subagents],
+  );
+  const attentionCount = useMemo(
+    () => subagents.reduce((n, s) => n + s.pendingApprovals + s.pendingQuestions, 0),
+    [subagents],
+  );
+  const now = useTick(anyActive);
   const autoScroll = useAutoScroll({ resetKey: selected?.id ?? null });
   const scrollRef = autoScroll.ref;
+
+  // Collapse task brief when switching selected subagent.
+  useEffect(() => { setBriefOpen(false); }, [selected?.id]);
 
   // Ensure the child's root & latest task are loaded into the task store.
   useEffect(() => {
@@ -162,18 +156,59 @@ export default function SubagentsPanel({
     );
   }
 
-  const elapsedMs = selected
-    ? Math.max(0, (selected.completedAt ? Date.parse(selected.completedAt) : Date.now()) - Date.parse(selected.createdAt))
-    : 0;
+  const elapsedFor = (child: DelegatedSubagent): number => {
+    const start = Date.parse(child.createdAt);
+    if (!Number.isFinite(start)) return 0;
+    const end = child.completedAt ? Date.parse(child.completedAt) : now;
+    return Math.max(0, (Number.isFinite(end) ? end : now) - start);
+  };
+
+  const selectedElapsed = selected ? elapsedFor(selected) : 0;
+  const selectedStatus = selected ? subagentStatusMeta(selected.workState) : null;
+  const selectedModel = selected ? shortModelName(selected.model) : undefined;
+  const selectedAgentLabel = selected ? (selected.agentName ?? selected.agentId ?? 'Auto') : 'Auto';
 
   return (
-    <div className="flex h-full min-h-0 flex-col text-xs">
-      {/* Lineage tree list */}
-      <div className="max-h-44 shrink-0 overflow-y-auto border-b border-border bg-muted/20 p-1.5">
-        <ul className="flex flex-col gap-0.5" role="listbox" aria-label="Delegated subagents">
+    <div className="flex h-full min-h-0 flex-col bg-background/40 text-xs">
+      {/* T3-style panel summary bar */}
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/80 px-3 py-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="text-[12px] font-semibold tracking-tight text-foreground">Subagents</span>
+          <span className="rounded-full bg-muted px-1.5 py-px text-[10px] font-medium text-muted-foreground tabular-nums">
+            {subagents.length}
+          </span>
+        </div>
+        <div className="flex items-center gap-1.5">
+          {attentionCount > 0 ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-600 tabular-nums dark:text-amber-300">
+              <span className="size-1.5 rounded-full bg-amber-500 dark:bg-amber-400" />
+              {attentionCount} needs input
+            </span>
+          ) : null}
+          {runningCount > 0 ? (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-sky-500/12 px-2 py-0.5 text-[10px] font-medium text-sky-600 tabular-nums dark:text-sky-300">
+              <SubagentStatusDot state="working" />
+              {runningCount} running
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-300">
+              <CheckCircle2 size={10} />
+              All settled
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* T3-style subagent roster */}
+      <div className="max-h-52 shrink-0 overflow-y-auto border-b border-border/80 bg-muted/15 px-2 py-1.5">
+        <ul className="flex flex-col gap-1" role="listbox" aria-label="Delegated subagents">
           {subagents.map((child) => {
             const active = selected?.id === child.id;
-            const indent = Math.max(0, child.depth - 1) * 14;
+            const indent = Math.max(0, child.depth - 1) * 16;
+            const childElapsed = elapsedFor(child);
+            const childModel = shortModelName(child.model);
+            const agentLabel = child.agentName ?? child.agentId ?? 'Auto';
+            const attention = child.pendingApprovals + child.pendingQuestions;
             return (
               <li key={child.id} style={{ paddingLeft: indent }}>
                 <button
@@ -182,27 +217,48 @@ export default function SubagentsPanel({
                   aria-selected={active}
                   onClick={() => { onSelect(child.id); }}
                   className={cn(
-                    'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors',
-                    active ? 'bg-accent text-foreground' : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground',
-                    child.depth > 1 && 'border-l border-border/70',
+                    'group flex w-full cursor-pointer items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-all',
+                    active
+                      ? 'bg-card text-foreground shadow-xs ring-1 ring-border/80'
+                      : 'text-muted-foreground hover:bg-muted/55 hover:text-foreground',
+                    child.depth > 1 && 'relative before:absolute before:top-2 before:bottom-2 before:-left-2 before:w-px before:bg-border/70',
                   )}
                 >
-                  <StatusIcon state={child.workState} />
-                  <span className="min-w-0 flex-1 truncate font-medium text-foreground">{child.title}</span>
-                  <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium capitalize text-muted-foreground">
-                    {child.role}
-                  </span>
-                  {child.isolation === 'worktree' ? (
-                    <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground" title="Isolated git worktree">
-                      <GitBranch size={10} />
-                      wt
+                  <div className="relative mt-0.5 shrink-0">
+                    <AgentMark agentId={child.agentId ?? agentLabel} name={agentLabel} size={20} />
+                    <span className="absolute -right-0.5 -bottom-0.5 rounded-full bg-background p-[1.5px]">
+                      <SubagentStatusDot state={child.workState} />
                     </span>
-                  ) : null}
-                  {child.pendingApprovals + child.pendingQuestions > 0 ? (
-                    <span className="shrink-0 rounded-full bg-warning/20 px-1.5 py-0.5 text-[10px] font-semibold text-warning">
-                      {child.pendingApprovals + child.pendingQuestions}
-                    </span>
-                  ) : null}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-foreground">{child.title}</span>
+                      {attention > 0 ? (
+                        <span className="shrink-0 rounded-full bg-amber-500/15 px-1.5 py-px text-[10px] font-semibold text-amber-600 tabular-nums dark:text-amber-300">
+                          {attention}
+                        </span>
+                      ) : null}
+                      {childElapsed > 0 ? (
+                        <span className="shrink-0 text-[10.5px] text-muted-foreground/80 tabular-nums">
+                          {formatDuration(childElapsed)}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10.5px] text-muted-foreground">
+                      <span className="truncate font-medium text-foreground/75">
+                        {agentLabel}{childModel ? ` · ${childModel}` : ''}
+                      </span>
+                      <span className={cn('rounded px-1.5 py-px text-[10px] font-medium capitalize', roleBadgeClass(child.role))}>
+                        {child.role}
+                      </span>
+                      {child.isolation === 'worktree' ? (
+                        <span className="inline-flex items-center gap-0.5 rounded bg-muted/80 px-1.5 py-px text-[10px] text-muted-foreground" title="Isolated git worktree">
+                          <GitBranch size={9} />
+                          worktree
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
                 </button>
               </li>
             );
@@ -211,44 +267,89 @@ export default function SubagentsPanel({
       </div>
 
       {/* Selected subagent detail & interactive timeline */}
-      {selected ? (
+      {selected && selectedStatus ? (
         <div className="flex min-h-0 flex-1 flex-col">
-          <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border px-3 py-2">
-            <StatusIcon state={selected.workState} />
-            <span className="min-w-0 flex-1 truncate font-medium text-foreground" title={selected.title}>
-              {selected.title}
-            </span>
-            <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
-              {selected.agentName ?? selected.agentId ?? 'Auto'}
-              {selected.model ? ` · ${selected.model}` : ''}
-            </span>
-            <span className="text-[11px] text-muted-foreground">{statusLabel(selected.workState)}</span>
-            {elapsedMs > 0 ? <span className="text-[11px] text-muted-foreground/70">{formatDuration(elapsedMs)}</span> : null}
-            {!['result_available', 'failed', 'cancelled'].includes(selected.workState) ? (
-              <button
-                type="button"
-                disabled={cancelling}
-                onClick={() => { void cancel(); }}
-                className="inline-flex items-center gap-1 rounded border border-border px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                title="Cancel this subagent"
-              >
-                <Square size={10} />
-                Stop
-              </button>
+          {/* Subagent workspace header */}
+          <div className="shrink-0 border-b border-border/80 bg-card/40 px-3 py-2.5">
+            <div className="flex items-center gap-2">
+              <AgentMark agentId={selected.agentId ?? selectedAgentLabel} name={selectedAgentLabel} size={22} />
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-[13px] font-semibold tracking-tight text-foreground" title={selected.title}>
+                  {selected.title}
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                {isDelegationActive(selected.workState) ? (
+                  <button
+                    type="button"
+                    disabled={cancelling}
+                    onClick={() => { void cancel(); }}
+                    className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border border-border/80 bg-background/80 px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:border-destructive/40 hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
+                    title="Stop this subagent"
+                  >
+                    <Square size={9} className="fill-current" />
+                    Stop
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => { void openThread({ id: selected.childTaskId, workspaceId: selected.workspaceId }); }}
+                  className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border border-border/80 bg-background/80 px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                  title="Open as full thread"
+                >
+                  Open
+                  <ArrowUpRight size={11} />
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
+              <span className={cn('inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10.5px] font-medium', selectedStatus.pillClass)}>
+                <SubagentStatusIcon state={selected.workState} />
+                {selectedStatus.label}
+              </span>
+              <span className="rounded-md bg-muted/80 px-1.5 py-0.5 text-[10.5px] text-muted-foreground">
+                {selectedAgentLabel}{selectedModel ? ` · ${selectedModel}` : ''}
+              </span>
+              <span className={cn('rounded-md px-1.5 py-0.5 text-[10.5px] font-medium capitalize', roleBadgeClass(selected.role))}>
+                {selected.role}
+              </span>
+              {selected.isolation === 'worktree' ? (
+                <span className="inline-flex items-center gap-1 rounded-md bg-muted/80 px-1.5 py-0.5 text-[10.5px] text-muted-foreground" title="Isolated git worktree">
+                  <GitBranch size={10} />
+                  Worktree
+                </span>
+              ) : null}
+              {selectedElapsed > 0 ? (
+                <span className="text-[10.5px] text-muted-foreground/80 tabular-nums">
+                  {formatDuration(selectedElapsed)}
+                </span>
+              ) : null}
+            </div>
+
+            {selected.prompt.trim() !== '' ? (
+              <div className="mt-2">
+                <button
+                  type="button"
+                  onClick={() => { setBriefOpen((open) => !open); }}
+                  aria-expanded={briefOpen}
+                  className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground"
+                >
+                  {briefOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                  Task brief
+                </button>
+                {briefOpen ? (
+                  <p className="mt-1.5 max-h-28 overflow-y-auto rounded-lg border border-border/60 bg-muted/30 px-2.5 py-2 text-[11.5px] leading-relaxed whitespace-pre-wrap text-foreground/85">
+                    {selected.prompt}
+                  </p>
+                ) : null}
+              </div>
             ) : null}
-            <button
-              type="button"
-              onClick={() => { void openThread({ id: selected.childTaskId, workspaceId: selected.workspaceId }); }}
-              className="inline-flex items-center gap-1 rounded border border-border px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
-              title="Open as full thread"
-            >
-              <ExternalLink size={10} />
-              Open
-            </button>
           </div>
 
+          {/* Interactive timeline */}
           <div className="relative flex min-h-0 flex-1 flex-col">
-            <div ref={scrollRef} onScroll={autoScroll.onScroll} className="min-h-0 flex-1 space-y-5 overflow-y-auto px-3 py-3">
+            <div ref={scrollRef} onScroll={autoScroll.onScroll} className="min-h-0 flex-1 space-y-5 overflow-y-auto px-3.5 py-3.5">
               {childTurns.map((turn, idx) => (
                 <ChildTurn
                   key={turn.id}
@@ -257,11 +358,15 @@ export default function SubagentsPanel({
                 />
               ))}
               {working ? (
-                <WorkingIndicator label={selected.workState === 'waiting_for_children' ? 'Waiting for children' : 'Working'} elapsed={formatDuration(elapsedMs)} />
+                <WorkingIndicator
+                  label={selected.workState === 'waiting_for_children' ? 'Waiting for children' : 'Working'}
+                  elapsed={formatDuration(selectedElapsed)}
+                />
               ) : null}
               {selected.error ? (
-                <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive/10 px-2.5 py-2 text-destructive-foreground">
-                  {selected.error}
+                <div role="alert" className="flex items-start gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-[12px] text-destructive-foreground">
+                  <AlertCircle size={14} className="mt-0.5 shrink-0" />
+                  <p className="min-w-0 flex-1 break-words whitespace-pre-wrap">{selected.error}</p>
                 </div>
               ) : null}
             </div>
@@ -275,7 +380,7 @@ export default function SubagentsPanel({
 
           {/* Inline child approvals & questions */}
           {latestTurn ? (
-            <div className="shrink-0 space-y-2 border-t border-border/60 px-2.5 py-1.5 empty:hidden">
+            <div className="shrink-0 space-y-2 border-t border-border/60 px-3 py-2 empty:hidden">
               <PendingApprovalPanel task={latestTurn} />
               <PendingQuestionPanel scopeId={latestTurn.id} />
             </div>
@@ -283,28 +388,30 @@ export default function SubagentsPanel({
 
           {error ? <DeskAlert message={error} onDismiss={() => { setError(null); }} /> : null}
 
-          {/* Direct message / steer composer */}
+          {/* T3-style docked composer */}
           <form
-            className="flex shrink-0 items-center gap-1.5 border-t border-border bg-surface/50 p-2"
+            className="shrink-0 border-t border-border/80 bg-surface/60 p-2.5"
             onSubmit={(e) => { e.preventDefault(); void send(); }}
           >
-            <input
-              type="text"
-              value={draft}
-              onChange={(e) => { setDraft(e.target.value); }}
-              placeholder={working ? `Steer ${selected.title}…` : `Message ${selected.title}…`}
-              disabled={sending}
-              className="desk-input min-w-0 flex-1"
-            />
-            <button
-              type="submit"
-              disabled={!draft.trim() || sending}
-              className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md bg-primary px-2.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:cursor-default disabled:opacity-40"
-              title={working ? 'Steer running subagent' : 'Send message to subagent'}
-            >
-              <Send size={11} />
-              {working ? 'Steer' : 'Send'}
-            </button>
+            <div className="flex items-center gap-1.5 rounded-xl border border-border/90 bg-background px-2.5 py-1.5 shadow-xs transition-colors focus-within:border-ring/60 focus-within:ring-2 focus-within:ring-ring/15">
+              <input
+                type="text"
+                value={draft}
+                onChange={(e) => { setDraft(e.target.value); }}
+                placeholder={working ? `Steer ${selected.title}…` : `Follow up with ${selected.title}…`}
+                disabled={sending}
+                className="min-w-0 flex-1 bg-transparent text-[12.5px] text-foreground placeholder:text-muted-foreground/70 focus:outline-hidden disabled:opacity-60"
+              />
+              <button
+                type="submit"
+                disabled={!draft.trim() || sending}
+                className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-foreground px-2.5 text-[11.5px] font-medium text-background transition-opacity hover:opacity-90 disabled:cursor-default disabled:opacity-35"
+                title={working ? 'Steer running subagent' : 'Send message to subagent'}
+              >
+                <ArrowUp size={12} />
+                {working ? 'Steer' : 'Send'}
+              </button>
+            </div>
           </form>
         </div>
       ) : null}

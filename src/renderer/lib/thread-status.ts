@@ -16,13 +16,16 @@ export interface ThreadStatus {
 
 const WORKING: ReadonlySet<TaskState> = new Set(['CREATED', 'CONTEXT_LOADING', 'PLANNING', 'RUNNING', 'VERIFYING']);
 
-export function threadStatus(task: Task, hasPendingApproval: boolean): ThreadStatus {
+export function threadStatus(task: Task, hasPendingApproval: boolean, hasActiveSubagents = false): ThreadStatus {
   if (hasPendingApproval || task.state === 'WAITING_FOR_APPROVAL') {
     return { label: 'Pending approval', colorClass: 'text-amber-600 dark:text-amber-300/90', dotClass: 'bg-amber-500 dark:bg-amber-300/90', pulse: false, active: true };
   }
   if (WORKING.has(task.state)) {
     const label = task.state === 'VERIFYING' ? 'Verifying' : task.state === 'PLANNING' || task.state === 'CONTEXT_LOADING' || task.state === 'CREATED' ? 'Starting' : 'Working';
     return { label, colorClass: 'text-sky-600 dark:text-sky-300/80', dotClass: 'bg-sky-500 dark:bg-sky-300/80', pulse: true, active: true };
+  }
+  if (hasActiveSubagents) {
+    return { label: 'Working', colorClass: 'text-sky-600 dark:text-sky-300/80', dotClass: 'bg-sky-500 dark:bg-sky-300/80', pulse: true, active: true };
   }
   switch (task.state) {
     case 'COMPLETED':

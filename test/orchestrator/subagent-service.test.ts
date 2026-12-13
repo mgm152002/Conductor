@@ -15,6 +15,7 @@ import { evidenceEvaluator } from '@main/orchestrator/evidence-evaluator';
 import { RecordingTaskEventEmitter } from '@main/orchestrator/event-emitter';
 import { AgentQuestionBroker } from '@main/orchestrator/agent-questions';
 import { ModelCatalogService } from '@main/agents/model-catalog';
+import { RunResolver } from '@main/agents/run-resolver';
 import { SubagentService } from '@main/orchestrator/subagent-service';
 import { FakeAdapter } from '../fakes/fake-adapter';
 import { capChildPermissionProfile, MAX_DELEGATION_DEPTH } from '@shared/delegation';
@@ -75,7 +76,8 @@ async function setup(adapterBehavior?: { reply?: string; delayMs?: number }) {
     executionInput: (task) => ({ objective: task.objective, rootPath: root, mode: 'assisted_execution' }),
   });
 
-  const runner = new TaskRunner({ store, orchestrator, stateMachine, permissions, registry, audit, emitter });
+  const runResolver = new RunResolver(store, undefined, catalogs);
+  const runner = new TaskRunner({ store, orchestrator, stateMachine, permissions, registry, audit, emitter, runOptions: runResolver });
   const events: Array<{ parentThreadKey: string; childThreadKey: string; delegationId: string }> = [];
   const recordedLogs: Array<{ taskId: string; payload: Record<string, unknown> }> = [];
 
@@ -93,7 +95,7 @@ async function setup(adapterBehavior?: { reply?: string; delayMs?: number }) {
   });
   services.push(subagents);
 
-  return { root, store, workspace, stateMachine, runner, subagents, events, recordedLogs };
+  return { root, store, workspace, registry, stateMachine, runner, runResolver, subagents, events, recordedLogs };
 }
 
 async function mcpRpc(url: string, method: string, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
@@ -146,7 +148,7 @@ describe('SubagentService (T3-style dynamic delegation)', () => {
   });
 
   it('delegates an async child, tracks lineage, and reports status + summary', async () => {
-    const { root, workspace, runner, subagents, stateMachine, recordedLogs } = await setup({ reply: 'Found 3 bugs.' });
+    const { root, store, workspace, runner, subagents, stateMachine, recordedLogs } = await setup({ reply: 'Found 3 bugs.' });
     const parent = await runner.create({ workspaceId: workspace.id, objective: 'Audit codebase', agentId: 'claude-code' });
     await runner.waitForIdle(parent.id);
 
@@ -197,6 +199,11 @@ describe('SubagentService (T3-style dynamic delegation)', () => {
     const childLineage = subagents.lineage(payload.childThreadKey);
     expect(childLineage.parent?.parentThreadKey).toBe(parent.threadId ?? parent.id);
     expect(subagents.allChildThreadKeys().has(payload.childThreadKey)).toBe(true);
+
+    // Wait for the async parent wakeup task (if spawned) before closing the DB.
+    await new Promise((r) => setTimeout(r, 20));
+    const wakeupRow = store.db.prepare('SELECT id FROM tasks WHERE parent_task_id = ? LIMIT 1').get(parent.id) as { id: string } | undefined;
+    if (wakeupRow !== undefined) await runner.waitForIdle(wakeupRow.id);
 
     session.dispose();
   });
@@ -293,5 +300,162 @@ describe('SubagentService (T3-style dynamic delegation)', () => {
       model: 'sonnet',
       isolation: 'worktree',
     });
+  });
+
+  it('preserves parent agent and composer model/effort when waking parent after async subagent completion', async () => {
+    const { root, store, workspace, stateMachine, runner, runResolver, subagents } = await setup({ reply: 'Search fixed.' });
+    const parent = await runner.create({
+      workspaceId: workspace.id,
+      objective: 'Delegate search fix',
+      agentId: 'claude-code',
+      runOptions: {
+        main: { model: 'opus', effort: 'high' },
+        permissionMode: 'assisted_execution',
+      },
+    });
+    await runner.waitForIdle(parent.id);
+
+    const session = await subagents.openMcpSession({
+      parentTask: parent,
+      parentRootPath: root,
+      parentMode: 'assisted_execution',
+      parentAgentId: 'claude-code',
+    });
+
+    const delegated = await mcpRpc(session.url, 'tools/call', {
+      name: 'delegate_task',
+      arguments: {
+        task: 'Fix work thread search',
+        title: 'Fix work thread search',
+        role: 'implementation',
+        isolation: 'shared',
+        mode: 'async',
+        target: { agentId: 'claude-code', model: 'sonnet', effort: 'medium' },
+      },
+    });
+    const payload = JSON.parse(((delegated['result'] as { content: Array<{ text: string }> }).content[0]!).text) as {
+      childThreadKey: string;
+    };
+
+    // Delegated child receives target model/effort under runOptions.main.
+    expect(runResolver.options(payload.childThreadKey)).toMatchObject({
+      main: { model: 'sonnet', effort: 'medium' },
+      mainAgentId: 'claude-code',
+      permissionMode: 'assisted_execution',
+    });
+
+    await runner.waitForIdle(payload.childThreadKey);
+    const childTask = stateMachine.getTask(payload.childThreadKey)!;
+    subagents.onTaskChanged(childTask);
+
+    // Wait for async wakeParent to create and complete the wakeup follow-up task.
+    let wakeupId: string | undefined;
+    for (let i = 0; i < 100; i += 1) {
+      const row = store.db.prepare('SELECT id, state FROM tasks WHERE parent_task_id = ? LIMIT 1').get(parent.id) as { id: string; state: string } | undefined;
+      if (row !== undefined && row.state === 'COMPLETED') { wakeupId = row.id; break; }
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    expect(wakeupId).toBeDefined();
+    await runner.waitForIdle(wakeupId!);
+
+    expect(runResolver.options(wakeupId!)).toEqual({
+      main: { model: 'opus', effort: 'high' },
+      mainAgentId: 'claude-code',
+      permissionMode: 'assisted_execution',
+    });
+
+    session.dispose();
+  });
+
+  it('does not leak a foreign model slug when waking a parent whose previous turn fell back to another adapter', async () => {
+    const { root, store, workspace, registry, stateMachine, runner, runResolver, subagents } = await setup({ reply: 'Done.' });
+    registry.register(new FakeAdapter({
+      record: {
+        id: 'opencode',
+        name: 'OpenCode',
+        available: true,
+        capabilities: [
+          { id: 'objective.fulfill', title: 'Fulfill objective', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, streaming: true, cancellable: true, resumable: false, requiredPermissions: [] },
+          { id: 'objective.fulfill.opencode', title: 'Fulfill via OpenCode', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, streaming: true, cancellable: true, resumable: false, requiredPermissions: [] },
+        ],
+      },
+      script: {
+        events: [{ kind: 'stdout', data: 'Fallback reply.' }],
+        result: { status: 'succeeded', output: 'Fallback reply.' },
+      },
+    }));
+
+    const parent = await runner.create({
+      workspaceId: workspace.id,
+      objective: 'Parent turn',
+      agentId: 'claude-code',
+      runOptions: { main: { model: 'opus' } },
+    });
+    await runner.waitForIdle(parent.id);
+
+    // Simulate that the parent's step actually completed on opencode after a provider fallback.
+    store.db.prepare('UPDATE task_steps SET assigned_adapter_id = ? WHERE task_id = ?').run('opencode', parent.id);
+
+    const session = await subagents.openMcpSession({
+      parentTask: parent,
+      parentRootPath: root,
+      parentMode: 'assisted_execution',
+      parentAgentId: 'opencode',
+    });
+
+    const delegated = await mcpRpc(session.url, 'tools/call', {
+      name: 'delegate_task',
+      arguments: { task: 'Child work', mode: 'async' },
+    });
+    const payload = JSON.parse(((delegated['result'] as { content: Array<{ text: string }> }).content[0]!).text) as {
+      childThreadKey: string;
+    };
+    await runner.waitForIdle(payload.childThreadKey);
+    subagents.onTaskChanged(stateMachine.getTask(payload.childThreadKey)!);
+
+    let wakeupId: string | undefined;
+    for (let i = 0; i < 100; i += 1) {
+      const row = store.db.prepare('SELECT id, state FROM tasks WHERE parent_task_id = ? LIMIT 1').get(parent.id) as { id: string; state: string } | undefined;
+      if (row !== undefined && row.state === 'COMPLETED') { wakeupId = row.id; break; }
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    expect(wakeupId).toBeDefined();
+    await runner.waitForIdle(wakeupId!);
+
+    const wakeupOpts = runResolver.options(wakeupId!);
+    expect(wakeupOpts.main).toBeUndefined();
+    expect(wakeupOpts.mainAgentId).toBe('opencode');
+
+    session.dispose();
+  });
+
+  it('reports active parent thread keys while a subagent is running and clears them on completion', async () => {
+    const { root, workspace, stateMachine, runner, subagents } = await setup({ delayMs: 250, reply: 'Done.' });
+    const parent = await runner.create({
+      workspaceId: workspace.id,
+      objective: 'Parent with running subagent',
+    });
+    await runner.waitForIdle(parent.id);
+    const session = await subagents.openMcpSession({
+      parentTask: parent,
+      parentRootPath: root,
+      parentMode: 'assisted_execution',
+    });
+
+    const delegated = await mcpRpc(session.url, 'tools/call', {
+      name: 'delegate_task',
+      arguments: { task: 'Long running child', title: 'Long child', mode: 'async' },
+    });
+    const payload = JSON.parse(((delegated['result'] as { content: Array<{ text: string }> }).content[0]!).text) as {
+      childThreadKey: string;
+    };
+
+    expect(subagents.activeParentThreadKeys().has(parent.id)).toBe(true);
+
+    await runner.waitForIdle(payload.childThreadKey);
+    subagents.onTaskChanged(stateMachine.getTask(payload.childThreadKey)!);
+
+    expect(subagents.activeParentThreadKeys().has(parent.id)).toBe(false);
+    session.dispose();
   });
 });

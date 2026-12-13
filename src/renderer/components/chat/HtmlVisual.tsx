@@ -3,7 +3,8 @@ import { buildVisualSrcDoc, sanitizeVisualHtml, visualAspectRatio } from '../../
 import { responsiveSvg, svgViewport } from '@shared/svg-size';
 import { downloadBlob, downloadSvgAsPng } from '../../lib/visual-download';
 import { useThemeStore } from '../../stores';
-import { ChartIcon, DownloadIcon } from '../ui/icons';
+import { ChartIcon, DownloadIcon, ExpandIcon } from '../ui/icons';
+import { ExpandableVisualSurface, VisualExpandDialog, visualCaptionButtonClass } from './VisualExpandDialog';
 
 // Downloads hand the visual back as a file. SVG keeps the vector original
 // (a pure-HTML fragment is wrapped in a foreignObject SVG); PNG rasterizes
@@ -53,12 +54,15 @@ export function Assembling(): React.JSX.Element {
   );
 }
 
-export function HtmlVisual({ code, complete }: { code: string; complete: boolean }): React.JSX.Element {
-  const dark = useThemeStore((s) => s.appearance) === 'dark';
-  const srcDoc = useMemo(() => buildVisualSrcDoc(code, dark), [code, dark]);
-  const ratio = visualAspectRatio(code);
-  const [pngFailed, setPngFailed] = useState(false);
-  const hasSvg = /<svg[\s>]/i.test(code);
+function VisualIframe({
+  srcDoc,
+  ratio,
+  title,
+}: {
+  srcDoc: string;
+  ratio: number | null;
+  title: string;
+}): React.JSX.Element {
   // The frame has no script permission; allow-same-origin only lets *this*
   // component read its laid-out height so the whole graphic shows with no
   // inner scrollbar. Re-measured whenever the content or width changes.
@@ -88,6 +92,30 @@ export function HtmlVisual({ code, complete }: { code: string; complete: boolean
     }
   };
 
+  return (
+    <iframe
+      title={title}
+      ref={frameRef}
+      sandbox="allow-same-origin"
+      srcDoc={srcDoc}
+      onLoad={onFrameLoad}
+      scrolling="no"
+      className="block w-full border-0 bg-transparent"
+      style={contentHeight !== null
+        ? { height: contentHeight, background: 'transparent' }
+        : ratio !== null ? { aspectRatio: String(ratio), background: 'transparent' } : { height: 320, background: 'transparent' }}
+    />
+  );
+}
+
+export function HtmlVisual({ code, complete }: { code: string; complete: boolean }): React.JSX.Element {
+  const dark = useThemeStore((s) => s.appearance) === 'dark';
+  const srcDoc = useMemo(() => buildVisualSrcDoc(code, dark), [code, dark]);
+  const ratio = visualAspectRatio(code);
+  const [pngFailed, setPngFailed] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const hasSvg = /<svg[\s>]/i.test(code);
+
   const downloadSvg = (): void => {
     const standalone = standaloneSvg(code, dark);
     if (standalone !== null) downloadBlob('visual.svg', new Blob([standalone.svg], { type: 'image/svg+xml' }));
@@ -99,7 +127,19 @@ export function HtmlVisual({ code, complete }: { code: string; complete: boolean
       .then((ok) => { setPngFailed(!ok); });
   };
 
-  const downloadButton = 'flex shrink-0 cursor-pointer items-center gap-1 rounded-sm px-1.5 py-0.5 text-3xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring';
+  const exportButtons = (
+    <>
+      <button type="button" onClick={downloadSvg} className={visualCaptionButtonClass} title="Download as SVG" aria-label="Download visual as SVG">
+        <DownloadIcon size={11} /> SVG
+      </button>
+      {hasSvg ? (
+        <button type="button" onClick={downloadPng} className={visualCaptionButtonClass} title={pngFailed ? 'PNG failed — use SVG' : 'Download as PNG'} aria-label="Download visual as PNG">
+          <DownloadIcon size={11} /> PNG
+        </button>
+      ) : null}
+    </>
+  );
+
   return (
     <figure className="my-1 bg-transparent" aria-label="Diagram">
       <figcaption className="flex items-center gap-1.5 px-1 py-1.5 text-2xs font-medium text-muted-foreground">
@@ -107,30 +147,29 @@ export function HtmlVisual({ code, complete }: { code: string; complete: boolean
         <span className="min-w-0 flex-1">{complete ? 'Visual' : 'Visual · assembling'}</span>
         {complete ? (
           <>
-            <button type="button" onClick={downloadSvg} className={downloadButton} title="Download as SVG" aria-label="Download visual as SVG">
-              <DownloadIcon size={11} /> SVG
+            <button type="button" onClick={() => { setExpanded(true); }} className={visualCaptionButtonClass} title="Expand visual" aria-label="Expand visual">
+              <ExpandIcon size={11} /> Expand
             </button>
-            {hasSvg ? (
-              <button type="button" onClick={downloadPng} className={downloadButton} title={pngFailed ? 'PNG failed — use SVG' : 'Download as PNG'} aria-label="Download visual as PNG">
-                <DownloadIcon size={11} /> PNG
-              </button>
-            ) : null}
+            {exportButtons}
           </>
         ) : null}
       </figcaption>
       {complete ? (
-        <iframe
-          title="Visual produced by the agent"
-          ref={frameRef}
-          sandbox="allow-same-origin"
-          srcDoc={srcDoc}
-          onLoad={onFrameLoad}
-          scrolling="no"
-          className="block w-full border-0 bg-transparent"
-          style={contentHeight !== null
-            ? { height: contentHeight, background: 'transparent' }
-            : ratio !== null ? { aspectRatio: String(ratio), background: 'transparent' } : { height: 320, background: 'transparent' }}
-        />
+        <>
+          <ExpandableVisualSurface label="Visual" overlay onExpand={() => { setExpanded(true); }}>
+            <VisualIframe srcDoc={srcDoc} ratio={ratio} title="Visual produced by the agent" />
+          </ExpandableVisualSurface>
+          <VisualExpandDialog
+            open={expanded}
+            onClose={() => { setExpanded(false); }}
+            title="Visual"
+            actions={exportButtons}
+          >
+            <div className="mx-auto w-full">
+              <VisualIframe srcDoc={srcDoc} ratio={ratio} title="Expanded visual produced by the agent" />
+            </div>
+          </VisualExpandDialog>
+        </>
       ) : (
         <Assembling />
       )}

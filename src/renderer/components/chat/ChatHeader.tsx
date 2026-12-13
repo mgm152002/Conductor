@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { Task, Workspace } from '@shared/domain';
+import { isDelegationActive } from '@shared/delegation';
 import { useApprovalStore, useQuestionStore, useTaskStore, useThreadTierStore, useUiStore } from '../../stores';
 import { threadStatus, threadTitle } from '../../lib/thread-status';
 import { threadKey, threadTasks } from '../../lib/threads';
@@ -54,7 +55,8 @@ export function ChatHeader({ project, task, title }: { project: Workspace | unde
   const [renaming, setRenaming] = useState(false);
   const [confirmResume, setConfirmResume] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const status = task !== null ? threadStatus(task, pending.some((request) => request.taskId === task.id)) : null;
+  const hasActiveSubagents = lineage.children.some((child) => isDelegationActive(child.workState));
+  const status = task !== null ? threadStatus(task, pending.some((request) => request.taskId === task.id), hasActiveSubagents) : null;
   // The thread's tier, so a finished thread can be marked settled (or
   // snoozed / woken) from the thread itself, not only from the sidebar.
   const tierInfo = ((): ReturnType<typeof classifyThreadTier> | null => {
@@ -69,6 +71,7 @@ export function ChatHeader({ project, task, title }: { project: Workspace | unde
       {
         hasPendingApproval: pending.some((request) => ids.has(request.taskId)),
         hasPendingQuestion: pendingQuestions.some((request) => ids.has(request.taskId)),
+        hasActiveSubagents,
       },
       now,
     );
@@ -161,7 +164,7 @@ export function ChatHeader({ project, task, title }: { project: Workspace | unde
           <MonitorIcon size={13} />{t('thread.watch')}
         </Button>
       ) : null}
-      {task !== null && project !== undefined && task.state === 'COMPLETED' && (title ?? task)?.prUrl === undefined ? (
+      {task !== null && project !== undefined && task.state === 'COMPLETED' && !hasActiveSubagents && (title ?? task)?.prUrl === undefined ? (
         <Button
           size="sm"
           variant="outline"

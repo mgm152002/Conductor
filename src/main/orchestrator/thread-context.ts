@@ -119,13 +119,81 @@ export function codexSessionId(store: Store, taskId: string): string | undefined
   return undefined;
 }
 
+const IN_PROGRESS_STATES = new Set<Task['state']>([
+  'CREATED',
+  'CONTEXT_LOADING',
+  'PLANNING',
+  'RUNNING',
+  'WAITING_FOR_APPROVAL',
+  'VERIFYING',
+]);
+
+function liveProgressSummary(store: Store, taskId: string, state: Task['state']): string {
+  const sections: string[] = [];
+  const session = store.db.prepare(
+    `SELECT id FROM agent_sessions WHERE task_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+  ).get(taskId) as { id: string } | undefined;
+
+  if (session !== undefined) {
+    const rows = store.db.prepare(
+      `SELECT payload FROM task_events WHERE task_id = ? AND kind = 'stream'
+         AND json_extract(payload, '$.kind') IN ('progress', 'log')
+         AND json_extract(payload, '$.sessionId') = ?
+       ORDER BY rowid DESC LIMIT 20`,
+    ).all(taskId, session.id) as { payload: string }[];
+    const lines: string[] = [];
+    for (const row of rows.reverse()) {
+      try {
+        const data = (JSON.parse(row.payload) as { data?: unknown }).data;
+        let line: string | undefined;
+        if (typeof data === 'string') {
+          line = data.trim();
+        } else if (data !== null && typeof data === 'object') {
+          const obj = data as Record<string, unknown>;
+          const candidate = obj['message'] ?? obj['summary'] ?? obj['text'] ?? obj['title'] ?? obj['detail'];
+          if (typeof candidate === 'string') line = candidate.trim();
+        }
+        if (line && line.length > 0 && !line.startsWith('{')) {
+          lines.push(line.slice(0, 240));
+        }
+      } catch { /* ignore malformed payload */ }
+    }
+    if (lines.length > 0) {
+      sections.push(`Recent activity:\n${lines.slice(-8).map((l) => `- ${l}`).join('\n')}`);
+    }
+  }
+
+  try {
+    const subagents = store.db.prepare(
+      `SELECT d.title, d.role, d.agent_id, d.model, d.isolation, t.state
+       FROM delegated_tasks d
+       JOIN tasks t ON t.id = d.child_task_id
+       WHERE d.parent_task_id = ?
+       ORDER BY d.created_at ASC`,
+    ).all(taskId) as { title: string; role: string; agent_id: string | null; model: string | null; isolation: string; state: string }[];
+    if (subagents.length > 0) {
+      const formatted = subagents.map((s) => {
+        const meta = [s.role, s.agent_id, s.model, s.isolation].filter(Boolean).join(', ');
+        return `- ${s.title} [${s.state}]${meta ? ` (${meta})` : ''}`;
+      });
+      sections.push(`Subagents:\n${formatted.join('\n')}`);
+    }
+  } catch { /* delegated_tasks table unavailable */ }
+
+  if (sections.length === 0) return `[Task is currently ${state}; no final reply yet.]`;
+  return `[Task is currently ${state}]\n${sections.join('\n')}`;
+}
+
 /** Earlier turns of the task's thread (oldest first), excluding the task itself. */
 export function threadHistory(store: Store, task: Task): ThreadTurn[] {
   if (task.parentTaskId === undefined) return [];
   const threadId = task.threadId ?? task.parentTaskId;
   const rows = sinceContextBoundary(conversationRows(store, threadId, task.id, task.createdAt, 0));
   return rows.slice(-MAX_THREAD_TURNS).map((row) => {
-    const reply = replyFor(store, row.id);
+    const baseReply = replyFor(store, row.id);
+    const reply = IN_PROGRESS_STATES.has(row.state)
+      ? [baseReply, liveProgressSummary(store, row.id, row.state)].filter(Boolean).join('\n\n')
+      : baseReply;
     return {
       objective: row.objective,
       reply: reply.length > MAX_TURN_REPLY_CHARS ? `${reply.slice(0, MAX_TURN_REPLY_CHARS)}… (truncated)` : reply,

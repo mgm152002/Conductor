@@ -1161,8 +1161,24 @@ export class StepExecutor {
     const currentModels = models !== null && typeof models === 'object' && !Array.isArray(models)
       ? models as Record<string, unknown> : {};
     if (currentModels[agentId] === model) return false;
+    const runs = input['runs'];
+    const currentRuns = runs !== null && typeof runs === 'object' && !Array.isArray(runs)
+      ? runs as Record<string, unknown> : undefined;
+    const existingRun = currentRuns?.[agentId];
+    const nextRuns = currentRuns !== undefined
+      ? {
+          ...currentRuns,
+          [agentId]: existingRun !== null && typeof existingRun === 'object' && !Array.isArray(existingRun)
+            ? { ...(existingRun as Record<string, unknown>), model, source: 'settings' }
+            : { model, source: 'settings' },
+        }
+      : undefined;
     this.store.db.prepare('UPDATE task_steps SET execution_input = ? WHERE id = ?')
-      .run(JSON.stringify({ ...input, models: { ...currentModels, [agentId]: model } }), step.id);
+      .run(JSON.stringify({
+        ...input,
+        models: { ...currentModels, [agentId]: model },
+        ...(nextRuns !== undefined ? { runs: nextRuns } : {}),
+      }), step.id);
     this.audit.append({
       actor: 'orchestrator', action: 'task.step.model_fallback', target: task.id,
       redactedPayload: { stepId: step.id, agentId, model, reason: kind },

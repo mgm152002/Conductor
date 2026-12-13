@@ -68,3 +68,45 @@ export function useDelegatedChildKeys(): Set<string> {
 
   return keys;
 }
+
+/**
+ * Set of parent (and ancestor) thread keys that currently have at least one
+ * active delegated subagent, so parent threads stay in the Working state while
+ * their subagents are running.
+ */
+export function useActiveSubagentParentKeys(): Set<string> {
+  const [keys, setKeys] = useState<Set<string>>(() => new Set());
+
+  useEffect(() => {
+    const activeParentKeys = window.conductor?.delegation?.activeParentKeys;
+    if (typeof activeParentKeys !== 'function') return;
+    let active = true;
+    let timer: number | undefined;
+    const load = (): void => {
+      void activeParentKeys()
+        .then((list) => {
+          if (!active) return;
+          setKeys((prev) => {
+            if (prev.size === list.length && list.every((k) => prev.has(k))) return prev;
+            return new Set(list);
+          });
+        })
+        .catch(() => undefined);
+    };
+    const schedule = (): void => {
+      if (timer !== undefined) return;
+      timer = window.setTimeout(() => { timer = undefined; load(); }, 80);
+    };
+    load();
+    const offDelegation = window.conductor.on('delegation.changed', schedule);
+    const offTask = window.conductor.on('task.updated', schedule);
+    return () => {
+      active = false;
+      if (timer !== undefined) window.clearTimeout(timer);
+      offDelegation();
+      offTask();
+    };
+  }, []);
+
+  return keys;
+}

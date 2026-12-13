@@ -19,6 +19,7 @@ import { RecordingTaskEventEmitter } from '@main/orchestrator/event-emitter';
 import { DiskManagedStorage } from '@main/storage/managed-storage';
 import { replyFor, resumeTargetFor, threadHistory } from '@main/orchestrator/thread-context';
 import { buildObjectiveLaunch } from '@main/adapters/objective-cli-adapter';
+import { RunResolver } from '@main/agents/run-resolver';
 
 // A Codex-protocol fixture: prints a thread.started id, then a reply that
 // reports whether it was resumed and how many earlier turns it received.
@@ -75,8 +76,9 @@ async function setup() {
       return { objective: task.objective, rootPath, mode: 'trusted_automation', ...(conversation.length ? { conversation } : {}), ...(resume ? { resume } : {}) };
     },
   });
-  const runner = new TaskRunner({ store: s, orchestrator, stateMachine: machine, permissions, registry, audit, emitter });
-  return { s, runner, machine, workspace, other, queries: new TaskQueries(s, orchestrator, permissions, storage) };
+  const runOptions = new RunResolver(s, undefined, undefined);
+  const runner = new TaskRunner({ store: s, orchestrator, stateMachine: machine, permissions, registry, audit, emitter, runOptions });
+  return { s, runner, machine, workspace, other, runOptions, queries: new TaskQueries(s, orchestrator, permissions, storage) };
 }
 
 describe('conversation threads', () => {
@@ -135,6 +137,95 @@ describe('conversation threads', () => {
     await runner.waitForIdle(next.id);
     expect(machine.getTask(next.id)?.threadId).toBe(fork.id);
     expect(threadHistory(s, machine.getTask(next.id)!).map((turn) => turn.objective)).toEqual(['first question', 'other direction']);
+  });
+
+  it('inherits parent model and effort on side-thread forks without leaking across agents', async () => {
+    const { runner, workspace, runOptions } = await setup();
+    const first = await runner.create({
+      workspaceId: workspace.id,
+      objective: 'main task',
+      agentId: 'codex',
+      runOptions: { main: { model: 'gpt-5.4', effort: 'high' } },
+    });
+    await runner.waitForIdle(first.id);
+
+    // Side thread using default ("Same as main thread") inherits agent + model/effort.
+    const sameAgentFork = await runner.create({
+      workspaceId: workspace.id,
+      objective: 'btw status?',
+      parentTaskId: first.id,
+      fork: true,
+    });
+    await runner.waitForIdle(sameAgentFork.id);
+    expect(runOptions.options(sameAgentFork.id)).toEqual({
+      mainAgentId: 'codex',
+      main: { model: 'gpt-5.4', effort: 'high' },
+    });
+
+    // Side thread explicitly switching to another agent does NOT inherit Codex's model slug.
+    const otherAgentFork = await runner.create({
+      workspaceId: workspace.id,
+      objective: 'btw from claude',
+      parentTaskId: first.id,
+      fork: true,
+      agentId: 'claude-code',
+    });
+    await runner.waitForIdle(otherAgentFork.id);
+    expect(runOptions.options(otherAgentFork.id)).toEqual({
+      mainAgentId: 'claude-code',
+    });
+  });
+
+  it('includes live activity and subagent status in threadHistory for an in-progress parent turn', async () => {
+    const { s, workspace } = await setup();
+    const now = new Date().toISOString();
+    const parentId = '11111111-1111-4111-8111-111111111111';
+    const childId = '22222222-2222-4222-8222-222222222222';
+    const sideId = '33333333-3333-4333-8333-333333333333';
+    s.db.prepare(
+      `INSERT INTO tasks (id, workspace_id, objective, acceptance_criteria, state, context_refs, thread_id, parent_task_id, created_at, updated_at)
+       VALUES (?, ?, ?, '[]', 'RUNNING', '[]', ?, NULL, ?, ?)`,
+    ).run(parentId, workspace.id, 'Redesign subagent UI', parentId, now, now);
+    s.db.prepare(
+      `INSERT INTO tasks (id, workspace_id, objective, acceptance_criteria, state, context_refs, thread_id, parent_task_id, created_at, updated_at)
+       VALUES (?, ?, ?, '[]', 'RUNNING', '[]', ?, NULL, ?, ?)`,
+    ).run(childId, workspace.id, 'Build SubagentsPanel', childId, now, now);
+    s.db.prepare(
+      `INSERT INTO agent_sessions (id, task_id, step_id, adapter_id, status, created_at)
+       VALUES ('sess-1', ?, NULL, 'codex', 'live', ?)`,
+    ).run(parentId, now);
+    s.db.prepare(
+      `INSERT INTO task_events (id, task_id, step_id, kind, payload, created_at)
+       VALUES ('ev-1', ?, NULL, 'stream', ?, ?)`,
+    ).run(parentId, JSON.stringify({ sessionId: 'sess-1', kind: 'progress', data: 'Editing SubagentsPanel.tsx' }), now);
+    s.db.prepare(
+      `INSERT INTO delegated_tasks (id, parent_task_id, parent_thread_key, child_task_id, child_thread_key, workspace_id, title, role, agent_id, model, isolation, mode, depth, created_at)
+       VALUES ('sub_1', ?, ?, ?, ?, ?, 'UI Pass', 'implementation', 'codex', 'gpt-5.4', 'shared', 'async', 1, ?)`,
+    ).run(parentId, parentId, childId, childId, workspace.id, now);
+    const later = new Date(Date.now() + 1000).toISOString();
+    s.db.prepare(
+      `INSERT INTO tasks (id, workspace_id, objective, acceptance_criteria, state, context_refs, thread_id, parent_task_id, created_at, updated_at)
+       VALUES (?, ?, ?, '[]', 'CREATED', '[]', ?, ?, ?, ?)`,
+    ).run(sideId, workspace.id, 'btw what is the status?', sideId, parentId, later, later);
+
+    const sideTask: Task = {
+      id: sideId,
+      workspaceId: workspace.id,
+      objective: 'btw what is the status?',
+      acceptanceCriteria: [],
+      state: 'CREATED',
+      contextRefs: [],
+      threadId: sideId,
+      parentTaskId: parentId,
+      createdAt: later,
+      updatedAt: later,
+    };
+    const history = threadHistory(s, sideTask);
+    expect(history).toHaveLength(1);
+    expect(history[0]?.state).toBe('RUNNING');
+    expect(history[0]?.reply).toContain('Task is currently RUNNING');
+    expect(history[0]?.reply).toContain('Editing SubagentsPanel.tsx');
+    expect(history[0]?.reply).toContain('UI Pass [RUNNING]');
   });
 
   it('rejects a parent from another project and an unavailable agent', async () => {

@@ -6,12 +6,13 @@ import type { ManagedStorage } from '../storage/managed-storage';
 import { MAX_VIEWABLE_BYTES, type FileBytes } from '@shared/file-preview';
 import { fileMimeType } from '../artifacts/file-preview';
 import type { ArtifactPreview, ArtifactSummary, ContextUsage, LimitWait, TaskDetails, TaskVerification } from '@shared/task-view';
-import { contextFromEvent } from '@shared/context-usage';
+import { contextFromEvent, contextSample, knownContextWindow } from '@shared/context-usage';
 import type { Task, TaskEvent, TaskStep } from '@shared/domain';
 import { redact } from '../ipc/redaction';
 import { taskUsage } from '../usage/usage';
-import type { PriceLookup } from '../usage/pricing';
+import type { ContextWindowLookup, PriceLookup } from '../usage/pricing';
 import type { TaskPlanView } from '@shared/plan';
+import { sinceContextBoundary } from './thread-context';
 
 /** The model/effort a step's agent ran with, from its stored execution input. */
 function stepRun(raw: unknown, adapterId: unknown): { run: NonNullable<TaskStep['run']> } | Record<string, never> {
@@ -36,7 +37,9 @@ export class TaskQueries {
     /** Public model prices for token-cost estimates in usage totals. */
     private readonly pricing?: PriceLookup,
     /** The usage-limit wait a task is parked on, if any. */
-    private readonly limitWait?: (taskId: string) => LimitWait | undefined) {}
+    private readonly limitWait?: (taskId: string) => LimitWait | undefined,
+    /** Published model context windows (tokens) when a CLI omits window size. */
+    private readonly contextWindow?: ContextWindowLookup) {}
 
   list(input: {workspaceId?:string;limit?:number} = {}): Task[] {
     const rows = this.store.db.prepare(`SELECT id FROM tasks ${input.workspaceId ? 'WHERE workspace_id = ?' : ''}
@@ -107,7 +110,7 @@ export class TaskQueries {
     const plan = this.planView?.(id) ?? null;
     const usage = taskUsage(this.store, id, this.pricing);
     const limitWait = this.limitWait?.(id);
-    const context = this.contextUsage(id, steps);
+    const context = this.contextUsage(task, steps);
     // `events` are already redacted above; avoid walking & regex-scanning all
     // 500–3,000 events a second time on every details read.
     const redactedMeta = redact({task,steps,artifacts:[...artifacts.values()],attachments:this.attachments?.listTask(id) ?? [],approvals,verification,plan,usage,
@@ -116,27 +119,96 @@ export class TaskQueries {
   }
 
   /**
-   * The latest context-window report, read outside the event page so long
-   * runs keep it. A window size from an earlier report is kept when the latest
-   * one omits it.
+   * The latest context-window report for this turn or an earlier turn in the
+   * same thread (since the last `/clear` or `/compact`), read outside the event
+   * page so long runs keep it. Falls back to recorded `agent_usage` when an
+   * adapter only emits token usage, and fills missing `windowTokens` from the
+   * model catalogue when known.
    */
-  private contextUsage(id: string, steps: TaskStep[]): ContextUsage | undefined {
-    const rows = this.store.db.prepare(
-      `SELECT step_id, payload, created_at FROM task_events WHERE task_id=? AND kind='stream' AND instr(payload,'"context"')>0
-       ORDER BY rowid DESC LIMIT 20`,
-    ).all(id) as { step_id: string | null; payload: string; created_at: string }[];
+  private contextUsage(task: Task, steps: TaskStep[]): ContextUsage | undefined {
+    const threadId = task.threadId ?? task.id;
+    const rawTurns = this.store.db.prepare(
+      `SELECT id, json_extract(run_options, '$.contextBoundary') AS boundary FROM tasks
+       WHERE (thread_id = ? OR id = ?)
+         AND (json_extract(run_options, '$.supersededBy') IS NULL OR id = ?)
+       ORDER BY created_at ASC, rowid ASC`,
+    ).all(threadId, threadId, task.id) as { id: string; boundary: string | null }[];
+    const currentIndex = rawTurns.findIndex((row) => row.id === task.id);
+    const upToCurrent = currentIndex >= 0 ? rawTurns.slice(0, currentIndex + 1) : [{ id: task.id, boundary: null }];
+    const activeIds = sinceContextBoundary(upToCurrent).map((row) => row.id);
+    if (activeIds.length === 0) return undefined;
+
     let latest: ContextUsage | undefined;
-    for (const row of rows) {
-      let usage: ContextUsage | undefined;
-      try { usage = contextFromEvent({ kind: 'stream', payload: JSON.parse(row.payload) as unknown, createdAt: row.created_at }); } catch { continue; }
-      if (usage === undefined) continue;
-      if (latest === undefined) {
-        const adapterId = steps.find((step) => step.id === row.step_id)?.assignedAdapterId;
-        latest = { ...usage, ...(adapterId !== undefined ? { adapterId } : {}) };
+    let latestTaskId: string | undefined;
+    let latestModel: string | undefined;
+
+    for (let index = activeIds.length - 1; index >= 0; index -= 1) {
+      const turnId = activeIds[index]!;
+      const rows = this.store.db.prepare(
+        `SELECT step_id, payload, created_at FROM task_events WHERE task_id=? AND kind='stream' AND instr(payload,'"context"')>0
+         ORDER BY rowid DESC LIMIT 20`,
+      ).all(turnId) as { step_id: string | null; payload: string; created_at: string }[];
+      for (const row of rows) {
+        let usage: ContextUsage | undefined;
+        try { usage = contextFromEvent({ kind: 'stream', payload: JSON.parse(row.payload) as unknown, createdAt: row.created_at }); } catch { continue; }
+        if (usage === undefined) continue;
+        if (latest === undefined) {
+          const step = turnId === task.id ? steps.find((s) => s.id === row.step_id) : undefined;
+          let adapterId = step?.assignedAdapterId;
+          let model = step?.run?.model;
+          if (adapterId === undefined && row.step_id !== null) {
+            const stepRow = this.store.db.prepare('SELECT assigned_adapter_id, execution_input FROM task_steps WHERE id = ?')
+              .get(row.step_id) as { assigned_adapter_id: string | null; execution_input: string | null } | undefined;
+            adapterId = stepRow?.assigned_adapter_id ?? undefined;
+            model = stepRun(stepRow?.execution_input, adapterId).run?.model;
+          }
+          latest = { ...usage, ...(adapterId !== undefined ? { adapterId } : {}) };
+          latestTaskId = turnId;
+          latestModel = model;
+        }
+        if (latest.windowTokens !== undefined) break;
+        if (usage.windowTokens !== undefined) { latest = { ...latest, windowTokens: usage.windowTokens }; break; }
       }
-      if (latest.windowTokens !== undefined) break;
-      if (usage.windowTokens !== undefined) { latest = { ...latest, windowTokens: usage.windowTokens }; break; }
+      if (latest?.windowTokens !== undefined) break;
     }
+
+    if (latest === undefined) {
+      const placeholders = activeIds.map(() => '?').join(',');
+      const row = this.store.db.prepare(
+        `SELECT task_id, adapter_id, model, input_tokens, output_tokens, total_tokens, updated_at
+         FROM agent_usage WHERE task_id IN (${placeholders})
+         ORDER BY updated_at DESC, rowid DESC LIMIT 1`,
+      ).get(...activeIds) as {
+        task_id: string; adapter_id: string; model: string | null;
+        input_tokens: number; output_tokens: number; total_tokens: number; updated_at: string;
+      } | undefined;
+      if (row !== undefined) {
+        const used = row.total_tokens > 0 ? row.total_tokens : row.input_tokens + row.output_tokens;
+        const sample = used > 0 ? contextSample(used) : undefined;
+        if (sample !== undefined) {
+          latest = { ...sample, adapterId: row.adapter_id, at: row.updated_at };
+          latestTaskId = row.task_id;
+          latestModel = row.model ?? undefined;
+        }
+      }
+    }
+
+    if (latest !== undefined && latest.windowTokens === undefined) {
+      if (latestModel === undefined && latestTaskId !== undefined) {
+        const usageRow = this.store.db.prepare(
+          'SELECT model, adapter_id FROM agent_usage WHERE task_id = ? ORDER BY updated_at DESC, rowid DESC LIMIT 1',
+        ).get(latestTaskId) as { model: string | null; adapter_id: string } | undefined;
+        latestModel = usageRow?.model ?? undefined;
+        if (latest.adapterId === undefined && usageRow?.adapter_id) {
+          latest = { ...latest, adapterId: usageRow.adapter_id };
+        }
+      }
+      const windowTokens = this.contextWindow?.(latestModel, latest.adapterId) ?? knownContextWindow(latestModel, latest.adapterId);
+      if (windowTokens !== undefined && windowTokens > 0) {
+        latest = { ...latest, windowTokens };
+      }
+    }
+
     return latest;
   }
 

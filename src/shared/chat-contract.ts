@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { AttachmentIdsSchema, type AttachmentRef } from './attachments';
 import { IconDataUrl } from './icon-contract';
+import type { ContextUsage } from './task-view';
 
 export interface ChatThread {
   id: string;
@@ -80,6 +81,8 @@ export interface ChatActivity {
 export interface ChatConversation {
   thread: ChatThread;
   messages: ChatMessage[];
+  /** Latest context-window usage reported for this chat thread, if any. */
+  context?: ContextUsage;
 }
 
 const ChatRunChoice = z.object({

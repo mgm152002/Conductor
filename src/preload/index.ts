@@ -442,6 +442,8 @@ const conductor = {
       parentTaskId?: string;
       /** Start a new thread forked from this task: it carries the turns up to and including it. */
       forkFromTaskId?: string;
+      /** With `forkFromTaskId`: share the source thread's checkout instead of creating a new worktree. */
+      shareParentCheckout?: boolean;
       agentId?: string;
       /** Plan mode: `agentId` plans, and the plan's tasks run on their agents. */
       plan?: boolean;
@@ -469,6 +471,7 @@ const conductor = {
   delegation: {
     list: (threadKey: string): Promise<DelegationLineage> => invoke('delegation.list', { threadKey }),
     childKeys: (): Promise<string[]> => invoke('delegation.childKeys', {}),
+    activeParentKeys: (): Promise<string[]> => invoke('delegation.activeParentKeys', {}),
     send: (delegationId: string, message: string): Promise<DelegatedSubagent> => invoke('delegation.send', { delegationId, message }),
     cancel: (delegationId: string): Promise<DelegatedSubagent | null> => invoke('delegation.cancel', { delegationId }),
   },

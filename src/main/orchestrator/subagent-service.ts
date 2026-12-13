@@ -25,9 +25,10 @@ import type { Store } from '../db/types';
 import type { Registry } from '../registry/registry';
 import type { PermissionService } from '../domain/permission-service';
 import type { ModelCatalogService } from '../agents/model-catalog';
+import { parseRunOptions } from '../agents/run-resolver';
 import type { AgentQuestionBroker } from './agent-questions';
 import type { TaskRunner } from './task-runner';
-import { replyFor } from './thread-context';
+import { lastAdapterFor, replyFor } from './thread-context';
 
 const execFileAsync = promisify(execFile);
 
@@ -246,6 +247,28 @@ export class SubagentService {
     return new Set(rows.map((r) => r.child_thread_key));
   }
 
+  /** Return every parent (and ancestor) thread key that currently has at least one active subagent. */
+  activeParentThreadKeys(): Set<string> {
+    const rows = this.deps.store.db.prepare(
+      'SELECT parent_thread_key, child_thread_key FROM delegated_tasks',
+    ).all() as Array<{ parent_thread_key: string; child_thread_key: string }>;
+    const parentByChild = new Map<string, string>();
+    for (const row of rows) parentByChild.set(row.child_thread_key, row.parent_thread_key);
+    const active = new Set<string>();
+    for (const row of rows) {
+      const latest = this.latestTaskInThread(row.child_thread_key);
+      if (latest === undefined || TERMINAL_STATES.has(latest.state)) continue;
+      let cursor: string | undefined = row.parent_thread_key;
+      const visited = new Set<string>();
+      while (cursor !== undefined && !visited.has(cursor)) {
+        visited.add(cursor);
+        active.add(cursor);
+        cursor = parentByChild.get(cursor);
+      }
+    }
+    return active;
+  }
+
   /** Return parent link (if this thread is a delegated child) + all descendants in tree order. */
   lineage(threadKey: string): DelegationLineage {
     const parentRow = this.deps.store.db.prepare(
@@ -304,6 +327,8 @@ export class SubagentService {
     if (TERMINAL_STATES.has(latest.state) && row.completed_at === null) {
       const now = new Date().toISOString();
       this.deps.store.db.prepare('UPDATE delegated_tasks SET completed_at = ? WHERE id = ?').run(now, row.id);
+    } else if (!TERMINAL_STATES.has(latest.state) && row.completed_at !== null) {
+      this.deps.store.db.prepare('UPDATE delegated_tasks SET completed_at = NULL WHERE id = ?').run(row.id);
     }
 
     this.notifyWaiters(row.id);
@@ -345,18 +370,26 @@ export class SubagentService {
     const latest = this.latestTaskInThread(row.child_thread_key) ?? this.deps.getTask(row.child_task_id);
     if (latest === undefined) throw new Error('Subagent task no longer exists.');
     const runner = this.deps.getRunner();
+    const inherited = this.inheritedRun(latest.id, {
+      ...(row.agent_id !== null ? { agentId: row.agent_id } : {}),
+      ...(row.model !== null ? { model: row.model } : {}),
+      ...(row.effort !== null ? { effort: row.effort } : {}),
+    });
     if (TERMINAL_STATES.has(latest.state)) {
       await runner.create({
         workspaceId: row.workspace_id,
         objective: trimmed,
         parentTaskId: latest.id,
-        ...(row.agent_id !== null ? { agentId: row.agent_id } : {}),
+        ...(inherited.agentId !== undefined ? { agentId: inherited.agentId } : {}),
+        ...(inherited.runOptions !== undefined ? { runOptions: inherited.runOptions } : {}),
       });
     } else {
       await runner.enqueueMessage({
         taskId: latest.id,
         objective: trimmed,
         mode: 'steer',
+        ...(inherited.agentId !== undefined ? { agentId: inherited.agentId } : {}),
+        ...(inherited.runOptions !== undefined ? { runOptions: inherited.runOptions } : {}),
       });
     }
     this.deps.emitChanged?.({
@@ -455,10 +488,13 @@ export class SubagentService {
     const agentId = input.target?.agentId ?? context.parentAgentId;
     const permissionProfile = capChildPermissionProfile(context.parentMode, input.permissionProfile);
 
-    const runOptions: RunOptions = {
-      permissionMode: permissionProfile,
+    const mainChoice = {
       ...(input.target?.model !== undefined ? { model: input.target.model } : {}),
       ...(input.target?.effort !== undefined ? { effort: input.target.effort } : {}),
+    };
+    const runOptions: RunOptions = {
+      permissionMode: permissionProfile,
+      ...(Object.keys(mainChoice).length > 0 ? { main: mainChoice } : {}),
     };
 
     if (isolation === 'shared') {
@@ -657,22 +693,75 @@ export class SubagentService {
 
       this.markDelivered(row.id);
       const runner = this.deps.getRunner();
+      const inherited = this.inheritedRun(latestParent.id);
       if (TERMINAL_STATES.has(latestParent.state)) {
         await runner.create({
           workspaceId: row.workspace_id,
           objective: wakeupPrompt,
           parentTaskId: latestParent.id,
+          ...(inherited.agentId !== undefined ? { agentId: inherited.agentId } : {}),
+          ...(inherited.runOptions !== undefined ? { runOptions: inherited.runOptions } : {}),
         });
       } else {
         await runner.enqueueMessage({
           taskId: latestParent.id,
           objective: wakeupPrompt,
           mode: 'queue',
+          ...(inherited.agentId !== undefined ? { agentId: inherited.agentId } : {}),
+          ...(inherited.runOptions !== undefined ? { runOptions: inherited.runOptions } : {}),
         });
       }
     } finally {
       this.waking.delete(row.id);
     }
+  }
+
+  /**
+   * Preserve the thread's active agent and composer run options (model, effort,
+   * permission mode) across automated wakeups and follow-ups, without copying
+   * one-shot checkout options or leaking a foreign model slug after a fallback.
+   */
+  private inheritedRun(
+    taskId: string,
+    fallback?: { agentId?: string; model?: string; effort?: string },
+  ): { agentId?: string; runOptions?: RunOptions } {
+    const row = this.deps.store.db.prepare('SELECT run_options FROM tasks WHERE id = ?').get(taskId) as { run_options: string | null } | undefined;
+    let parsed: RunOptions = {};
+    if (row?.run_options != null) {
+      try { parsed = parseRunOptions(JSON.parse(row.run_options)); } catch { parsed = {}; }
+    }
+    const lastAdapter = lastAdapterFor(this.deps.store, taskId);
+    const candidateAgentId = lastAdapter ?? parsed.mainAgentId ?? fallback?.agentId;
+    const agentAvailable = candidateAgentId !== undefined
+      && this.deps.registry.adaptersSupporting(`objective.fulfill.${candidateAgentId}`).some((a) => a.available);
+    const agentId = agentAvailable ? candidateAgentId : undefined;
+
+    const mainMatchesAgent = parsed.mainAgentId === undefined
+      || candidateAgentId === undefined
+      || parsed.mainAgentId === candidateAgentId;
+    const fallbackMain = fallback?.model !== undefined || fallback?.effort !== undefined
+      ? {
+          ...(fallback.model !== undefined ? { model: fallback.model } : {}),
+          ...(fallback.effort !== undefined ? { effort: fallback.effort } : {}),
+        }
+      : undefined;
+    const main = parsed.main !== undefined && mainMatchesAgent
+      ? parsed.main
+      : (parsed.main === undefined && fallbackMain !== undefined && (fallback?.agentId === undefined || candidateAgentId === undefined || fallback.agentId === candidateAgentId)
+        ? fallbackMain
+        : undefined);
+
+    const runOptions: RunOptions = {
+      ...(main !== undefined ? { main } : {}),
+      ...(main !== undefined && agentId !== undefined ? { mainAgentId: agentId } : {}),
+      ...(parsed.permissionMode !== undefined ? { permissionMode: parsed.permissionMode } : {}),
+      ...(parsed.agents !== undefined ? { agents: parsed.agents } : {}),
+    };
+
+    return {
+      ...(agentId !== undefined ? { agentId } : {}),
+      ...(Object.keys(runOptions).length > 0 ? { runOptions } : {}),
+    };
   }
 
   private latestTaskInThread(threadKey: string): Task | undefined {

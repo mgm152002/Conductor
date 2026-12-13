@@ -6,6 +6,7 @@ import {
   NO_THREAD_SIGNALS, tierMembership, tiersWithNewArrivals,
   type ThreadTierPref,
 } from '../../src/renderer/lib/thread-tiers';
+import { threadStatus } from '../../src/renderer/lib/thread-status';
 import type { ThreadView } from '../../src/renderer/lib/threads';
 import { useThreadTierStore } from '../../src/renderer/stores/thread-tier-store';
 
@@ -74,6 +75,18 @@ describe('classifyThreadTier', () => {
     expect(classifyThreadTier(done, settled('2026-10-26T10:00:00.000Z'), NO_THREAD_SIGNALS, NOW).tier).toBe('needs-attention');
     const running = thread('RUNNING', '2026-10-26T11:00:00.000Z');
     expect(classifyThreadTier(running, settled('2026-10-26T10:00:00.000Z'), NO_THREAD_SIGNALS, NOW).tier).toBe('working');
+  });
+
+  it('keeps a completed parent thread in Working while subagents are running', () => {
+    const done = thread('COMPLETED');
+    expect(classifyThreadTier(done, undefined, { hasPendingApproval: false, hasPendingQuestion: false, hasActiveSubagents: true }, NOW).tier)
+      .toBe('working');
+    expect(classifyThreadTier(done, settled(done.latest.updatedAt), { hasPendingApproval: false, hasPendingQuestion: false, hasActiveSubagents: true }, NOW).tier)
+      .toBe('working');
+    const status = threadStatus(done.latest, false, true);
+    expect(status.label).toBe('Working');
+    expect(status.active).toBe(true);
+    expect(status.pulse).toBe(true);
   });
 
   it('snoozes until tomorrow morning by default', () => {

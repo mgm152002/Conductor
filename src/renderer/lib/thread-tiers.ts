@@ -53,9 +53,11 @@ export type ThreadTierPrefs = Record<string, ThreadTierPref>;
 export interface ThreadTierSignals {
   hasPendingApproval: boolean;
   hasPendingQuestion: boolean;
+  /** True while one or more delegated subagents under this thread are still running. */
+  hasActiveSubagents?: boolean;
 }
 
-export const NO_THREAD_SIGNALS: ThreadTierSignals = { hasPendingApproval: false, hasPendingQuestion: false };
+export const NO_THREAD_SIGNALS: ThreadTierSignals = { hasPendingApproval: false, hasPendingQuestion: false, hasActiveSubagents: false };
 
 export interface ThreadTierGroup {
   id: ThreadTierId;
@@ -263,11 +265,11 @@ export function classifyThreadTier(
     return { tier: 'snoozed' };
   }
 
+  if (isWorkingState(thread.latest.state) || signals.hasActiveSubagents === true) return { tier: 'working' };
+
   if (pref?.mode === 'settled' && pref.seenUpdatedAt === thread.latest.updatedAt) {
     return { tier: 'settled' };
   }
-
-  if (isWorkingState(thread.latest.state)) return { tier: 'working' };
 
   switch (thread.latest.state) {
     case 'COMPLETED': return attention('completed');

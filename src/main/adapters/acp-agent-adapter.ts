@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { GatedAgentAdapter, objectivePrompt, pinnedEffort, pinnedModel, type GatedAdapterConfig, type GatedLive, type Launch } from './gated-agent-adapter';
 import type { CliEnvironment } from './local-cli-adapter';
 import { isAccept, isSensitivePath, type GateRequest, type QuestionAsker, type ToolApprovalDecision, type ToolApprover } from './tool-gate';
-import { contextSample } from '@shared/context-usage';
+import { contextSample, knownContextWindow } from '@shared/context-usage';
 
 // Agents driven over the Agent Client Protocol (JSON-RPC 2.0, one JSON object
 // per line on stdio; https://agentclientprotocol.com):
@@ -446,6 +446,7 @@ export class AcpAgentAdapter extends GatedAgentAdapter {
 
     let sessionId: string | undefined;
     let model: string | undefined;
+    let sawContextUpdate = false;
     let message = '';
     let thought = '';
     // Streamed snapshots: thought and reply text are pushed incrementally
@@ -593,7 +594,10 @@ export class AcpAgentAdapter extends GatedAgentAdapter {
           // ignored: cost is estimated from recorded tokens at public prices,
           // never taken from the harness report.
           const context = contextSample(update['used'], update['size']);
-          if (context !== undefined) live.events.push('log', { context, source: name });
+          if (context !== undefined) {
+            sawContextUpdate = true;
+            live.events.push('log', { context, source: name });
+          }
           break;
         }
         default:
@@ -678,6 +682,7 @@ export class AcpAgentAdapter extends GatedAgentAdapter {
       const sid = sessionId;
       const turn = async (text: string, includeAttachments = false): Promise<Json | null> => {
         declinedTools = 0;
+        sawContextUpdate = false;
         const prompt = [{ type: 'text', text }, ...(includeAttachments ? attachmentBlocks(data, imageCapable) : [])];
         const reply = obj(await request('session/prompt', { sessionId: sid, prompt }, null));
         flush();
@@ -688,6 +693,13 @@ export class AcpAgentAdapter extends GatedAgentAdapter {
             inputTokens: n('inputTokens'), cachedInputTokens: n('cachedReadTokens'), outputTokens: n('outputTokens'),
             reasoningTokens: n('thoughtTokens'), totalTokens: n('totalTokens'), ...(model ? { model } : {}),
           } });
+          if (!sawContextUpdate) {
+            const used = n('totalTokens') ?? (n('inputTokens') !== undefined || n('outputTokens') !== undefined ? (n('inputTokens') ?? 0) + (n('outputTokens') ?? 0) : undefined);
+            if (used !== undefined && used > 0) {
+              const context = contextSample(used, n('contextWindow') ?? n('size') ?? knownContextWindow(model, this.record.id));
+              if (context !== undefined) live.events.push('log', { context, source: name });
+            }
+          }
         }
         return reply;
       };

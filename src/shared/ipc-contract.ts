@@ -83,6 +83,8 @@ export const TaskCreateRequest = z.object({
   parentTaskId: z.string().uuid().optional(),
   /** Start a new thread that forks a conversation: it carries the turns up to and including this task. */
   forkFromTaskId: z.string().uuid().optional(),
+  /** With `forkFromTaskId`: share the source thread's checkout instead of creating a new worktree (used by /btw side threads). */
+  shareParentCheckout: z.boolean().optional(),
   /** Run on this agent (adapter id) instead of automatic routing. */
   agentId: z.string().trim().regex(/^[\w:.-]{1,200}$/).optional(),
   /** Plan mode: `agentId` writes a plan and the plan's tasks run on their agents. */
@@ -133,6 +135,7 @@ export const TaskSteerSupportRequest = z.object({ taskId: z.string().uuid() });
 export const TaskSuggestNextRequest = z.object({ taskId: z.string().uuid() });
 export const DelegationListRequest = z.object({ threadKey: z.string().min(1).max(120) });
 export const DelegationChildKeysRequest = z.object({}).optional();
+export const DelegationActiveParentKeysRequest = z.object({}).optional();
 export const DelegationSendRequest = z.object({ delegationId: z.string().min(1).max(120), message: z.string().trim().min(1).max(10_000) });
 export const DelegationCancelRequest = z.object({ delegationId: z.string().min(1).max(120) });
 export const TaskGetRequest = z.object({ id: z.string().uuid() });
@@ -256,6 +259,7 @@ export const INVOKE_SCHEMAS = {
   'task.suggestNext': TaskSuggestNextRequest,
   'delegation.list': DelegationListRequest,
   'delegation.childKeys': DelegationChildKeysRequest,
+  'delegation.activeParentKeys': DelegationActiveParentKeysRequest,
   'delegation.send': DelegationSendRequest,
   'delegation.cancel': DelegationCancelRequest,
   'task.cancel': TaskCancelRequest,

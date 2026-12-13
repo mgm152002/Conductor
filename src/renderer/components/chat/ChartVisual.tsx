@@ -3,8 +3,9 @@ import { chartRows, formatValue, parseChartSpec, type Chart } from '@shared/char
 import { CHART_WIDTH, chartToSvg, describeChart, donutSlices, drawChart, formatShare, seriesColor, type Ink, type SvgNode } from '@shared/chart/draw';
 import { downloadBlob, downloadSvgAsPng } from '../../lib/visual-download';
 import { useThemeStore } from '../../stores';
-import { AlertTriangleIcon, ChartIcon, DownloadIcon, ListIcon } from '../ui/icons';
+import { AlertTriangleIcon, ChartIcon, DownloadIcon, ExpandIcon, ListIcon } from '../ui/icons';
 import { Assembling } from './HtmlVisual';
+import { ExpandableVisualSurface, VisualExpandDialog, visualCaptionButtonClass } from './VisualExpandDialog';
 
 // A ```chart block: a declarative spec drawn with Conductor's own marks
 // (src/shared/chart). Unlike an agent-drawn ```html visual it renders in the
@@ -102,15 +103,43 @@ function ChartTable({ chart }: { chart: Chart }): React.JSX.Element {
   );
 }
 
-const captionButton = 'flex shrink-0 cursor-pointer items-center gap-1 rounded-sm px-1.5 py-0.5 text-3xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring';
+function ChartCanvas({
+  chart,
+  drawn,
+  dark,
+}: {
+  chart: Chart;
+  drawn: ReturnType<typeof drawChart>;
+  dark: boolean;
+}): React.JSX.Element {
+  const [hovered, setHovered] = useState<number | null>(null);
+  return (
+    <div className="relative px-1 py-1" onMouseLeave={() => { setHovered(null); }}>
+      <svg
+        viewBox={`0 0 ${drawn.width} ${drawn.height}`}
+        className="block h-auto w-full animate-pop-in overflow-visible font-sans"
+        role="img"
+        aria-label={describeChart(chart)}
+      >
+        {hovered !== null ? toReact(drawn.underlay(hovered), null, 'u') : null}
+        {toReact(drawn.nodes, hovered)}
+        {hovered !== null ? toReact(drawn.overlay(hovered), null, 'o') : null}
+        {drawn.targets.map((target) => (
+          <path key={`t${target.i}`} d={target.d} fill="transparent" onMouseEnter={() => { setHovered(target.i); }} />
+        ))}
+      </svg>
+      {hovered !== null ? <Tooltip chart={chart} dark={dark} index={hovered} anchor={drawn.anchor(hovered)} height={drawn.height} /> : null}
+    </div>
+  );
+}
 
 export function ChartVisual({ code, complete }: { code: string; complete: boolean }): React.JSX.Element {
   const dark = useThemeStore((s) => s.appearance) === 'dark';
   const parsed = useMemo(() => (complete ? parseChartSpec(code) : null), [code, complete]);
   const drawn = useMemo(() => (parsed?.ok === true ? drawChart(parsed.chart, dark, LIVE_INK) : null), [parsed, dark]);
-  const [hovered, setHovered] = useState<number | null>(null);
   const [showTable, setShowTable] = useState(false);
   const [pngFailed, setPngFailed] = useState(false);
+  const [expanded, setExpanded] = useState(false);
 
   if (parsed === null) {
     return (
@@ -140,6 +169,7 @@ export function ChartVisual({ code, complete }: { code: string; complete: boolea
   }
 
   const chart = parsed.chart;
+  const title = chart.title ?? (chart.series.length === 1 && chart.type !== 'donut' ? chart.series[0]!.label : 'Chart');
   const download = (kind: 'svg' | 'png'): void => {
     const exported = chartToSvg(chart, dark);
     if (kind === 'svg') {
@@ -149,42 +179,54 @@ export function ChartVisual({ code, complete }: { code: string; complete: boolea
     void downloadSvgAsPng('chart.png', exported.svg, exported.width, exported.height).then((ok) => { setPngFailed(!ok); });
   };
 
+  const chartActions = (
+    <>
+      <button type="button" onClick={() => { setShowTable((v) => !v); }} className={visualCaptionButtonClass} aria-pressed={showTable} title={showTable ? 'Show chart' : 'Show data as a table'}>
+        {showTable ? <ChartIcon size={11} /> : <ListIcon size={11} />} {showTable ? 'Chart' : 'Table'}
+      </button>
+      <button type="button" onClick={() => { download('svg'); }} className={visualCaptionButtonClass} title="Download as SVG" aria-label="Download chart as SVG">
+        <DownloadIcon size={11} /> SVG
+      </button>
+      <button type="button" onClick={() => { download('png'); }} className={visualCaptionButtonClass} title={pngFailed ? 'PNG failed — use SVG' : 'Download as PNG'} aria-label="Download chart as PNG">
+        <DownloadIcon size={11} /> PNG
+      </button>
+    </>
+  );
+
   return (
     <figure className="my-1 bg-transparent" aria-label={describeChart(chart)}>
       <figcaption className="flex items-center gap-1.5 px-1 py-1.5 text-2xs font-medium text-muted-foreground">
         <ChartIcon size={12} className="text-primary" />
-        <span className="min-w-0 flex-1 truncate">{chart.title ?? (chart.series.length === 1 && chart.type !== 'donut' ? chart.series[0]!.label : 'Chart')}</span>
-        <button type="button" onClick={() => { setShowTable((v) => !v); }} className={captionButton} aria-pressed={showTable} title={showTable ? 'Show chart' : 'Show data as a table'}>
-          {showTable ? <ChartIcon size={11} /> : <ListIcon size={11} />} {showTable ? 'Chart' : 'Table'}
+        <span className="min-w-0 flex-1 truncate">{title}</span>
+        <button type="button" onClick={() => { setExpanded(true); }} className={visualCaptionButtonClass} title={`Expand ${title}`} aria-label={`Expand ${title}`}>
+          <ExpandIcon size={11} /> Expand
         </button>
-        <button type="button" onClick={() => { download('svg'); }} className={captionButton} title="Download as SVG" aria-label="Download chart as SVG">
-          <DownloadIcon size={11} /> SVG
-        </button>
-        <button type="button" onClick={() => { download('png'); }} className={captionButton} title={pngFailed ? 'PNG failed — use SVG' : 'Download as PNG'} aria-label="Download chart as PNG">
-          <DownloadIcon size={11} /> PNG
-        </button>
+        {chartActions}
       </figcaption>
       {chart.subtitle !== undefined ? <p className="px-1 pb-1 text-2xs text-muted-foreground">{chart.subtitle}</p> : null}
       {showTable ? (
         <ChartTable chart={chart} />
       ) : (
-        <div className="relative px-1 py-1" onMouseLeave={() => { setHovered(null); }}>
-          <svg
-            viewBox={`0 0 ${drawn.width} ${drawn.height}`}
-            className="block h-auto w-full animate-pop-in overflow-visible font-sans"
-            role="img"
-            aria-label={describeChart(chart)}
-          >
-            {hovered !== null ? toReact(drawn.underlay(hovered), null, 'u') : null}
-            {toReact(drawn.nodes, hovered)}
-            {hovered !== null ? toReact(drawn.overlay(hovered), null, 'o') : null}
-            {drawn.targets.map((target) => (
-              <path key={`t${target.i}`} d={target.d} fill="transparent" onMouseEnter={() => { setHovered(target.i); }} />
-            ))}
-          </svg>
-          {hovered !== null ? <Tooltip chart={chart} dark={dark} index={hovered} anchor={drawn.anchor(hovered)} height={drawn.height} /> : null}
-        </div>
+        <ExpandableVisualSurface label={title} onExpand={() => { setExpanded(true); }}>
+          <ChartCanvas chart={chart} drawn={drawn} dark={dark} />
+        </ExpandableVisualSurface>
       )}
+      <VisualExpandDialog
+        open={expanded}
+        onClose={() => { setExpanded(false); }}
+        title={title}
+        description={chart.subtitle}
+        actions={chartActions}
+        zoomable={!showTable}
+      >
+        {showTable ? (
+          <ChartTable chart={chart} />
+        ) : (
+          <div className="mx-auto w-full">
+            <ChartCanvas chart={chart} drawn={drawn} dark={dark} />
+          </div>
+        )}
+      </VisualExpandDialog>
     </figure>
   );
 }

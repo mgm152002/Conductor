@@ -4,11 +4,14 @@ import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { threadIdle, threadSections } from '../../lib/rewind';
 import { EditPrompt } from './EditPrompt';
 import type { Task, Workspace } from '@shared/domain';
+import { isDelegationActive } from '@shared/delegation';
 import type { TaskDetails } from '@shared/task-view';
 import { useTaskStore, useUiStore, useWorkspaceStore } from '../../stores';
 import { threadKey, threadTasks } from '../../lib/threads';
 import { useFocusedTask } from '../workspace/useFocusedTask';
 import { useTaskDetails } from '../../hooks/useTaskDetails';
+import { useDelegations } from '../../hooks/useDelegations';
+import { DelegationContext } from '../../lib/delegation-context';
 import { betweenTurnHandoff, buildTimeline, hasRunningWork, turnRun, type TimelineItem, type TurnRun } from '../../lib/timeline';
 import { isWorkingState } from '../../lib/thread-status';
 import { formatDuration } from '../../lib/time';
@@ -252,6 +255,21 @@ function Thread({ focused, project }: { focused: Task; project: Workspace | unde
   const [dock, dockHeight] = useElementHeight<HTMLDivElement>();
   useLayoutEffect(() => { follow(); }, [dockHeight, follow]);
   const root = turns[0] ?? latest;
+  const { lineage } = useDelegations(threadKey(latest));
+  const delegationsById = useMemo(
+    () => new Map(lineage.children.map((child) => [child.id, child])),
+    [lineage.children],
+  );
+  const activeSubagents = useMemo(
+    () => lineage.children.filter((child) => isDelegationActive(child.workState)),
+    [lineage.children],
+  );
+  const earliestActiveSubagentAt = useMemo(() => {
+    if (activeSubagents.length === 0) return undefined;
+    return activeSubagents.reduce((earliest, child) => (
+      child.createdAt < earliest ? child.createdAt : earliest
+    ), activeSubagents[0]!.createdAt);
+  }, [activeSubagents]);
   const forkedFrom = isForkRoot(root) ? root.parentTaskId : undefined;
   const sections = useMemo(() => threadSections(turns), [turns]);
   const markerItems = useMemo<ChatMarkerItem[]>(
@@ -275,12 +293,13 @@ function Thread({ focused, project }: { focused: Task; project: Workspace | unde
           ref={scroller}
           onScroll={autoScroll.onScroll}
           // Room on the right for the floating details card, so it never covers the chat.
-          className={cn('min-h-0 flex-1 overflow-y-auto', !noFloat && '@min-[60rem]:pr-[300px]')}
+          className={cn('min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]', !noFloat && '@min-[60rem]:pr-[300px]')}
         >
           {/* Bottom padding keeps the last message clear of the floating composer. */}
           <div className="mx-auto flex w-full max-w-(--chat-max) flex-col gap-8 px-5 pt-6" style={{ paddingBottom: dockHeight + 24 }}>
             {forkedFrom !== undefined ? <ForkedHistory sourceId={forkedFrom} onLoaded={follow} depth={0} /> : null}
             {/* Interactive agent UI in this thread answers through the docked composer. */}
+            <DelegationContext.Provider value={delegationsById}>
             <ReplyContext.Provider value={replyToThread}>
             {sections.map((section) => section.kind === 'earlier' ? (
               <EarlierVersion key={section.id} count={section.tasks.length} open={openVersions.has(section.id)}
@@ -303,7 +322,15 @@ function Thread({ focused, project }: { focused: Task; project: Workspace | unde
                 {section.task.contextBoundary !== undefined ? <SessionBoundary kind={section.task.contextBoundary} /> : null}
               </Fragment>
             ))}
+            {!isWorkingState(latest.state) && activeSubagents.length > 0 ? (
+              <WorkingIndicator
+                label="Working"
+                since={earliestActiveSubagentAt}
+                detail={activeSubagents.length === 1 ? '1 subagent running' : `${activeSubagents.length} subagents running`}
+              />
+            ) : null}
             </ReplyContext.Provider>
+            </DelegationContext.Provider>
           </div>
         </div>
         <ChatMarkers
@@ -316,7 +343,7 @@ function Thread({ focused, project }: { focused: Task; project: Workspace | unde
           visible={autoScroll.showJump}
           onClick={() => { autoScroll.scrollToBottom(); }}
           bottomOffset={dockHeight}
-          streaming={isWorkingState(latest.state)}
+          streaming={isWorkingState(latest.state) || activeSubagents.length > 0}
           className={cn(!noFloat && '@min-[60rem]:pr-[300px]')}
         />
         {/* The composer floats over the end of the conversation; messages

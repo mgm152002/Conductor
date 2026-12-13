@@ -5,7 +5,7 @@ import {markdownDraftFile} from '../../lib/mentions';
 import {editMarkdown,insertSpoken} from './drafting';
 import { LIVE_MARKDOWN_TEXTAREA_STYLE, LiveMarkdownLayer } from './LiveMarkdownLayer';
 import { DictationButton } from './Dictation';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { NavLink } from 'react-router-dom';
 import type { RunChoice } from '@shared/agent-models';
 import type { ChatMessage, ChatSpace, ChatThread } from '@shared/chat-contract';
@@ -42,6 +42,7 @@ import { ScrollToBottomButton } from './ScrollToBottomButton';
 import { useAutoScroll } from '../../hooks/useAutoScroll';
 import { UserText } from './UserText';
 import { ReplyContext, type ReplySender } from '../../lib/reply-context';
+import { ContextMeter } from './ContextMeter';
 
 const ChatMessageRow = memo(function ChatMessageRow({
   message,
@@ -218,7 +219,7 @@ export function CasualChat(): React.JSX.Element {
     return () => { active = false; };
   }, [selectedId, revision]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     followScroll();
   }, [conversation, dockHeight, followScroll]);
 
@@ -422,7 +423,7 @@ export function CasualChat(): React.JSX.Element {
       {deletingThread !== null ? <DeleteChatDialog thread={deletingThread} open onClose={() => { setDeletingThread(null); }} /> : null}
       {renamingThread !== null ? <RenameChatDialog key={renamingThread.id} thread={renamingThread} open onClose={() => { setRenamingThread(null); }} /> : null}
       <div className={hasMessages ? 'relative flex min-h-0 flex-1 flex-col' : 'contents'}>
-      <div ref={scroller} onScroll={autoScroll.onScroll} className={hasMessages ? 'min-h-0 flex-1 overflow-y-auto' : 'shrink-0 pt-[22vh]'}>
+      <div ref={scroller} onScroll={autoScroll.onScroll} className={hasMessages ? 'min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]' : 'shrink-0 pt-[22vh]'}>
         {hasMessages ? (
           <div className="mx-auto flex w-full max-w-(--chat-max) flex-col gap-7 px-6 pt-8" style={{ paddingBottom: dockHeight + 24 }} aria-label="Chat messages">
             <ReplyContext.Provider value={stableReply}>
@@ -523,7 +524,10 @@ export function CasualChat(): React.JSX.Element {
               />
               {selectedAgent ? <ModelEffortPicker agentId={selectedAgent} value={runChoice} onChange={(choice) => { setChatChoice(selectedAgent, choice); }} /> : null}
             </div>
-            {busy && selectedId !== null ? <button type="button" onClick={() => { void stop(); }} aria-label="Stop reply" className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-foreground text-background"><StopIcon size={14} /></button> : <button type="submit" aria-label="Send message" disabled={!text.trim() || busy || loading || !selectedAgent || attachmentDraft.busy || attachmentDraft.errors.length > 0} className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-primary text-primary-foreground transition-[filter,transform,background-color] duration-150 hover:brightness-110 active:scale-90 disabled:cursor-default disabled:bg-muted disabled:text-muted-foreground/60"><ArrowUpIcon size={16} /></button>}
+            <div className="flex shrink-0 items-center gap-1.5">
+              {selectedId !== null ? <ContextMeter usage={conversation?.context} variant="compact" /> : null}
+              {busy && selectedId !== null ? <button type="button" onClick={() => { void stop(); }} aria-label="Stop reply" className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-foreground text-background"><StopIcon size={14} /></button> : <button type="submit" aria-label="Send message" disabled={!text.trim() || busy || loading || !selectedAgent || attachmentDraft.busy || attachmentDraft.errors.length > 0} className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-primary text-primary-foreground transition-[filter,transform,background-color] duration-150 hover:brightness-110 active:scale-90 disabled:cursor-default disabled:bg-muted disabled:text-muted-foreground/60"><ArrowUpIcon size={16} /></button>}
+            </div>
           </div>
           {currentSpace !== null ? <p className="mt-1.5 px-1.5 text-3xs text-muted-foreground">Sharing context with {spaceSiblingCount} other {spaceSiblingCount === 1 ? 'chat' : 'chats'} in {currentSpace.name}</p> : null}
         </form>

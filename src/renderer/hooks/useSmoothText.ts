@@ -21,26 +21,74 @@ export function nextRevealLength(shown: number, target: number, elapsedMs: numbe
 export function useSmoothText(text: string, live: boolean): string {
   const [shown, setShown] = useState(() => (live ? 0 : text.length));
   const shownRef = useRef(shown);
+  const targetRef = useRef(text);
   const prevText = useRef(text);
+  const frameRef = useRef(0);
+  const lastTimeRef = useRef(0);
 
   useEffect(() => {
     const previous = prevText.current;
     prevText.current = text;
-    const jump = (): void => { shownRef.current = text.length; setShown(text.length); };
-    if (!live || window.matchMedia('(prefers-reduced-motion: reduce)').matches) { jump(); return; }
-    // A replacement rather than an extension: show it as is.
-    if (!text.startsWith(previous.slice(0, shownRef.current))) { jump(); return; }
-    let frame = 0;
-    let last = performance.now();
-    const tick = (now: number): void => {
-      const next = nextRevealLength(shownRef.current, text.length, now - last);
-      last = now;
-      if (next !== shownRef.current) { shownRef.current = next; setShown(next); }
-      if (next < text.length) frame = requestAnimationFrame(tick);
+    targetRef.current = text;
+
+    const stopLoop = (): void => {
+      if (frameRef.current !== 0) {
+        cancelAnimationFrame(frameRef.current);
+        frameRef.current = 0;
+      }
     };
-    frame = requestAnimationFrame(tick);
-    return () => { cancelAnimationFrame(frame); };
+    const jump = (): void => {
+      stopLoop();
+      if (shownRef.current !== text.length) {
+        shownRef.current = text.length;
+        setShown(text.length);
+      }
+    };
+
+    const reducedMotion = typeof window !== 'undefined'
+      && typeof window.matchMedia === 'function'
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (!live || reducedMotion) {
+      jump();
+      return;
+    }
+    // A replacement rather than an extension: show it as is.
+    if (!text.startsWith(previous.slice(0, shownRef.current))) {
+      jump();
+      return;
+    }
+    if (shownRef.current >= text.length) {
+      stopLoop();
+      return;
+    }
+    // Keep one continuous rAF loop running across incoming chunks instead of
+    // cancelling and restarting on every snapshot.
+    if (frameRef.current !== 0) return;
+
+    lastTimeRef.current = performance.now();
+    const tick = (now: number): void => {
+      frameRef.current = 0;
+      const targetLen = targetRef.current.length;
+      const elapsed = Math.min(Math.max(now - lastTimeRef.current, 0), 100);
+      lastTimeRef.current = now;
+      const next = nextRevealLength(shownRef.current, targetLen, elapsed);
+      if (next !== shownRef.current) {
+        shownRef.current = next;
+        setShown(next);
+      }
+      if (next < targetLen) {
+        frameRef.current = requestAnimationFrame(tick);
+      }
+    };
+    frameRef.current = requestAnimationFrame(tick);
   }, [text, live]);
+
+  useEffect(() => () => {
+    if (frameRef.current !== 0) {
+      cancelAnimationFrame(frameRef.current);
+      frameRef.current = 0;
+    }
+  }, []);
 
   if (!live) return text;
   return text.slice(0, Math.min(shown, text.length));

@@ -10,6 +10,7 @@ import {
 } from '@shared/visual';
 import { buildVisualSrcDoc } from '@shared/visual-html';
 import { useThemeStore, useVisualTemplatesStore } from '../../stores';
+import { ExpandableVisualSurface, VisualExpandDialog } from '../chat/VisualExpandDialog';
 import { Badge, Switch } from '../ui/primitives';
 import { SettingsGroup, SettingsRow, SettingsSection } from './SettingsLayout';
 
@@ -19,6 +20,7 @@ const BTN_SECONDARY = 'inline-flex cursor-pointer items-center gap-1.5 rounded-m
 const BTN_PRIMARY = 'inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground transition-colors hover:opacity-90 disabled:opacity-50';
 
 function TemplatePreview({ template, dark }: { template: VisualTemplateConfig; dark: boolean }): React.JSX.Element {
+  const [expanded, setExpanded] = useState(false);
   const sample = template.sampleJson ?? '';
   const result = useMemo(() => {
     if (sample.trim() === '') return null;
@@ -34,20 +36,48 @@ function TemplatePreview({ template, dark }: { template: VisualTemplateConfig; d
     return <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-2 text-xs text-destructive-foreground">{result.error}</p>;
   }
   if (result.rendered.format === 'svg') {
+    const svgContent = result.rendered.content;
     return (
-      <div
-        className="overflow-x-auto rounded-lg border border-border/70 bg-background/60 p-2 [&>svg]:mx-auto [&>svg]:h-auto [&>svg]:max-w-full"
-        dangerouslySetInnerHTML={{ __html: result.rendered.content }}
-      />
+      <>
+        <ExpandableVisualSurface label={`${template.name} preview`} onExpand={() => { setExpanded(true); }}>
+          <div
+            className="overflow-x-auto rounded-lg border border-border/70 bg-background/60 p-2 [&>svg]:mx-auto [&>svg]:h-auto [&>svg]:max-w-full"
+            dangerouslySetInnerHTML={{ __html: svgContent }}
+          />
+        </ExpandableVisualSurface>
+        <VisualExpandDialog open={expanded} onClose={() => { setExpanded(false); }} title={template.name}>
+          <div
+            role="img"
+            aria-label={`Expanded ${template.name} preview`}
+            className="mx-auto w-full [&>svg]:mx-auto [&>svg]:h-auto [&>svg]:max-h-[66vh] [&>svg]:w-full [&>svg]:!max-w-none"
+            dangerouslySetInnerHTML={{ __html: svgContent }}
+          />
+        </VisualExpandDialog>
+      </>
     );
   }
+  const srcDoc = buildVisualSrcDoc(result.rendered.content, dark);
   return (
-    <iframe
-      title={`${template.name} preview`}
-      sandbox="allow-same-origin"
-      srcDoc={buildVisualSrcDoc(result.rendered.content, dark)}
-      className="h-60 w-full rounded-lg border border-border/70 bg-transparent"
-    />
+    <>
+      <ExpandableVisualSurface label={`${template.name} preview`} overlay onExpand={() => { setExpanded(true); }}>
+        <iframe
+          title={`${template.name} preview`}
+          sandbox="allow-same-origin"
+          srcDoc={srcDoc}
+          className="h-60 w-full rounded-lg border border-border/70 bg-transparent"
+        />
+      </ExpandableVisualSurface>
+      <VisualExpandDialog open={expanded} onClose={() => { setExpanded(false); }} title={template.name}>
+        <div className="mx-auto w-full">
+          <iframe
+            title={`Expanded ${template.name} preview`}
+            sandbox="allow-same-origin"
+            srcDoc={srcDoc}
+            className="h-[66vh] w-full rounded-lg border-0 bg-transparent"
+          />
+        </div>
+      </VisualExpandDialog>
+    </>
   );
 }
 

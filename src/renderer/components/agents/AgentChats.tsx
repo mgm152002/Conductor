@@ -35,6 +35,7 @@ import { PromptSuggestion, dismissedSuggestion, dismissSuggestion } from '../cha
 import { ChatMarkers, type ChatMarkerItem } from '../chat/ChatMarkers';
 import { ScrollToBottomButton } from '../chat/ScrollToBottomButton';
 import { useAutoScroll } from '../../hooks/useAutoScroll';
+import { ComposerContextMeter } from '../chat/ContextMeter';
 
 // The two conversation panes of the Agents screen: a 1:1 chat with one agent
 // (its own thread, continued message by message) and a group chat, where a
@@ -57,7 +58,7 @@ function UserBubble({ text, at, task }: { text: string; at: string; task?: Task 
 }
 
 /** Message box shared by both panes, with attachments (picked, pasted or dropped). */
-function ChatComposer({ placeholder, disabled, working = false, workingName, activeTaskId, suggestionTaskId, onSend, onStop, onHeight, workspaceId, commands, currentThreadKey, children }: {
+function ChatComposer({ placeholder, disabled, working = false, workingName, activeTaskId, suggestionTaskId, contextTask, onSend, onStop, onHeight, workspaceId, commands, currentThreadKey, children }: {
   /** Project whose files @ lists. */
   workspaceId?: string | null | undefined;
   /** What / offers besides skills. */
@@ -68,6 +69,8 @@ function ChatComposer({ placeholder, disabled, working = false, workingName, act
   activeTaskId?: string | undefined;
   /** Latest completed task id for next-prompt suggestions while idle. */
   suggestionTaskId?: string | undefined;
+  /** Latest task in the thread, for the compact context-window indicator. */
+  contextTask?: Task | undefined;
   /** The composer floats over the conversation; its height lets the messages scroll clear of it. */
   onHeight?: ((height: number) => void) | undefined;
   placeholder: string;
@@ -216,6 +219,7 @@ function ChatComposer({ placeholder, disabled, working = false, workingName, act
             </button>
           </div>
         ) : null}
+        {contextTask !== undefined ? <div className="mb-1.5"><ComposerContextMeter task={contextTask} /></div> : null}
         {showStop ? (
           <button type="button" onClick={() => { void stop(); }} disabled={stopping} aria-label={`Stop ${who}`} title={`Stop ${who}`}
             className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-foreground text-background transition-opacity hover:opacity-90 disabled:cursor-default disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
@@ -560,7 +564,7 @@ export function AgentChat({ agent, onEdit, onDelete, sandboxRunning }: {
         streaming={busy}
       />
       </div>
-      <ChatComposer placeholder={forkFrom !== null ? `Message ${agent.name} in a new chat` : busy ? `Steer ${agent.name}, or queue a follow-up` : `Message ${agent.name}`} working={busy && forkFrom === null} workingName={agent.name} activeTaskId={busy ? latest?.id : undefined} suggestionTaskId={!busy && latest?.state === 'COMPLETED' ? latest.id : undefined} onSend={send} onStop={stopWork} onHeight={setDockHeight}
+      <ChatComposer placeholder={forkFrom !== null ? `Message ${agent.name} in a new chat` : busy ? `Steer ${agent.name}, or queue a follow-up` : `Message ${agent.name}`} working={busy && forkFrom === null} workingName={agent.name} activeTaskId={busy ? latest?.id : undefined} suggestionTaskId={!busy && latest?.state === 'COMPLETED' ? latest.id : undefined} contextTask={latest} onSend={send} onStop={stopWork} onHeight={setDockHeight}
         workspaceId={chatProject} currentThreadKey={current} commands={agentCommands}>
         {queued.length > 0 ? (
           <ul aria-label="Waiting messages" className="flex flex-col gap-1.5">
