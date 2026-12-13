@@ -84,11 +84,12 @@ export const LiveMarkdownLayer = memo(function LiveMarkdownLayer({ text, textare
     area.addEventListener('scroll', update, { passive: true });
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(update);
     observer?.observe(area);
+    if (area.offsetParent instanceof Element) observer?.observe(area.offsetParent);
     return () => { area.removeEventListener('scroll', update); observer?.disconnect(); };
   }, [textarea]);
   return (
     <div ref={layer} aria-hidden="true" data-testid="live-markdown-layer"
-      className="pointer-events-none absolute overflow-hidden text-foreground select-none">
+      className="pointer-events-none absolute box-border overflow-hidden text-foreground select-none">
       {lines.map((line, index) => (
         <span key={index}>
           {line.map((segment, i) => <Segment key={i} segment={segment} />)}

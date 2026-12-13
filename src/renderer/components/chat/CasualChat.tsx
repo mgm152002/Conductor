@@ -466,6 +466,7 @@ export function CasualChat(): React.JSX.Element {
         {mentions.menu}
         <form ref={box} onSubmit={(event) => { event.preventDefault(); void send(); }} onDragOver={attachmentDraft.onDragOver} onDrop={attachmentDraft.onDrop} className="composer-glass relative rounded-2xl border border-input p-2.5 shadow-composer transition-[border-color,box-shadow] focus-within:border-ring/60">
           <label htmlFor="casual-message" className="sr-only">Message</label>
+          <div className="relative">
           {liveMarkdown ? <LiveMarkdownLayer text={text} textarea={textarea} /> : null}
           <textarea ref={textarea} id="casual-message" style={liveMarkdown ? LIVE_MARKDOWN_TEXTAREA_STYLE : undefined} value={text} maxLength={10000} onChange={(event) => { useChatStore.getState().setDraft(draftKey, event.target.value); }} onPaste={e=>{const pasted=e.clipboardData.getData('text/plain');if(pasted.length>6000){e.preventDefault();void attachmentDraft.addFiles([markdownDraftFile('paste.md',pasted)]);}else attachmentDraft.onPaste(e);}} {...mentions.textareaProps} onKeyDown={(event) => {
             if (mentions.onKeyDown(event)) return;
@@ -476,6 +477,7 @@ export function CasualChat(): React.JSX.Element {
             const change=editMarkdown(text,el.selectionStart,el.selectionEnd,event.key,mod,event.shiftKey);
             if(change&&change.text.length<=10000){event.preventDefault();useChatStore.getState().setDraft(draftKey,change.text);requestAnimationFrame(()=>el.setSelectionRange(change.start,change.end));}
           }} placeholder="Ask anything. @ other chats, / commands" rows={2} className="block max-h-45 min-h-14 w-full resize-none bg-transparent px-1.5 py-1 text-sm leading-relaxed outline-none placeholder:text-muted-foreground/60" />
+          </div>
           <div className="px-1 pt-1">
             <AttachmentTray
               attachments={attachmentDraft.attachments}

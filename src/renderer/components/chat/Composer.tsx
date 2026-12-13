@@ -591,6 +591,7 @@ export function Composer({ task, autoFocus = false, variant = 'docked', currentA
         <ContextChips items={context} disabled={submitting} onRemove={(id) => { setContext((items) => items.filter((item) => item.id !== id)); }} />
         <label htmlFor="task-objective" className="sr-only">What would you like Conductor to do?</label>
         {preview&&<div className="max-h-52 overflow-auto p-4"><ReactMarkdown skipHtml remarkPlugins={[remarkGfm]}>{objective}</ReactMarkdown></div>}
+        <div className={cn('relative', preview && 'hidden')}>
         {liveMarkdown&&!preview?<LiveMarkdownLayer text={objective} textarea={textarea}/>:null}
         <textarea
           hidden={preview}
@@ -633,6 +634,7 @@ export function Composer({ task, autoFocus = false, variant = 'docked', currentA
             variant === 'hero' ? 'min-h-16' : 'min-h-10',
           )}
         />
+        </div>
 
 
         <div className="flex items-end gap-2 px-2.5 pt-1 pb-2.5">
