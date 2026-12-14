@@ -99,7 +99,10 @@ const ChatMessageRow = memo(function ChatMessageRow({
         {message.role === 'user'
           ? <UserText text={message.content} />
           : (message.content || (message.activity?.length ?? 0) > 0 || message.error) && timelineItems !== null
-            ? <MessagesTimeline items={timelineItems} live={message.status === 'streaming'} />
+            ? <MessagesTimeline
+                items={timelineItems} live={message.status === 'streaming'}
+                requestText={message.status === 'complete' ? requestText : undefined}
+              />
             : null}
         {showWorking ? (
           // Live row under the reply when no tool call is already animating:

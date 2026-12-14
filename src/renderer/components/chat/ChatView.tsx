@@ -159,7 +159,10 @@ const Turn = memo(function Turn({ task, isLatest, onDetails, onLoaded, previousR
   return (
     <section id={"turn-"+task.id} data-turn={task.id} aria-label={`Message: ${task.objective.slice(0, 60)}`} className="group/turn flex flex-col gap-5">
       {error !== null ? <Alert action={<Button size="xs" variant="ghost" onClick={refresh}>Retry details</Button>}>{error}</Alert> : null}
-      <MessagesTimeline taskId={task.id} items={items} live={live} onEdit={handleEdit} editor={editor} />
+      <MessagesTimeline
+        taskId={task.id} items={items} live={live} onEdit={handleEdit} editor={editor}
+        requestText={task.state === 'COMPLETED' && !hasDeliveredFiles ? task.objective : undefined}
+      />
       {!live && replyText !== '' && requestedKind !== null && !hasArtifactBlock(replyText) && !hasFileLink && !hasDeliveredFiles
         ? <GeneratedArtifact spec={synthesizeSpec(requestedKind, task.objective, replyText)} />
         : null}

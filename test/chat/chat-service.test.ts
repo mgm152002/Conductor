@@ -12,6 +12,7 @@ import { defaultModelKey, fallbackModelKey } from '@shared/model-defaults';
 import { FakeAdapter } from '../fakes/fake-adapter';
 import type { AdapterSessionHandle } from '@shared/adapter';
 import type { ChatConversation } from '@shared/chat-contract';
+import { formatA2uiActionReply } from '@shared/a2ui';
 import { AttachmentService } from '@main/attachments/attachment-service';
 import { DiskManagedStorage } from '@main/storage/managed-storage';
 import { MemoryEngine } from '@main/domain/memory-engine';
@@ -53,6 +54,25 @@ async function settled(service: ChatService, id: string) {
 }
 
 describe('standalone casual chat', () => {
+  it('delivers the original quiz and the submitted answer together for grading', async () => {
+    const question = 'Which is the red planet?\nA. Venus\nB. Mars';
+    const { service, adapter } = await setup({ script: { events: [{ kind: 'stdout', data: question }] } });
+    const first = await service.send({ content: 'Quiz me on planets', agentId: 'chat-agent' });
+    const threadId = first.thread.id;
+    await settled(service, threadId);
+    const answer = formatA2uiActionReply({
+      name: 'quiz_answer', surfaceId: 'quiz', sourceComponentId: 'submit', timestamp: 'now',
+      userMessage: '1. B', context: { q1: ['B'] },
+    });
+    await service.send({ threadId, content: answer, agentId: 'chat-agent' });
+    await settled(service, threadId);
+    expect(adapter.calls.started[1]).toMatchObject({
+      objective: answer,
+      conversation: [{ objective: 'Quiz me on planets', reply: question, state: 'complete' }],
+      guidance: expect.stringMatching(/quiz_answer.{0,180}grade/i),
+    });
+  });
+
   it('forks a chat into a new chat holding the messages up to the chosen one', async () => {
     const { service } = await setup({ script: { events: [{ kind: 'stdout', data: 'a reply' }] } });
     const started = await service.send({ content: 'first', agentId: 'chat-agent' });
