@@ -1,7 +1,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it } from 'vitest';
-import { Markdown, splitMarkdownBlocks } from '../../src/renderer/components/chat/Markdown';
+import { Markdown, normalizeCodexCitations, splitMarkdownBlocks, stabilizeStreamingMarkdown } from '../../src/renderer/components/chat/Markdown';
 
 const source = `# Heading one
 
@@ -83,4 +83,21 @@ it('splits long markdown into memoizable blocks without breaking code fences, lo
 
   const refDoc = `${longPara}\n\nSee [docs][1].\n\n[1]: https://example.com`;
   expect(splitMarkdownBlocks(refDoc)).toEqual([refDoc]);
+});
+
+it('formats Codex file citation directives as clickable local file links outside code', () => {
+  const citation = 'Lecture 09 was unavailable.\n\n:codex-file-citation{path="/Users/manoj/Desktop/Cmpe272/output/pdf/CMPE-272-Final-Exam-Practice.pdf" purpose="output"}';
+  const normalized = normalizeCodexCitations(citation);
+  expect(normalized).toContain('[CMPE-272-Final-Exam-Practice.pdf](file:///Users/manoj/Desktop/Cmpe272/output/pdf/CMPE-272-Final-Exam-Practice.pdf)');
+  const html = renderToStaticMarkup(createElement(Markdown, { text: citation }));
+  expect(html).not.toContain(':codex-file-citation');
+  expect(html).toContain('CMPE-272-Final-Exam-Practice.pdf');
+  expect(html).toContain('<button');
+
+  // Inline code and fenced code blocks keep literal directive text intact.
+  const inCode = 'Literal `:codex-file-citation{path="/tmp/a.pdf"}`\n\n```\n:codex-file-citation{path="/tmp/b.pdf"}\n```';
+  expect(normalizeCodexCitations(inCode)).toBe(inCode);
+
+  // Incomplete trailing citation while streaming is suppressed until closed.
+  expect(stabilizeStreamingMarkdown('Output:\n:codex-file-citation{path="/tmp/a.pdf"')).toBe('Output:\n');
 });

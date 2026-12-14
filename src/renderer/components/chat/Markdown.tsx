@@ -49,6 +49,78 @@ const INCOMPLETE_FENCE_LINE_RE = /^ {0,3}(?:`{3,}[^`\n]*|~{3,}[^~\n]*|`{1,2}[ \t
 const INCOMPLETE_HEADING_LINE_RE = /^ {0,3}#{1,6}[ \t]*$/;
 const INCOMPLETE_SETEXT_LINE_RE = /^ {0,3}(?:-+|=+)[ \t]*$/;
 const INCOMPLETE_LINK_RE = /(!?)\[([^\]]*)\]\([^)\n]*$/;
+const INCOMPLETE_CODEX_CITATION_RE = /:codex-file-citation(?:\[[^\]]*\])?\{[^}\n]*$/;
+const CODEX_CITATION_RE = /:codex-file-citation(?:\[([^\]]*)\])?\{([^}\n]+)\}/g;
+const CODEX_ATTR_RE = /(\w+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s}]+))/g;
+
+function localCitationHref(filePath: string, line?: string): string | null {
+  const suffix = line !== undefined && /^\d+$/.test(line) ? `#L${line}` : '';
+  if (filePath.startsWith('/')) {
+    return `file://${encodeURI(filePath).replace(/[()#]/g, (ch) => encodeURIComponent(ch))}${suffix}`;
+  }
+  if (/^file:\/\//i.test(filePath) || filePath.startsWith('~/')) {
+    return `${filePath.replace(/[ ()#]/g, (ch) => encodeURIComponent(ch))}${suffix}`;
+  }
+  return null;
+}
+
+function replaceCodexCitationsInSegment(segment: string): string {
+  return segment.replace(CODEX_CITATION_RE, (full, bracketLabel: string | undefined, rawAttrs: string) => {
+    const attrs: Record<string, string> = {};
+    for (const match of rawAttrs.matchAll(CODEX_ATTR_RE)) {
+      const key = match[1]!;
+      const value = match[2] ?? match[3] ?? match[4] ?? '';
+      attrs[key] = value;
+    }
+    const filePath = attrs['path']?.trim();
+    if (!filePath) return full;
+    const line = attrs['line'] ?? attrs['start_line'];
+    const baseName = filePath.replace(/\\/g, '/').split('/').pop() || filePath;
+    const rawLabel = (attrs['label'] ?? bracketLabel ?? '').trim() || baseName;
+    const display = line !== undefined && /^\d+$/.test(line) && !rawLabel.endsWith(`:${line}`)
+      ? `${rawLabel}:${line}`
+      : rawLabel;
+    const href = localCitationHref(filePath, line);
+    if (href === null) return `\`${display}\``;
+    const escapedDisplay = display.replace(/[[\]]/g, '\\$&');
+    return `[${escapedDisplay}](${href})`;
+  });
+}
+
+/**
+ * Convert Codex inline file-citation directives (`:codex-file-citation{path="..." purpose="output"}`)
+ * outside fenced and inline code into clickable Markdown file links so they open in Conductor's viewer
+ * instead of rendering as raw directive syntax.
+ */
+export function normalizeCodexCitations(source: string): string {
+  if (!source.includes(':codex-file-citation')) return source;
+  const lines = source.split('\n');
+  let fenceChar: '`' | '~' | null = null;
+  let fenceLen = 0;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    const fenceMatch = FENCE_RE.exec(line);
+    if (fenceMatch !== null) {
+      const marker = fenceMatch[1]!;
+      const ch = marker[0] as '`' | '~';
+      if (fenceChar === null) {
+        fenceChar = ch;
+        fenceLen = marker.length;
+        continue;
+      }
+      if (fenceChar === ch && marker.length >= fenceLen && line.trim() === marker) {
+        fenceChar = null;
+        fenceLen = 0;
+        continue;
+      }
+    }
+    if (fenceChar !== null || !line.includes(':codex-file-citation')) continue;
+    // Skip inline code spans so literal examples in backticks stay untouched.
+    const parts = line.split(/(`[^`]*`)/g);
+    lines[i] = parts.map((part, idx) => (idx % 2 === 1 ? part : replaceCodexCitationsInSegment(part))).join('');
+  }
+  return lines.join('\n');
+}
 
 /**
  * Stabilizes incomplete trailing Markdown syntax while a reply is actively
@@ -98,6 +170,16 @@ export function stabilizeStreamingMarkdown(source: string): string {
       const isImage = linkMatch[1] === '!';
       const label = linkMatch[2] ?? '';
       lines[lastIndex] = beforeLink + (isImage ? '' : label);
+      return lines.join('\n');
+    }
+  }
+
+  const citationMatch = INCOMPLETE_CODEX_CITATION_RE.exec(lastLine);
+  if (citationMatch !== null) {
+    const beforeCitation = lastLine.slice(0, citationMatch.index);
+    const backticksBefore = (beforeCitation.match(/`/g) ?? []).length;
+    if (backticksBefore % 2 === 0) {
+      lines[lastIndex] = beforeCitation;
       return lines.join('\n');
     }
   }
@@ -501,7 +583,8 @@ export interface MarkdownProps {
  */
 function MarkdownView({ text, children, className, live = false, embeddedImages }: MarkdownProps): React.JSX.Element {
   const rawContent = typeof text === 'string' ? text : typeof children === 'string' ? children : '';
-  const content = live ? stabilizeStreamingMarkdown(rawContent) : rawContent;
+  const stabilized = live ? stabilizeStreamingMarkdown(rawContent) : rawContent;
+  const content = normalizeCodexCitations(stabilized);
   // ```chart blocks become in-app data charts, ```html blocks (diagrams the
   // user asked for) become live visuals,
   // ```mermaid blocks become rendered diagrams, and ```artifact blocks

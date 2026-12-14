@@ -7,6 +7,7 @@ describe('requestsArtifact', () => {
     expect(requestsArtifact('Explain how the document parser handles PDFs')).toBe(false);
     expect(requestsArtifact('Review this change and tell me what is wrong')).toBe(false);
     expect(requestsArtifact('Refactor the report module for clarity')).toBe(false);
+    expect(requestsArtifact('Read midterm.pdf and summarize question 4')).toBe(false);
   });
 
   it('is true when a deliverable is asked for', () => {

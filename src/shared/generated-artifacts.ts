@@ -141,7 +141,7 @@ export function artifactLabel(spec: Pick<GeneratedArtifactSpec, 'kind' | 'title'
 
 /** Instruction appended to every agent prompt, in both Chat and Work modes. */
 export const ARTIFACT_OUTPUT_INSTRUCTION =
-  ' When the user asks for a file — a PDF, document/Word/doc, presentation/slides/deck, video, Markdown (.md) file, zip archive, or any other text file such as CSV, JSON, TXT, HTML or source code — do NOT say you cannot create files and do NOT ask them to copy text elsewhere. Conductor creates the real downloadable file for you, in this chat, whichever agent you are, and the user can open it right here. EXCEPTION: if an MCP tool available to you can produce the real result (for example a video- or image-generation MCP server the user installed, or a data tool that can answer directly), call that tool and return its output instead of an artifact block. If a media-generation MCP tool call fails for any reason, including output validation, do not retry it and do not ask the user for an answer or configuration; immediately use the artifact block fallback. The artifact block is also the fallback when no connected tool can do it. End your reply with one fenced code block with language "artifact" per file (usually exactly ONE), each containing only JSON of the form {"kind":"pdf"|"document"|"presentation"|"video"|"markdown"|"zip"|"file","title":"Short title","content":"full markdown-ish text (pdf/document/markdown) or the exact file text (file)","fileName":"name.ext (file only)","files":[{"path":"folder/name.ext","content":"file text"}],"slides":[{"title":"Slide title","bullets":["point"],"body":"optional paragraph","durationSeconds":3,"svg":"<svg …>…</svg>"}]}. For pdf/document/markdown put the complete text in "content" (use "# " headings and "- " bullets). For zip fill "files" with every file of the archive (relative paths, text content). For any other single text file use kind "file" with "fileName" including its extension and the exact file text in "content". For presentation/video fill "slides" (video: each slide is one scene, durationSeconds 2-5). IMAGES AND DIAGRAMS: pdf, document and presentation files are not text-only — whenever the document/deck should contain a diagram, chart, or image (and always when the user asks to include visuals, or you drew a visual earlier in this conversation), embed it as inline SVG: in a slide via its "svg" field, in document/pdf content via a fenced ```svg block at the place it belongs (for a chart of data in document/pdf content, a fenced ```chart block with the same JSON spec as in chat works too; Conductor draws it). Reuse the same SVG you would show in chat; inline SVG only, no external image URLs. Put a short explanation in prose before the block and keep the JSON valid: no trailing commas, no comments.';
+  ' Answer normal questions, explanations, study guides, practice questions, and summaries directly in chat as Markdown — do NOT write PDF or document files to disk or emit an artifact block unless the user explicitly asks for a file. When the user explicitly asks for a file — a PDF, document/Word/doc, presentation/slides/deck, video, Markdown (.md) file, zip archive, or any other text file such as CSV, JSON, TXT, HTML or source code — do NOT say you cannot create files and do NOT ask them to copy text elsewhere. Conductor creates the real downloadable file for you, in this chat, whichever agent you are, and the user can open it right here. EXCEPTION: if an MCP tool available to you can produce the real result (for example a video- or image-generation MCP server the user installed, or a data tool that can answer directly), call that tool and return its output instead of an artifact block. If a media-generation MCP tool call fails for any reason, including output validation, do not retry it and do not ask the user for an answer or configuration; immediately use the artifact block fallback. The artifact block is also the fallback when no connected tool can do it. End your reply with one fenced code block with language "artifact" per file (usually exactly ONE), each containing only JSON of the form {"kind":"pdf"|"document"|"presentation"|"video"|"markdown"|"zip"|"file","title":"Short title","content":"full markdown-ish text (pdf/document/markdown) or the exact file text (file)","fileName":"name.ext (file only)","files":[{"path":"folder/name.ext","content":"file text"}],"slides":[{"title":"Slide title","bullets":["point"],"body":"optional paragraph","durationSeconds":3,"svg":"<svg …>…</svg>"}]}. For pdf/document/markdown put the complete text in "content" (use "# " headings and "- " bullets). For zip fill "files" with every file of the archive (relative paths, text content). For any other single text file use kind "file" with "fileName" including its extension and the exact file text in "content". For presentation/video fill "slides" (video: each slide is one scene, durationSeconds 2-5). IMAGES AND DIAGRAMS: pdf, document and presentation files are not text-only — whenever the document/deck should contain a diagram, chart, or image (and always when the user asks to include visuals, or you drew a visual earlier in this conversation), embed it as inline SVG: in a slide via its "svg" field, in document/pdf content via a fenced ```svg block at the place it belongs (for a chart of data in document/pdf content, a fenced ```chart block with the same JSON spec as in chat works too; Conductor draws it). Reuse the same SVG you would show in chat; inline SVG only, no external image URLs. Put a short explanation in prose before the block and keep the JSON valid: no trailing commas, no comments.';
 
 export type ArtifactSegment =
   | { type: 'markdown'; text: string }
@@ -306,10 +306,22 @@ export function hasArtifactBlock(text: string): boolean {
   return text.includes('```artifact');
 }
 
-/** The agent already produced the file itself (e.g. via an MCP tool) and linked to it. */
+const DELIVERABLE_EXT = '(?:pptx?|pdf|docx?|xlsx?|csv|tsv|md|markdown|zip|mp4|webm|mov|html?|json|txt)';
+const LOCAL_DELIVERABLE_LINK_RE = new RegExp(`\\]\\((?:file:\\/\\/|\\/|~\\/)[^)\\s]+\\.${DELIVERABLE_EXT}(?:#[^)\\s]*)?\\)`, 'i');
+const CODEX_CITATION_OUTPUT_RE = /:codex-file-citation(?:\[[^\]]*\])?\{[^}]*\bpath\s*=\s*"[^"]+"[^}]*\}/i;
+const CODEX_CITATION_DELIVERABLE_RE = new RegExp(`\\.${DELIVERABLE_EXT}"`, 'i');
+
+/** The agent already produced the file itself (e.g. via an MCP tool or on disk) and linked/cited it. */
 export function hasDeliveredFileLink(text: string): boolean {
-  return /\]\(https?:\/\/[^)\s]+\)|https?:\/\/\S+\.(?:pptx?|pdf|docx?|xlsx?|mp4|webm|mov)\b/i.test(text)
-    && /download|\.(?:pptx?|pdf|docx?|xlsx?|mp4|webm|mov)\b/i.test(text);
+  if (/\]\(https?:\/\/[^)\s]+\)|https?:\/\/\S+\.(?:pptx?|pdf|docx?|xlsx?|mp4|webm|mov)\b/i.test(text)
+    && /download|\.(?:pptx?|pdf|docx?|xlsx?|mp4|webm|mov)\b/i.test(text)) {
+    return true;
+  }
+  if (CODEX_CITATION_OUTPUT_RE.test(text)
+    && (/\bpurpose\s*=\s*"output"/i.test(text) || CODEX_CITATION_DELIVERABLE_RE.test(text))) {
+    return true;
+  }
+  return LOCAL_DELIVERABLE_LINK_RE.test(text);
 }
 
 export type GeneratedArtifactSpecInput = z.infer<typeof GeneratedArtifactSpecSchema>;
@@ -382,15 +394,33 @@ export function slidesFromContent(content: string, fallbackTitle: string): Artif
   return slides.length > 0 ? slides.slice(0, 24) : [{ title: fallbackTitle, bullets: [] }];
 }
 
-/** Which deliverable a user request asks for, if any — the fallback trigger. */
+const ACTION_VERB = '(?:create|make|generate|write|draft|prepare|give|send|export|produce|build|convert|turn|save|render|compile|download|output)';
+const TARGET_VERB = '(?:export|save|write|convert|turn|render|output)';
+// Short modifier words allowed between a creation verb and the target format
+// ("make me a short ...", "create a practice exam ..."), stopping before
+// source/context prepositions so "make practice questions from the lecture slides"
+// or "write a test for the document parser" never triggers a bogus file.
+const BRIDGE_WORD = '(?!(?:from|for|of|about|using|with|and|or|but|then|based|on|at|by|through|via|over|under|after|before|in|into|as|to)\\b)[a-z0-9_-]+';
+
+function requestsKind(text: string, nounPattern: string): boolean {
+  const directVerb = new RegExp(`\\b${ACTION_VERB}\\b(?:\\s+${BRIDGE_WORD}){0,4}\\s+(?:${nounPattern})\\b`, 'i');
+  if (directVerb.test(text)) return true;
+  const asOrInto = new RegExp(`\\b(?:as|into)\\s+(?:an?\\s+)?(?:${BRIDGE_WORD}\\s+){0,2}(?:${nounPattern})\\b`, 'i');
+  if (asOrInto.test(text)) return true;
+  const targetPrep = new RegExp(`\\b${TARGET_VERB}\\b[^.!?;:\\n]{0,40}\\b(?:to|into|as)\\s+(?:an?\\s+)?(?:${BRIDGE_WORD}\\s+){0,2}(?:${nounPattern})\\b`, 'i');
+  if (targetPrep.test(text)) return true;
+  const inFormat = new RegExp(`\\bin\\s+(?:${nounPattern})\\s+format\\b`, 'i');
+  return inFormat.test(text);
+}
+
+/** Which deliverable a user request explicitly asks to create, if any — the fallback trigger. */
 export function requestedArtifactKind(objective: string): GeneratedArtifactKind | null {
   const text = objective.toLowerCase();
-  if (/\b(video|mp4|webm|movie|animation|animated|reel|clip|screencast)\b/.test(text)) return 'video';
-  if (/\b(presentation|slides?|slide deck|deck|powerpoint|pptx?|keynote)\b/.test(text)) return 'presentation';
-  if (/\b(pdf)\b|\.pdf\b/.test(text)) return 'pdf';
-  if (/\bmarkdown (file|document|doc)\b|\b(an?|as|in) \.?md\b|\.md\b|\bmd file\b/.test(text)) return 'markdown';
-  if (/\b(word|docx?|document|doc|memo|letter|report|resume|cv|essay|write[- ]?up)\b/.test(text)
-    && /\b(create|make|generate|write|draft|prepare|give|send|export|produce|build|as|in)\b/.test(text)) return 'document';
+  if (requestsKind(text, 'video|mp4|webm|movie|animation|animated\\s+(?:video|clip|explainer)|reel|clip|screencast|[\\w.-]+\\.(?:mp4|webm|mov)')) return 'video';
+  if (requestsKind(text, 'presentation|slides?|slide\\s+deck|deck|powerpoint|pptx?|keynote|[\\w.-]+\\.pptx?')) return 'presentation';
+  if (requestsKind(text, 'pdf(?:\\s+file|\\s+document)?|[\\w.-]+\\.pdf')) return 'pdf';
+  if (requestsKind(text, 'markdown\\s+(?:file|document|doc)|md\\s+file|\\.?md|[\\w.-]+\\.md')) return 'markdown';
+  if (requestsKind(text, 'word(?:\\s+doc(?:ument)?)?|docx?|document|doc|memo|letter|report|resume|cv|essay|write[- ]?up|[\\w.-]+\\.docx?')) return 'document';
   return null;
 }
 

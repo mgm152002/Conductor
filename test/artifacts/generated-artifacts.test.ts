@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  GeneratedArtifactSpecSchema, hasArtifactBlock, parseArtifactSpec, requestedArtifactKind, splitArtifactBlocks, synthesizeSpec,
+  GeneratedArtifactSpecSchema, hasArtifactBlock, hasDeliveredFileLink, parseArtifactSpec, requestedArtifactKind, splitArtifactBlocks, synthesizeSpec,
 } from '@shared/generated-artifacts';
 import { generateArtifactFile } from '@main/artifacts/generate-artifact';
 import { fileMimeType, listZipEntries, previewFile } from '@main/artifacts/file-preview';
@@ -248,6 +248,26 @@ describe('generateArtifactFile', () => {
     expect(requestedArtifactKind('give me the plan as a markdown file')).toBe('markdown');
     expect(requestedArtifactKind('write NOTES.md for this')).toBe('markdown');
     expect(requestedArtifactKind('explain markdown tables')).toBeNull();
+  });
+
+  it('ignores prompts that merely reference existing slides, PDFs, videos, or files', () => {
+    expect(requestedArtifactKind('see all the lecture slides, study guide and midterm and give me practice questions')).toBeNull();
+    expect(requestedArtifactKind('read these pdfs and summarize chapter 3')).toBeNull();
+    expect(requestedArtifactKind('summarize README.md')).toBeNull();
+    expect(requestedArtifactKind('write a test for the document parser')).toBeNull();
+    expect(requestedArtifactKind('explain this video clip')).toBeNull();
+    expect(requestedArtifactKind('see all the lecture slides and create a pdf')).toBe('pdf');
+    expect(requestedArtifactKind('make a practice exam pdf from the lecture slides')).toBe('pdf');
+    expect(requestedArtifactKind('turn these notes into slides')).toBe('presentation');
+  });
+
+  it('recognizes Codex file citations and local file links as already delivered files', () => {
+    expect(hasDeliveredFileLink(
+      'Done.\n\n:codex-file-citation{path="/Users/manoj/Desktop/Cmpe272/output/pdf/CMPE-272-Final-Exam-Practice.pdf" purpose="output"}',
+    )).toBe(true);
+    expect(hasDeliveredFileLink('Saved [Practice.pdf](file:///Users/manoj/Desktop/Practice.pdf)')).toBe(true);
+    expect(hasDeliveredFileLink('Saved [Practice.pdf](/Users/manoj/Desktop/Practice.pdf)')).toBe(true);
+    expect(hasDeliveredFileLink('Here is a plain summary with no file.')).toBe(false);
   });
 });
 

@@ -11,7 +11,7 @@ const CREATE_VERB = /\b(?:create|write|generate|produce|make|draft|prepare|expor
 const DELIVERABLE = /\b(?:artifact|document|doc|report|memo|file|attachment|summary file|markdown|pdf|spreadsheet|slide deck|presentation|video|movie|clip)\b/i;
 
 export function requestsArtifact(objective: string): boolean {
-  if (FILE_NAME.test(objective)) return true;
   if (AS_DELIVERABLE.test(objective)) return true;
+  if (FILE_NAME.test(objective) && CREATE_VERB.test(objective)) return true;
   return CREATE_VERB.test(objective) && DELIVERABLE.test(objective);
 }
