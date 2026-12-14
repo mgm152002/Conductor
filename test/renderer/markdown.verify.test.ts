@@ -70,6 +70,45 @@ it('renders partial streaming text without crashing', () => {
   expect(html).toContain('<li');
 });
 
+it('renders backslash-delimited equations in lists and display blocks', () => {
+  const text = String.raw`1. **Burn rate.** \(2\%\div 0.1\%=20\times\).
+2. **Budget used.** \(20\times 2/720=\boxed{5.6\%}\).
+
+The general formula is
+
+\[
+\text{Budget consumed} = \frac{\text{Failed requests}}{\text{Allowed failures}}
+\]
+
+Dollar-delimited math still works: $x^2$.`;
+  const html = renderToStaticMarkup(createElement(Markdown, { text }));
+
+  expect(html.match(/class="katex"/g)).toHaveLength(4);
+  expect(html.match(/class="katex-display"/g)).toHaveLength(1);
+  expect(html.match(/<li\b/g)).toHaveLength(2);
+  expect(html).toContain('<mfrac>');
+});
+
+it('keeps literal delimiters in code and renders a complete streamed equation', () => {
+  const text = [
+    'Inline code: `\\(x\\)`',
+    '```tex',
+    String.raw`\[x\]`,
+    '```',
+    '',
+    String.raw`Escaped: \\(x\\).`,
+    '',
+    String.raw`Answer: \(x^2`,
+  ].join('\n');
+  const partial = renderToStaticMarkup(createElement(Markdown, { text, live: true }));
+  const complete = renderToStaticMarkup(createElement(Markdown, { text: text + String.raw`\)`, live: true }));
+
+  expect(partial).not.toContain('class="katex"');
+  expect(complete.match(/class="katex"/g)).toHaveLength(1);
+  expect(complete).toContain(String.raw`\(x\)`);
+  expect(complete).toContain(String.raw`\[x\]`);
+});
+
 it('splits long markdown into memoizable blocks without breaking code fences, loose lists, or reference links', () => {
   const longPara = 'Alpha paragraph with enough text to cross the block-splitting threshold cleanly. '.repeat(4).trim();
   const codeBlock = '```ts\nconst a = 1;\n\nconst b = 2;\n```';
