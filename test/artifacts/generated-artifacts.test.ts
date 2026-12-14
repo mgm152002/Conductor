@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ARTIFACT_OUTPUT_INSTRUCTION, NATIVE_ARTIFACT_OUTPUT_INSTRUCTION, artifactOutputInstruction,
   GeneratedArtifactSpecSchema, hasArtifactBlock, hasDeliveredFileLink, parseArtifactSpec, requestedArtifactKind, splitArtifactBlocks, synthesizeSpec,
 } from '@shared/generated-artifacts';
+import { promptParts } from '@main/adapters/gated-agent-adapter';
+import { buildObjectiveLaunch } from '@main/adapters/objective-cli-adapter';
 import { generateArtifactFile } from '@main/artifacts/generate-artifact';
 import { fileMimeType, listZipEntries, previewFile } from '@main/artifacts/file-preview';
 
@@ -267,7 +270,29 @@ describe('generateArtifactFile', () => {
     )).toBe(true);
     expect(hasDeliveredFileLink('Saved [Practice.pdf](file:///Users/manoj/Desktop/Practice.pdf)')).toBe(true);
     expect(hasDeliveredFileLink('Saved [Practice.pdf](/Users/manoj/Desktop/Practice.pdf)')).toBe(true);
+    expect(hasDeliveredFileLink('Saved [Final Exam.pdf](<file:///Users/manoj/Desktop/My Folder/Final Exam.pdf>)')).toBe(true);
     expect(hasDeliveredFileLink('Here is a plain summary with no file.')).toBe(false);
+  });
+
+  it('instructs writable CLIs to write files with their own tools and link them, keeping artifact blocks for read-only sessions', () => {
+    expect(artifactOutputInstruction({ canWriteFiles: true })).toBe(NATIVE_ARTIFACT_OUTPUT_INSTRUCTION);
+    expect(artifactOutputInstruction({ canWriteFiles: false })).toBe(ARTIFACT_OUTPUT_INSTRUCTION);
+    expect(artifactOutputInstruction()).toBe(ARTIFACT_OUTPUT_INSTRUCTION);
+
+    const writablePrompt = promptParts({ objective: 'Create a PDF', rootPath: '/tmp/proj', mode: 'assisted_execution' }).header;
+    expect(writablePrompt).toContain('use your own file-writing and command/scripting tools');
+    expect(writablePrompt).toContain('Do NOT emit a fenced ```artifact JSON block');
+
+    const readOnlyPrompt = promptParts({ objective: 'Create a PDF', rootPath: '/tmp/proj', mode: 'read_only' }).header;
+    expect(readOnlyPrompt).toContain('End your reply with one fenced code block with language "artifact"');
+
+    const chatPrompt = promptParts({ objective: 'Create a PDF', rootPath: '/tmp/chat', mode: 'assisted_execution', conversationOnly: true }).header;
+    expect(chatPrompt).toContain('End your reply with one fenced code block with language "artifact"');
+
+    const codexWork = buildObjectiveLaunch('codex', { objective: 'Create a PDF', rootPath: '/tmp/proj', mode: 'trusted_automation' });
+    expect(codexWork.stdin).toContain('use your own file-writing and command/scripting tools');
+    const codexReadOnly = buildObjectiveLaunch('codex', { objective: 'Create a PDF', rootPath: '/tmp/proj', mode: 'read_only' });
+    expect(codexReadOnly.stdin).toContain('End your reply with one fenced code block with language "artifact"');
   });
 });
 

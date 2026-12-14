@@ -141,10 +141,12 @@ const Turn = memo(function Turn({ task, isLatest, onDetails, onLoaded, previousR
   const replyText = items.filter((item) => item.kind === 'assistant').map((item) => item.text).join('\n\n').trim();
   const requestedKind = requestedArtifactKind(task.objective);
   const hasDeliveredFiles = details?.artifacts.some((artifact) => artifact.delivered === true) ?? false;
+  const hasFileLink = hasDeliveredFileLink(replyText);
   // A generated file is already in the chat when the agent emitted an
-  // artifact block, delivered real files, or when the fallback below builds one from plain text.
+  // artifact block, delivered real files, linked a file it wrote on disk,
+  // or when the fallback below builds one from plain text.
   // The backend's stored output copy ("Document") would only duplicate it.
-  const generatedInChat = !live && replyText !== '' && (hasArtifactBlock(replyText) || hasDeliveredFiles || (requestedKind !== null && !hasDeliveredFileLink(replyText)));
+  const generatedInChat = !live && replyText !== '' && (hasArtifactBlock(replyText) || hasDeliveredFiles || hasFileLink || requestedKind !== null);
   const handleEdit = useMemo(() => (onEdit !== undefined ? () => { onEdit(task.id); } : undefined), [onEdit, task.id]);
   const handleFork = useMemo(
     () => (onFork !== undefined ? () => { onFork(task.id); } : undefined),
@@ -158,7 +160,7 @@ const Turn = memo(function Turn({ task, isLatest, onDetails, onLoaded, previousR
     <section id={"turn-"+task.id} data-turn={task.id} aria-label={`Message: ${task.objective.slice(0, 60)}`} className="group/turn flex flex-col gap-5">
       {error !== null ? <Alert action={<Button size="xs" variant="ghost" onClick={refresh}>Retry details</Button>}>{error}</Alert> : null}
       <MessagesTimeline taskId={task.id} items={items} live={live} onEdit={handleEdit} editor={editor} />
-      {!live && replyText !== '' && requestedKind !== null && !hasArtifactBlock(replyText) && !hasDeliveredFileLink(replyText) && !hasDeliveredFiles
+      {!live && replyText !== '' && requestedKind !== null && !hasArtifactBlock(replyText) && !hasFileLink && !hasDeliveredFiles
         ? <GeneratedArtifact spec={synthesizeSpec(requestedKind, task.objective, replyText)} />
         : null}
       {/* Files the agent handed back on purpose always show; the stored copy
