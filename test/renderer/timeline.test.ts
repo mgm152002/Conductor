@@ -125,6 +125,22 @@ describe('chat timeline', () => {
     expect(replies[0]).toMatchObject({ text: 'Here is what I found' });
   });
 
+  it.each([
+    ['completed', 'Sandbox ready', 'success'],
+    ['failed', 'The sandbox could not start: Docker is unavailable', 'error'],
+  ])('settles the sandbox startup row after intervening agent activity (%s)', (status, message, tone) => {
+    const key = 'sandbox-start:step-1';
+    const items = buildTimeline(task, details([
+      log({ message: 'Starting the sandbox', kind: 'tool', key, status: 'running', source: 'Sandbox Tester' }),
+      streamLog({ message: 'I’ll check disk usage.', kind: 'reply', status: 'running' }),
+      streamLog({ message: 'Checking sandbox status', kind: 'tool', key: 'call-1', status: 'completed' }),
+      log({ message, kind: 'tool', key, status, source: 'Sandbox Tester' }),
+    ]));
+    expect(items.map((item) => item.kind)).toEqual(['user', 'work', 'assistant', 'work']);
+    const entries = items.flatMap((item) => item.kind === 'work' ? item.entries : []);
+    expect(entries.filter((entry) => entry.key === key)).toMatchObject([{ label: message, tone }]);
+  });
+
   it('keeps ACP prose segments in place around tool calls instead of collapsing them into one reply', () => {
     const items = buildTimeline(task, details([
       log({ message: 'First I will inspect the code.', kind: 'reply', key: 'acp:reply', status: 'running', source: 'OpenCode' }),
@@ -327,6 +343,7 @@ describe('tool call loading labels', () => {
     expect(formatWorkLabel({ icon: 'search', label: 'Search WorkingIndicator', tone: 'running' })).toEqual({ verb: 'Searching', subject: 'WorkingIndicator' });
     expect(formatWorkLabel({ icon: 'file', label: 'Edit timeline.ts', tone: 'running' })).toEqual({ verb: 'Editing', subject: 'timeline.ts' });
     expect(formatWorkLabel({ icon: 'tool', label: 'Called github.get_issue', tone: 'running' })).toEqual({ verb: 'Calling', subject: 'github.get_issue' });
+    expect(formatWorkLabel({ icon: 'tool', label: 'Starting the sandbox', tone: 'running' })).toEqual({ verb: 'Starting', subject: 'the sandbox' });
     expect(formatWorkLabel({ icon: 'thinking', label: 'Discovery reveals the helper.', tone: 'neutral' })).toEqual({ subject: 'Discovery reveals the helper.' });
   });
 

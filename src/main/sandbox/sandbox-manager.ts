@@ -439,6 +439,11 @@ export class SandboxManager {
     return run?.state === 'ready' ? run.endpoint : undefined;
   }
 
+  /** Lifecycle state of one sandbox, without contacting Docker or starting it. */
+  state(agentId: string): SandboxRun['state'] | 'stopped' {
+    return this.running.get(agentId)?.state ?? 'stopped';
+  }
+
   /** The task stopped using the sandbox; stop it once idle for a while. */
   /** Docker volumes holding sandbox data: the shared one, each agent's workspace, and the legacy one. */
   async dataVolumes(): Promise<string[]> {

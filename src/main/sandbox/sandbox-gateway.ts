@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import type { SandboxApprovalPolicy, SandboxToolGroup } from '@shared/sandbox-agents';
+import type { SandboxApprovalPolicy, SandboxRun, SandboxToolGroup } from '@shared/sandbox-agents';
 import { MAX_ATTACHMENTS_PER_MESSAGE } from '@shared/attachments';
 import type { GateRequest } from '../adapters/tool-gate';
 import type { ToolApprovalDecision } from '../adapters/tool-gate';
@@ -30,6 +30,18 @@ const KEEPALIVE_MS = 15_000;
 const MAX_RESULT_CHARS = 2_000_000;
 
 export interface GatewayTool { name: string; description?: string; inputSchema: Json }
+
+export interface SandboxAvailability {
+  state: SandboxRun['state'] | 'stopped' | 'failed' | 'disabled';
+  message: string;
+}
+
+export const SANDBOX_STATUS_TOOL = 'sandbox_status';
+const SANDBOX_STATUS: GatewayTool = {
+  name: SANDBOX_STATUS_TOOL,
+  description: 'Check whether this run’s sandbox is stopped, starting, ready, stopping, failed, or disabled. The check returns immediately and works independently of sandbox startup.',
+  inputSchema: { type: 'object', properties: {} },
+};
 
 // Tool names as the AIO Sandbox 1.11 MCP hub reports them (checked against a
 // live container): browser_* (navigate, click, form_input_fill, screenshot,
@@ -194,6 +206,7 @@ export function isLookOnly(name: string, args: Json = {}): boolean {
 
 export interface GatewaySessionConfig {
   sandbox: () => Promise<SandboxEndpoint>;
+  sandboxStatus?: () => SandboxAvailability;
   tools: readonly SandboxToolGroup[];
   approval: SandboxApprovalPolicy;
   /** Conductor's gate for this run (permission profile + approval panel). */
@@ -422,6 +435,7 @@ export class SandboxGateway {
     const out = upstream.filter((tool) => allowedTool(tool.name, allowed));
     // Handing files back and locking the shared folder need a sandbox.
     const sandbox = session.config.noSandbox !== true;
+    if (session.config.sandboxStatus !== undefined) out.push(SANDBOX_STATUS);
     if (sandbox && session.config.returnFile !== undefined) out.push(RETURN_FILE);
     if (sandbox && session.config.exportFile !== undefined) out.push(EXPORT_FILE);
     if (sandbox && session.config.lockOwner !== undefined) out.push(...LOCK_TOOLS);
@@ -479,6 +493,10 @@ export class SandboxGateway {
 
   /** Approve (or not) and forward one tool call. */
   async call(session: Session, name: string, args: Json, signal: AbortSignal): Promise<Json> {
+    if (name === SANDBOX_STATUS_TOOL && session.config.sandboxStatus !== undefined) {
+      const status = session.config.sandboxStatus();
+      return { content: [{ type: 'text', text: `${status.state}: ${status.message}` }], structuredContent: status };
+    }
     // Memory and email live outside the sandbox: they work even when it can't start.
     const outside = (session.config.memory !== undefined && (name === MEMORY_SAVE_TOOL || name === MEMORY_SEARCH_TOOL || name === MEMORY_FORGET_TOOL))
       || (session.config.mail !== undefined && (name === EMAIL_SEND_TOOL || name === EMAIL_INBOX_TOOL || name === EMAIL_READ_TOOL))
