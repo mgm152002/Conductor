@@ -51,7 +51,11 @@ export function registerDesk(services:AppServices,getWindows:()=>BrowserWindow[]
   };
   router.handle('desk.screenshot',DESK['desk.screenshot'],async(e,i)=>{
     check(e);
-    return services.screenshots.read(i,'taskId' in i&&i.taskId?(await context(e,i.taskId)).root:undefined);
+    let root:string|undefined;
+    if('taskId' in i&&i.taskId){
+      try{root=(await context(e,i.taskId)).root;}catch{/* Absolute paths under allowed roots do not require a task checkout. */}
+    }
+    return services.screenshots.read(i,root);
   },local);
   router.handle('desk.sessions',DESK['desk.sessions'],e=>check(e).tools.history.recent(),local);
   router.handle('desk.transcript',DESK['desk.transcript'],(e,i)=>check(e).tools.history.read(i.id),local);

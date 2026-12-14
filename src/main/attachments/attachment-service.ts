@@ -251,7 +251,7 @@ export class AttachmentService {
       // images. Interactive previews deliberately remain fast and do not OCR.
       const row = this.row(item.id);
       const bytes = this.storage.get(row.blob_id);
-      const preview = item.kind==='media'?undefined:await formatDocument(bytes, summary(row), { recognizeImages: true });
+      const preview = item.kind==='media'?undefined:await formatDocument(bytes, summary(row), { recognizeImages: true, renderPdfPages: false });
       // Recheck the owner after asynchronous conversion (deletion may have occurred).
       if (!this.list(owner).some((entry) => entry.id === item.id)) throw new Error('Attachment owner no longer exists.');
       const path = join(directory, `${item.id}-${randomUUID()}-${copyName(item.name)}`);

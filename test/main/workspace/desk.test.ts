@@ -1,7 +1,7 @@
 import { afterEach,beforeEach,describe,it,expect } from 'vitest';
 import { mkdtemp,rm,readFile,writeFile,symlink,stat } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { homedir,tmpdir } from 'node:os';
+import { join,relative,resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { loadDocument,saveDocument,listFiles,within } from '@main/desk/files';
 import { repository } from '@main/desk/git';
@@ -110,9 +110,19 @@ describe('desktop integration boundaries',()=>{
     expect(new Screenshots(folder).read({hash})).toBe('data:image/png;base64,'+data);
     await writeFile(join(root,'result.png'),bytes);
     expect(store.capture([],root,'result.png')).toEqual(result);
+    expect(store.read({path:join(root,'result.png')})).toBe('data:image/png;base64,'+data);
+    expect(store.read({path:'file://'+join(root,'result.png')})).toBe('data:image/png;base64,'+data);
+    expect(store.read({path:join(root,'result.png')},join(root,'nonexistent-root'))).toBe('data:image/png;base64,'+data);
+    const repoIcon=resolve('assets/brand/icon-256.png');
+    const relHome=relative(homedir(),repoIcon);
+    if(!relHome.startsWith('..')){
+      expect(store.read({path:repoIcon},root)).toBe('data:image/png;base64,'+data);
+      expect(store.read({path:'~/'+relHome},root)).toBe('data:image/png;base64,'+data);
+    }
     expect(store.capture([{type:'image',data:'not an image'}])).toEqual({});
     expect(()=>store.read({hash:'../../etc/passwd'})).toThrow();
     expect(()=>store.read({path:'result.ts'},root)).toThrow();
+    expect(()=>store.read({path:'/etc/passwd.png'})).toThrow();
     expect(DESK['desk.screenshot'].safeParse({hash:'../../etc/passwd'}).success).toBe(false);
   });
   it('imports visible conversation turns, excluding secrets, reasoning and tool results',async()=>{

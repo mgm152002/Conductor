@@ -26,6 +26,7 @@ function Picture({shot,taskId,open,single}:{shot:Shot;taskId?:string|undefined;o
  const {name,path,hash,artifactId}=shot;
  useEffect(()=>{
     let current=true;
+    fail(false);show('');
     const target=button.current!;
     const observer=new IntersectionObserver(entries=>{
       if(!entries.some(e=>e.isIntersecting))return;

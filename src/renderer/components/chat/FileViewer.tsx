@@ -69,6 +69,8 @@ function PdfPages({ preview }: { preview: PdfAttachmentPreview }): React.JSX.Ele
             key={page.pageNumber}
             src={page.dataUrl}
             alt={`Page ${page.pageNumber}`}
+            loading="lazy"
+            decoding="async"
             className="mx-auto block h-auto max-w-none rounded-sm bg-white shadow-sm ring-1 ring-black/5"
             style={{ width: `${Math.round(zoom * 100)}%` }}
           />
@@ -248,7 +250,13 @@ export function FilePreviewBody({ preview, fileName, contents = new Map(), onDow
       ) : null}
       {preview.format === 'archive' ? <ArchiveListing preview={preview} contents={contents} /> : null}
       {preview.format === 'unsupported' ? fallback(preview.message || 'This file cannot be shown here. Download it to open it in another app.') : null}
-      {preview.truncated && preview.format !== 'archive' ? <p role="status" className="text-2xs text-muted-foreground">Only part of this file is shown.{onDownload !== undefined ? ' Download it for the whole thing.' : ''}</p> : null}
+      {preview.format === 'pdf'
+        ? (preview.pages.length < preview.pageCount
+          ? <p role="status" className="text-2xs text-muted-foreground">Showing {preview.pages.length} of {preview.pageCount} pages.{onDownload !== undefined ? ' Download it for the whole thing.' : ''}</p>
+          : null)
+        : (preview.truncated && preview.format !== 'archive'
+          ? <p role="status" className="text-2xs text-muted-foreground">Only part of this file is shown.{onDownload !== undefined ? ' Download it for the whole thing.' : ''}</p>
+          : null)}
     </div>
   );
 }

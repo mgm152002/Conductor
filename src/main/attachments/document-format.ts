@@ -189,7 +189,7 @@ function describeArchive(bytes: Buffer): string | undefined {
 }
 
 /** Accept bytes from the trusted attachment service, never a renderer-supplied path. */
-export async function formatDocument(bytes: Uint8Array, attachment: AttachmentSummary, options: { recognizeImages?: boolean; previewImages?: string[] } = {}): Promise<AttachmentPreview> {
+export async function formatDocument(bytes: Uint8Array, attachment: AttachmentSummary, options: { recognizeImages?: boolean; previewImages?: string[]; renderPdfPages?: boolean } = {}): Promise<AttachmentPreview> {
   const fail = (reason: AttachmentPreviewFailure, message: string): AttachmentPreview =>
     ({ attachment, format: 'unsupported', truncated: false, reason, message });
   if (!bytes.byteLength) return fail('empty', 'The file is empty.');
@@ -233,7 +233,7 @@ export async function formatDocument(bytes: Uint8Array, attachment: AttachmentSu
         return textPreview(htmlToSafeMarkdown(html), 'markdown');
       }
       case 'pdf': {
-        const native = await formatPdfWithMacos(buffer);
+        const native = await formatPdfWithMacos(buffer, undefined, options.renderPdfPages === false ? { renderPages: false } : {});
         if (native !== null) return { attachment, format: 'pdf', ...native };
         const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
         const loading = getDocument({ data: new Uint8Array(buffer), useSystemFonts: false, useWorkerFetch: false });

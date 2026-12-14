@@ -69,8 +69,8 @@ export const MAX_ATTACHMENT_EXTRACTED_CHARS = 40_000;
 /** Bounded pages rendered from a PDF; later pages are reported as truncated. */
 export const MAX_ATTACHMENT_PDF_PAGES = 100;
 
-/** Visual page previews are capped independently from text extraction. */
-export const MAX_ATTACHMENT_PDF_RENDERED_PAGES = 12;
+/** Visual page previews cover every bounded PDF page so long PDFs do not drop to raw text. */
+export const MAX_ATTACHMENT_PDF_RENDERED_PAGES = MAX_ATTACHMENT_PDF_PAGES;
 
 /** OCR is intentionally bounded because Vision work is CPU intensive. */
 export const MAX_ATTACHMENT_OCR_PAGES = 20;

@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {closeSync,constants,existsSync,fstatSync,mkdirSync,openSync,readFileSync,readdirSync,realpathSync,statSync,unlinkSync,writeFileSync} from 'node:fs';
 import {join,resolve,sep} from 'node:path';
-import {tmpdir} from 'node:os';
+import {homedir,tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 
 const limit=12*1024*1024;
@@ -23,12 +23,21 @@ function readImage(path:string){
    if(data.length<=limit&&mime(data))return data;
  }finally{closeSync(fd);}
 }
+function withinDir(real:string,dir:string|undefined):boolean{
+ if(!dir)return false;
+ try{
+   const base=realpathSync(dir);
+   return real===base||real.startsWith(base.endsWith(sep)?base:base+sep);
+ }catch{return false;}
+}
 function localImage(root:string|undefined,path:string){
  if(!/\.(?:jpe?g|png|webp|gif)$/i.test(path))return;
- const absolute=path.startsWith('file://')?fileURLToPath(path):path;
+ let absolute=path.startsWith('file://')?fileURLToPath(path):path;
+ if(absolute.startsWith('~/'))absolute=join(homedir(),absolute.slice(2));
  if(!root&&!absolute.startsWith('/'))return;
- const real=realpathSync(resolve(root??'/',absolute));
- if(![root,tmpdir(),'/tmp'].some(dir=>dir&&real.startsWith(realpathSync(dir)+sep)))return;
+ let real:string;
+ try{real=realpathSync(resolve(root??'/',absolute));}catch{return;}
+ if(![root,homedir(),tmpdir(),'/tmp','/private/tmp','/private/var/folders'].some(dir=>withinDir(real,dir)))return;
  return readImage(real);
 }
 const object=(v:unknown)=>v&&typeof v==='object'?v as Record<string,unknown>:undefined;

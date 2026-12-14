@@ -28,11 +28,12 @@ export function PdfPreview({ preview }: { preview: PdfAttachmentPreview }): Reac
   const [pageNumber, setPageNumber] = useState(1);
   const [zoom, setZoom] = useState(1);
   const [view, setView] = useState<'rendered' | 'text'>(() => preview.pages[0]?.dataUrl ? 'rendered' : 'text');
+  const maxPage = preview.pages.length > 0 ? Math.min(preview.pageCount, preview.pages.length) : preview.pageCount;
   const page = preview.pages.find((entry) => entry.pageNumber === pageNumber) ?? preview.pages[0];
   const visualAvailable = page?.dataUrl?.startsWith('data:image/') === true;
   const displayedView = visualAvailable ? view : 'text';
   const changePage = (delta: number): void => {
-    const next = boundedPdfPage(pageNumber, preview.pageCount, delta);
+    const next = boundedPdfPage(pageNumber, maxPage, delta);
     setPageNumber(next);
     const nextPage = preview.pages.find((entry) => entry.pageNumber === next);
     if (!nextPage?.dataUrl?.startsWith('data:image/')) setView('text');
@@ -42,7 +43,7 @@ export function PdfPreview({ preview }: { preview: PdfAttachmentPreview }): Reac
       <div className="flex items-center gap-1" aria-label="PDF page navigation">
         <Button size="xs" variant="ghost" aria-label="Previous page" disabled={pageNumber <= 1} onClick={() => changePage(-1)}>Previous</Button>
         <output className="min-w-20 text-center text-xs text-muted-foreground" aria-live="polite">Page {pageNumber} of {preview.pageCount}</output>
-        <Button size="xs" variant="ghost" aria-label="Next page" disabled={pageNumber >= preview.pageCount} onClick={() => changePage(1)}>Next</Button>
+        <Button size="xs" variant="ghost" aria-label="Next page" disabled={pageNumber >= maxPage} onClick={() => changePage(1)}>Next</Button>
       </div>
       <div className="flex items-center gap-1" aria-label="PDF zoom controls">
         <Button size="xs" variant="ghost" aria-label="Zoom out" disabled={zoom <= MIN_PDF_ZOOM} onClick={() => setZoom(value => boundedPdfZoom(value, -PDF_ZOOM_STEP))}>−</Button>
@@ -90,7 +91,9 @@ export function AttachmentPreviewDialog({ attachment, onClose }: AttachmentPrevi
       {preview?.format === 'text' && <pre className="whitespace-pre-wrap break-words text-sm">{preview.text || 'No text was found in this file.'}</pre>}
       {preview?.format === 'pdf' && <PdfPreview preview={preview} />}
       {preview?.format === 'unsupported' && <Alert tone="warning">{preview.message || 'A preview is not available for this file type.'}</Alert>}
-      {preview?.truncated && <p role="status" className="mt-4 rounded-lg border border-border p-3 text-xs text-muted-foreground">Preview truncated: only part of this document is shown.</p>}
+      {preview?.format === 'pdf'
+        ? (preview.pages.length < preview.pageCount && <p role="status" className="mt-4 rounded-lg border border-border p-3 text-xs text-muted-foreground">Preview truncated: showing {preview.pages.length} of {preview.pageCount} pages.</p>)
+        : (preview?.truncated && <p role="status" className="mt-4 rounded-lg border border-border p-3 text-xs text-muted-foreground">Preview truncated: only part of this document is shown.</p>)}
     </div>
   </Dialog>;
 }

@@ -25,6 +25,12 @@ export interface NativeVisionInvocation {
   directory: string;
   inputPath: string;
   manifestPath: string;
+  renderPages?: boolean;
+}
+
+export interface NativePdfOptions {
+  /** Render visual page images (default true). Set false for text-only agent extraction. */
+  renderPages?: boolean;
 }
 
 export type NativeVisionRunner = (invocation: NativeVisionInvocation) => Promise<void>;
@@ -43,16 +49,26 @@ function writeJson(path, value) {
   $(JSON.stringify(value)).writeToFileAtomicallyEncodingError(path, true, $.NSUTF8StringEncoding, null);
 }
 
-function render(page, path) {
+function render(page, outputDir, baseName, maxWidth, maxHeight) {
   var bounds = page.boundsForBox(0);
   var ratio = Number(bounds.size.width) / Math.max(1, Number(bounds.size.height));
-  var height = 1800;
+  var height = maxHeight;
   var width = Math.max(1, Math.round(height * ratio));
-  if (width > 1400) { height = Math.max(1, Math.round(height * 1400 / width)); width = 1400; }
+  if (width > maxWidth) { height = Math.max(1, Math.round(height * maxWidth / width)); width = maxWidth; }
   var image = page.thumbnailOfSizeForBox($.NSMakeSize(width, height), 0);
   var rep = $.NSBitmapImageRep.imageRepWithData(image.TIFFRepresentation);
   var data = rep.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $({}));
-  if (!data.writeToFileAtomically(path, true)) throw new Error('Could not render PDF page');
+  var fileName = baseName + '.png';
+  if (Number(data.length) > 400000) {
+    var jpegProps = $.NSDictionary.dictionaryWithObjectForKey($.NSNumber.numberWithDouble(0.82), $.NSImageCompressionFactor);
+    var jpeg = rep.representationUsingTypeProperties($.NSBitmapImageFileTypeJPEG, jpegProps);
+    if (jpeg && Number(jpeg.length) < Number(data.length)) {
+      data = jpeg;
+      fileName = baseName + '.jpg';
+    }
+  }
+  if (!data.writeToFileAtomically(outputDir + '/' + fileName, true)) throw new Error('Could not render PDF page');
+  return fileName;
 }
 
 function recognize(path) {
@@ -74,6 +90,7 @@ var mode = value('CONDUCTOR_VISION_MODE');
 var input = value('CONDUCTOR_VISION_INPUT');
 var output = value('CONDUCTOR_VISION_OUTPUT');
 var manifest = value('CONDUCTOR_VISION_MANIFEST');
+var renderPages = value('CONDUCTOR_VISION_RENDER_PAGES') !== '0';
 try {
   if (mode === 'image') {
     writeJson(manifest, { text: recognize(input) });
@@ -82,18 +99,19 @@ try {
     if (!document) throw new Error('Could not open PDF');
     var pageCount = Number(document.pageCount);
     var limit = Math.min(pageCount, ${MAX_ATTACHMENT_PDF_PAGES});
+    var maxWidth = limit > 60 ? 960 : limit > 25 ? 1100 : 1400;
+    var maxHeight = limit > 60 ? 1240 : limit > 25 ? 1400 : 1800;
     var pages = [];
     var usedOcr = false;
     for (var index = 0; index < limit; index++) {
       var page = document.pageAtIndex(index);
       if (!page) continue;
       var text = ObjC.unwrap(page.string || '').trim();
-      var needsVisual = index < ${MAX_ATTACHMENT_PDF_RENDERED_PAGES};
+      var needsVisual = renderPages && index < ${MAX_ATTACHMENT_PDF_RENDERED_PAGES};
       var needsOcr = !text && index < ${MAX_ATTACHMENT_OCR_PAGES};
       var imageFile = null;
       if (needsVisual || needsOcr) {
-        imageFile = 'page-' + (index + 1) + '.png';
-        render(page, output + '/' + imageFile);
+        imageFile = render(page, output, 'page-' + (index + 1), maxWidth, maxHeight);
       }
       if (needsOcr && imageFile) { text = recognize(output + '/' + imageFile); usedOcr = true; }
       var item = { pageNumber: index + 1, text: text };
@@ -111,13 +129,14 @@ try {
 const defaultRunner: NativeVisionRunner = (invocation) => new Promise((resolve, reject) => {
   execFile('/usr/bin/osascript', ['-l', 'JavaScript', '-e', JXA_SOURCE], {
     timeout: NATIVE_TIMEOUT_MS,
-    maxBuffer: 64 * 1024,
+    maxBuffer: 4 * 1024 * 1024,
     env: {
       ...process.env,
       CONDUCTOR_VISION_MODE: invocation.mode,
       CONDUCTOR_VISION_INPUT: invocation.inputPath,
       CONDUCTOR_VISION_OUTPUT: invocation.directory,
       CONDUCTOR_VISION_MANIFEST: invocation.manifestPath,
+      CONDUCTOR_VISION_RENDER_PAGES: invocation.renderPages === false ? '0' : '1',
     },
   }, (error) => { if (error) reject(error); else resolve(); });
 });
@@ -127,13 +146,14 @@ async function withNativeFiles<T>(
   bytes: Uint8Array,
   runner: NativeVisionRunner,
   read: (directory: string, manifest: unknown) => Promise<T>,
+  renderPages?: boolean,
 ): Promise<T | null> {
   const directory = await mkdtemp(join(tmpdir(), 'conductor-native-preview-'));
   const inputPath = join(directory, mode === 'pdf' ? 'source.pdf' : 'source-image');
   const manifestPath = join(directory, 'manifest.json');
   try {
     await writeFile(inputPath, bytes, { mode: 0o600 });
-    await runner({ mode, directory, inputPath, manifestPath });
+    await runner({ mode, directory, inputPath, manifestPath, ...(renderPages !== undefined ? { renderPages } : {}) });
     const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as unknown;
     return await read(directory, manifest);
   } catch {
@@ -151,7 +171,12 @@ function safeText(value: unknown): string {
   return typeof value === 'string' ? redact(value) as string : '';
 }
 
-export async function formatPdfWithMacos(bytes: Uint8Array, runner: NativeVisionRunner = defaultRunner): Promise<NativePdfResult | null> {
+export async function formatPdfWithMacos(
+  bytes: Uint8Array,
+  runner: NativeVisionRunner = defaultRunner,
+  options: NativePdfOptions = {},
+): Promise<NativePdfResult | null> {
+  const renderPages = options.renderPages !== false;
   return withNativeFiles('pdf', bytes, runner, async (directory, raw) => {
     const manifest = record(raw);
     if (!manifest || manifest['error'] !== undefined || !Number.isInteger(manifest['pageCount']) || !Array.isArray(manifest['pages'])) throw new Error('Invalid native PDF result');
@@ -169,16 +194,21 @@ export async function formatPdfWithMacos(bytes: Uint8Array, runner: NativeVision
       remaining -= text.length;
       const imageFile = typeof page['imageFile'] === 'string' ? basename(page['imageFile']) : undefined;
       let dataUrl: string | undefined;
-      if (imageFile && /^page-[1-9]\d*\.png$/.test(imageFile)) {
+      if (imageFile && /^page-[1-9]\d*\.(png|jpe?g)$/.test(imageFile)) {
         const image = await readFile(join(directory, imageFile));
-        if (image.byteLength <= MAX_PAGE_IMAGE_BYTES) dataUrl = `data:image/png;base64,${image.toString('base64')}`;
+        const mimeType = imageFile.endsWith('.png') ? 'image/png' : 'image/jpeg';
+        if (image.byteLength <= MAX_PAGE_IMAGE_BYTES) dataUrl = `data:${mimeType};base64,${image.toString('base64')}`;
+      }
+      if (remaining === 0 && !dataUrl && !renderPages && text.length === 0) {
+        truncated ||= pages.length < pageCount;
+        break;
       }
       pages.push({ pageNumber: page['pageNumber'] as number, text, ...(dataUrl ? { dataUrl } : {}) });
-      if (remaining === 0) { truncated ||= pages.length < pageCount; break; }
+      if (remaining === 0 && !renderPages) { truncated ||= pages.length < pageCount; break; }
     }
     if (pages.length === 0) throw new Error('Native PDF returned no pages');
     return { pageCount, pages, truncated };
-  });
+  }, renderPages);
 }
 
 export async function recognizeImageWithMacos(bytes: Uint8Array, _mimeType: string, runner: NativeVisionRunner = defaultRunner): Promise<string | undefined> {
