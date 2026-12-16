@@ -19,6 +19,10 @@ export interface BrowserDriver {
   execute(script: string, args?: unknown[], signal?: AbortSignal): Promise<unknown>;
   back(signal?: AbortSignal): Promise<string>;
   upload(selector: string, file: { path: string; name: string }, signal?: AbortSignal): Promise<string>;
+  newTab?(url?: string, signal?: AbortSignal): Promise<string>;
+  listTabs?(signal?: AbortSignal): Promise<string>;
+  switchTab?(tabId: string, signal?: AbortSignal): Promise<string>;
+  closeTab?(tabId?: string, signal?: AbortSignal): Promise<string>;
   close(): Promise<void>;
 }
 
@@ -55,7 +59,11 @@ export function browserTools(kind: BrowserKind, withSecrets = false): Array<{ na
     { name: `${p}_execute_script`, description: 'Run JavaScript in the page and get its return value (use `return …`).', inputSchema: { type: 'object', properties: { script: { type: 'string' } }, required: ['script'], additionalProperties: false } },
     { name: `${p}_upload_file`, description: 'Attach a file to a file field (<input type=file>), e.g. a resume on an application form: one the user attached to this task (by its name), or one in your sandbox (by its full path).', inputSchema: { type: 'object', properties: { selector: sel, file: { type: 'string', description: 'The attached file\'s name, or the full path of a file in your sandbox (e.g. a resume you built there).' } }, required: ['selector', 'file'], additionalProperties: false } },
     { name: `${p}_back`, description: 'Go back one page.', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
-    { name: `${p}_close`, description: 'Close this browser tab when you are done with it; the next call opens a fresh one.', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
+    { name: `${p}_new_tab`, description: 'Open a new browser tab (optionally navigating to a URL) and make it active without disturbing existing tabs. Use this to open Gmail/verification emails while keeping a portal tab open.', inputSchema: { type: 'object', properties: { url: { type: 'string', description: 'Optional full http(s) URL to open in the new tab.' } }, additionalProperties: false } },
+    { name: `${p}_list_tabs`, description: 'List all open browser tabs (including any tabs opened by target="_blank" links) with their tab IDs, URLs, and titles.', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
+    { name: `${p}_switch_tab`, description: 'Switch the active browser tab by its tab ID (from list_tabs or new_tab) without reloading either tab.', inputSchema: { type: 'object', properties: { tabId: { type: 'string', description: 'Tab ID such as "tab-1".' } }, required: ['tabId'], additionalProperties: false } },
+    { name: `${p}_close_tab`, description: 'Close one browser tab (the specified tabId, or the active tab if omitted) and keep other tabs open.', inputSchema: { type: 'object', properties: { tabId: { type: 'string', description: 'Optional tab ID to close; defaults to the active tab.' } }, additionalProperties: false } },
+    { name: `${p}_close`, description: 'Close all browser tabs in this session when you are done; the next call opens a fresh one.', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
   ];
   if (withSecrets) {
     tools.push({ name: `${p}_type_secret`, description: 'Type one of the user\'s saved secrets (a password, say) into a field, by the secret\'s name. You never see the value. Set submit to press Enter afterwards.', inputSchema: { type: 'object', properties: { selector: sel, secret: { type: 'string', description: 'The saved secret\'s name.' }, submit: { type: 'boolean' } }, required: ['selector', 'secret'], additionalProperties: false } });
@@ -117,7 +125,28 @@ export async function callBrowser(
         return text(`Typed the secret "${match}" into ${str(args, 'selector')}.${args['submit'] === true ? ` ${await browser.where(signal)}` : ''}`);
       }
       case 'back': return text(await browser.back(signal));
-      case 'close': await browser.close(); return text('Closed the Chrome tab.');
+      case 'new_tab': {
+        if (browser.newTab === undefined) return { ...text('Multiple tabs are not supported by this browser driver.'), isError: true };
+        const url = str(args, 'url').trim();
+        if (url !== '' && !/^https?:\/\//i.test(url)) return { ...text('Give a full http(s) URL.'), isError: true };
+        return text(await browser.newTab(url || undefined, signal));
+      }
+      case 'list_tabs': {
+        if (browser.listTabs === undefined) return { ...text('Multiple tabs are not supported by this browser driver.'), isError: true };
+        return text(await browser.listTabs(signal));
+      }
+      case 'switch_tab': {
+        if (browser.switchTab === undefined) return { ...text('Multiple tabs are not supported by this browser driver.'), isError: true };
+        const tabId = str(args, 'tabId').trim();
+        if (tabId === '') return { ...text('Give a tabId (from list_tabs).'), isError: true };
+        return text(await browser.switchTab(tabId, signal));
+      }
+      case 'close_tab': {
+        if (browser.closeTab === undefined) return { ...text('Multiple tabs are not supported by this browser driver.'), isError: true };
+        const tabId = str(args, 'tabId').trim();
+        return text(await browser.closeTab(tabId || undefined, signal));
+      }
+      case 'close': await browser.close(); return text('Closed the Chrome browser session.');
       default: return { ...text(`Unknown tool ${name}.`), isError: true };
     }
   } catch (error) {

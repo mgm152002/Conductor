@@ -13,20 +13,40 @@ import type { GateRequest } from '@main/adapters/tool-gate';
 // under test.
 
 function fakeBrowser(): BrowserDriver & { uploads: Array<{ selector: string; path: string }>; closed: boolean } {
-  let page = 'about:blank';
+  const tabs = new Map<string, string>([['tab-1', 'about:blank']]);
+  let active = 'tab-1';
+  let next = 2;
   const browser = {
     uploads: [] as Array<{ selector: string; path: string }>,
     closed: false,
-    navigate: async (url: string) => { page = url; return `${url} — Example Domain`; },
-    where: async () => page,
+    navigate: async (url: string) => { tabs.set(active, url); return `${url} — Example Domain`; },
+    where: async () => tabs.get(active) ?? 'about:blank',
     screenshot: async () => 'iVBORw0KGgo=',
     text: async () => 'page text',
     click: async (selector: string) => `Clicked ${selector}.`,
     type: async (selector: string) => `Typed into ${selector}.`,
     execute: async () => 'value',
-    back: async () => page,
+    back: async () => tabs.get(active) ?? 'about:blank',
     upload: async (selector: string, file: { path: string; name: string }) => { browser.uploads.push({ selector, path: file.path }); return `Attached ${file.name} to ${selector}.`; },
-    close: async () => { browser.closed = true; },
+    newTab: async (url?: string) => {
+      const id = `tab-${next++}`;
+      tabs.set(id, url ?? 'about:blank');
+      active = id;
+      return `Opened ${id}. Now at ${tabs.get(id)}.`;
+    },
+    listTabs: async () => [...tabs.entries()].map(([id, url]) => `- ${id}${id === active ? ' [active]' : ''}: ${url}`).join('\n'),
+    switchTab: async (tabId: string) => {
+      if (!tabs.has(tabId)) throw new Error(`No tab "${tabId}".`);
+      active = tabId;
+      return `Switched to ${tabId}. Now at ${tabs.get(tabId)}.`;
+    },
+    closeTab: async (tabId?: string) => {
+      const target = tabId ?? active;
+      tabs.delete(target);
+      if (active === target) active = [...tabs.keys()].at(-1) ?? '';
+      return `Closed ${target}.`;
+    },
+    close: async () => { browser.closed = true; tabs.clear(); },
   };
   return browser;
 }
@@ -77,10 +97,18 @@ describe('gateway', () => {
     await client.connect(new StreamableHTTPClientTransport(new URL(withChrome.url)));
     const names = (await client.listTools()).tools.map((tool) => tool.name);
     expect(names).toContain('chrome_browser_navigate');
+    expect(names).toContain('chrome_browser_new_tab');
+    expect(names).toContain('chrome_browser_list_tabs');
+    expect(names).toContain('chrome_browser_switch_tab');
+    expect(names).toContain('chrome_browser_close_tab');
     expect(await plain.toolNames().catch(() => [])).not.toContain('chrome_browser_navigate');
 
     expect(text(await client.callTool({ name: 'chrome_browser_navigate', arguments: { url: 'https://example.com/' } }))).toContain('Example Domain');
-    expect(asked).toHaveLength(0); // looking needs no approval
+    expect(text(await client.callTool({ name: 'chrome_browser_new_tab', arguments: { url: 'https://mail.google.com/' } }))).toContain('Opened tab-2.');
+    expect(text(await client.callTool({ name: 'chrome_browser_list_tabs', arguments: {} }))).toContain('tab-2 [active]: https://mail.google.com/');
+    expect(text(await client.callTool({ name: 'chrome_browser_switch_tab', arguments: { tabId: 'tab-1' } }))).toContain('Switched to tab-1.');
+    expect(text(await client.callTool({ name: 'chrome_browser_close_tab', arguments: { tabId: 'tab-2' } }))).toContain('Closed tab-2.');
+    expect(asked).toHaveLength(0); // looking and tab switching need no approval
     await client.callTool({ name: 'chrome_browser_click', arguments: { selector: 'a' } });
     expect(asked.map((request) => request.summary)).toEqual(['Researcher: Chrome: click']);
 

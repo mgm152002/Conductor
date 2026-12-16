@@ -409,35 +409,130 @@ export class DeviceChrome {
 const FIND = '(s)=>s.startsWith("/")||s.startsWith("(")?document.evaluate(s,document,null,9,null).singleNodeValue:document.querySelector(s)';
 const find = (selector: string): string => `(${FIND})(${JSON.stringify(selector)})`;
 
-/** One run's tab (in a window of its own, opened in the background). */
+interface TabEntry { id: string; cdp: Cdp; sessionId: string; targetId: string }
+
+/** One run's browser session (one or more tabs in Chrome, opened in the background). */
 class ChromeTab implements BrowserDriver {
-  private tab: Promise<{ cdp: Cdp; sessionId: string; targetId: string; owner: DeviceChrome }> | undefined;
+  private readonly tabs = new Map<string, TabEntry>();
+  private activeId: string | undefined;
+  private owner: DeviceChrome | undefined;
+  private opening: Promise<TabEntry> | undefined;
+  private nextId = 1;
 
   constructor(private readonly chrome: DeviceChrome) {}
 
-  private async page(signal?: AbortSignal): Promise<{ cdp: Cdp; sessionId: string; targetId: string; owner: DeviceChrome }> {
-    const current = this.tab;
-    if (current !== undefined) {
-      const open = await current.catch(() => undefined);
-      if (open !== undefined && !open.cdp.closed) return open;
-      if (open !== undefined && this.tab === current) { this.tab = undefined; open.owner.release(); }
+  private resetDeadSession(): void {
+    this.tabs.clear();
+    this.activeId = undefined;
+    if (this.owner !== undefined) {
+      const owner = this.owner;
+      this.owner = undefined;
+      owner.release();
     }
-    this.tab ??= (async () => {
-      const { owner, cdp } = await this.chrome.acquireTab();
-      try {
-        const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank', newWindow: true, background: true }, undefined, signal) as { targetId: string };
-        const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true }, undefined, signal) as { sessionId: string };
-        await cdp.send('Page.enable', {}, sessionId);
-        // Pages behave as if focused even though the window stays behind the user's.
-        await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true }, sessionId).catch(() => undefined);
-        return { cdp, sessionId, targetId, owner };
-      } catch (error) {
-        owner.release();
-        throw error;
+  }
+
+  private async attachTarget(cdp: Cdp, targetId: string, signal?: AbortSignal): Promise<TabEntry> {
+    const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true }, undefined, signal) as { sessionId: string };
+    await cdp.send('Page.enable', {}, sessionId);
+    // Pages behave as if focused even though the window stays behind the user's.
+    await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true }, sessionId).catch(() => undefined);
+    const id = `tab-${this.nextId++}`;
+    const entry: TabEntry = { id, cdp, sessionId, targetId };
+    this.tabs.set(id, entry);
+    return entry;
+  }
+
+  private async createTab(newWindow: boolean, signal?: AbortSignal): Promise<TabEntry> {
+    let cdp: Cdp | undefined;
+    for (const existing of this.tabs.values()) {
+      if (!existing.cdp.closed) { cdp = existing.cdp; break; }
+    }
+    let acquiredOwner: DeviceChrome | undefined;
+    if (cdp === undefined) {
+      this.resetDeadSession();
+      const acquired = await this.chrome.acquireTab();
+      acquiredOwner = acquired.owner;
+      this.owner = acquired.owner;
+      cdp = acquired.cdp;
+    }
+    try {
+      const { targetId } = await cdp.send(
+        'Target.createTarget',
+        { url: 'about:blank', ...(newWindow ? { newWindow: true } : {}), background: true },
+        undefined,
+        signal,
+      ) as { targetId: string };
+      const entry = await this.attachTarget(cdp, targetId, signal);
+      this.activeId = entry.id;
+      return entry;
+    } catch (error) {
+      if (acquiredOwner !== undefined && this.tabs.size === 0 && this.owner === acquiredOwner) {
+        this.owner = undefined;
+        acquiredOwner.release();
       }
-    })();
-    this.tab.catch(() => { this.tab = undefined; });
-    return this.tab;
+      throw error;
+    }
+  }
+
+  private async page(signal?: AbortSignal): Promise<TabEntry> {
+    if (this.opening !== undefined) {
+      const opened = await this.opening.catch(() => undefined);
+      if (opened !== undefined && !opened.cdp.closed && this.tabs.has(opened.id)) {
+        return this.activeId !== undefined ? (this.tabs.get(this.activeId) ?? opened) : opened;
+      }
+    }
+    const active = this.activeId !== undefined ? this.tabs.get(this.activeId) : undefined;
+    if (active !== undefined) {
+      if (!active.cdp.closed) return active;
+      this.resetDeadSession();
+    }
+    const pending = this.createTab(true, signal);
+    this.opening = pending;
+    try {
+      return await pending;
+    } finally {
+      if (this.opening === pending) this.opening = undefined;
+    }
+  }
+
+  /** Discover tabs opened by target="_blank"/window.open from any tracked tab, and prune closed ones. */
+  private async syncTargets(signal?: AbortSignal): Promise<void> {
+    let cdp: Cdp | undefined;
+    for (const entry of this.tabs.values()) {
+      if (!entry.cdp.closed) { cdp = entry.cdp; break; }
+    }
+    if (cdp === undefined) {
+      if (this.tabs.size > 0) this.resetDeadSession();
+      return;
+    }
+    const res = await cdp.send('Target.getTargets', {}, undefined, signal).catch(() => undefined) as
+      | { targetInfos?: Array<{ targetId?: string; type?: string; openerId?: string }> }
+      | undefined;
+    const infos = res?.targetInfos;
+    if (!Array.isArray(infos)) return;
+
+    const liveIds = new Set(infos.map((info) => info.targetId).filter((id): id is string => typeof id === 'string'));
+    for (const [id, entry] of [...this.tabs.entries()]) {
+      if (!liveIds.has(entry.targetId)) this.tabs.delete(id);
+    }
+
+    const trackedTargets = new Set([...this.tabs.values()].map((entry) => entry.targetId));
+    for (const info of infos) {
+      if (info.type !== 'page' || typeof info.targetId !== 'string' || trackedTargets.has(info.targetId)) continue;
+      if (typeof info.openerId === 'string' && trackedTargets.has(info.openerId)) {
+        const attached = await this.attachTarget(cdp, info.targetId, signal).catch(() => undefined);
+        if (attached !== undefined) trackedTargets.add(info.targetId);
+      }
+    }
+
+    if (this.activeId !== undefined && !this.tabs.has(this.activeId)) {
+      this.activeId = [...this.tabs.keys()].at(-1);
+    }
+    if (this.tabs.size === 0 && this.owner !== undefined) {
+      const owner = this.owner;
+      this.owner = undefined;
+      owner.release();
+    }
   }
 
   private async send(method: string, params: Json, signal?: AbortSignal): Promise<Json> {
@@ -445,10 +540,14 @@ class ChromeTab implements BrowserDriver {
     return cdp.send(method, params, sessionId, signal);
   }
 
-  private async eval(expression: string, signal?: AbortSignal): Promise<unknown> {
-    const out = await this.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true, userGesture: true }, signal) as { result?: { value?: unknown }; exceptionDetails?: { text?: string; exception?: { description?: string } } };
+  private async evalIn(entry: TabEntry, expression: string, signal?: AbortSignal): Promise<unknown> {
+    const out = await entry.cdp.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true, userGesture: true }, entry.sessionId, signal) as { result?: { value?: unknown }; exceptionDetails?: { text?: string; exception?: { description?: string } } };
     if (out.exceptionDetails !== undefined) throw new Error((out.exceptionDetails.exception?.description ?? out.exceptionDetails.text ?? 'The script failed.').split('\n')[0]!.replace(/^Error: /, ''));
     return out.result?.value;
+  }
+
+  private async eval(expression: string, signal?: AbortSignal): Promise<unknown> {
+    return this.evalIn(await this.page(signal), expression, signal);
   }
 
   /** Wait for the page to finish loading (after a navigation, click or Enter). */
@@ -580,14 +679,75 @@ class ChromeTab implements BrowserDriver {
     return `Attached ${file.name} to ${selector}.`;
   }
 
-  /** Close this run's tab. Safe to call any time. */
+  async newTab(url?: string, signal?: AbortSignal): Promise<string> {
+    const entry = await this.createTab(this.tabs.size === 0, signal);
+    if (url !== undefined && url !== '') {
+      const out = await entry.cdp.send('Page.navigate', { url }, entry.sessionId, signal) as { errorText?: string };
+      if (out.errorText !== undefined && out.errorText !== '') throw new Error(`Could not open ${url}: ${out.errorText}`);
+      await this.settle(signal);
+    }
+    return `Opened ${entry.id}. ${await this.where(signal)}`;
+  }
+
+  async listTabs(signal?: AbortSignal): Promise<string> {
+    await this.syncTargets(signal);
+    if (this.tabs.size === 0) return 'No browser tabs are open.';
+    const lines: string[] = [];
+    for (const entry of this.tabs.values()) {
+      const at = await this.evalIn(entry, '({ url: location.href, title: document.title })', signal).catch(() => undefined) as { url?: string; title?: string } | undefined;
+      const mark = entry.id === this.activeId ? ' [active]' : '';
+      lines.push(`- ${entry.id}${mark}: ${at?.url ?? '(unknown)'} — “${at?.title ?? ''}”`);
+    }
+    return lines.join('\n');
+  }
+
+  async switchTab(tabId: string, signal?: AbortSignal): Promise<string> {
+    await this.syncTargets(signal);
+    const entry = this.tabs.get(tabId);
+    if (entry === undefined) {
+      const known = [...this.tabs.keys()].join(', ');
+      throw new Error(known === '' ? `No tab "${tabId}" is open.` : `No tab "${tabId}". Open tabs: ${known}.`);
+    }
+    this.activeId = entry.id;
+    return `Switched to ${entry.id}. ${await this.where(signal)}`;
+  }
+
+  async closeTab(tabId?: string, signal?: AbortSignal): Promise<string> {
+    await this.syncTargets(signal);
+    const target = tabId ?? this.activeId;
+    if (target === undefined) return 'No browser tabs are open.';
+    const entry = this.tabs.get(target);
+    if (entry === undefined) {
+      const known = [...this.tabs.keys()].join(', ');
+      throw new Error(known === '' ? `No tab "${target}" is open.` : `No tab "${target}". Open tabs: ${known}.`);
+    }
+    this.tabs.delete(target);
+    if (!entry.cdp.closed) await entry.cdp.send('Target.closeTarget', { targetId: entry.targetId }).catch(() => undefined);
+    if (this.activeId === target) this.activeId = [...this.tabs.keys()].at(-1);
+    if (this.tabs.size === 0 && this.owner !== undefined) {
+      const owner = this.owner;
+      this.owner = undefined;
+      owner.release();
+      return `Closed ${target}. No browser tabs remain open.`;
+    }
+    return this.activeId !== undefined ? `Closed ${target}. Active tab is now ${this.activeId}. ${await this.where(signal)}` : `Closed ${target}.`;
+  }
+
+  /** Close all tabs in this run's browser session. Safe to call any time. */
   async close(): Promise<void> {
-    const pending = this.tab;
-    this.tab = undefined;
-    if (pending === undefined) return;
-    const open = await pending.catch(() => undefined);
-    if (open === undefined) return;
-    if (!open.cdp.closed) await open.cdp.send('Target.closeTarget', { targetId: open.targetId }).catch(() => undefined);
-    open.owner.release();
+    const pending = this.opening;
+    this.opening = undefined;
+    if (pending !== undefined) await pending.catch(() => undefined);
+    const entries = [...this.tabs.values()];
+    this.tabs.clear();
+    this.activeId = undefined;
+    for (const entry of entries) {
+      if (!entry.cdp.closed) await entry.cdp.send('Target.closeTarget', { targetId: entry.targetId }).catch(() => undefined);
+    }
+    if (this.owner !== undefined) {
+      const owner = this.owner;
+      this.owner = undefined;
+      owner.release();
+    }
   }
 }
