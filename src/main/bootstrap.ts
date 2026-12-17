@@ -107,6 +107,7 @@ import { ThreadTierStore } from './phone/thread-tier-store';
 import { PhoneControl } from './phone/phone-control';
 import { RemoteConductorService } from './remote-conductor/remote-conductor-service';
 import { RemoteDelegationService } from './remote-conductor/remote-delegation';
+import { CloudFetch } from './remote-conductor/cloud-fetch';
 import { SshProvisioner } from './remote-conductor/ssh-provisioner';
 import { RemoteCliAuthManager } from './remote-conductor/remote-cli-auth';
 import { REMOTE_CONDUCTOR_SCHEMAS } from '@shared/remote-conductor';
@@ -260,7 +261,11 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
   const context = new ContextEngine(store);
   const agentMail = new AgentMail({ file: join(dataDir, 'agentmail.json') });
   const slackBot = new SlackBot({ file: join(dataDir, 'slackbot.json') });
-  const mem0 = new Mem0Client({ connectionFile: join(dataDir, 'mem0-connection.json') });
+  // eslint-disable-next-line prefer-const
+  let remoteConductorRef: RemoteConductorService | undefined;
+  const cloud = new CloudFetch(() => remoteConductorRef?.status().profiles ?? []);
+  host.onBeforeQuit(() => cloud.close());
+  const mem0 = new Mem0Client({ fetch: cloud.fetch, connectionFile: join(dataDir, 'mem0-connection.json') });
   const memory = new MemoryEngine(store, Date.now, mem0);
   const persistentContext = new PersistentContextProvider(store, Date.now, memory);
   // Do not prevent relational/workflow startup during a Mem0 outage. Every
@@ -534,8 +539,6 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
     },
     isRemote: (task) => remoteDelegationRef?.resolveHost([`thread:${task.threadId ?? task.id}`]) !== undefined,
   });
-  // eslint-disable-next-line prefer-const
-  let remoteConductorRef: RemoteConductorService | undefined;
 
   const chat = new ChatService(
     store, registry, join(dataDir, 'chat-sandbox'),
@@ -1287,7 +1290,7 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
   host.onBeforeQuit(() => { void phone.stop(); });
   // Controlling a remote headless Conductor host from this desktop app.
   // Always registered as localOnly so switching/disconnecting stays local.
-  const remoteConductor = new RemoteConductorService(join(dataDir, 'remote-conductors.json'), router, fetch, {
+  const remoteConductor = new RemoteConductorService(join(dataDir, 'remote-conductors.json'), router, cloud.fetch, {
     openExternal: (url) => host.openExternal(url),
     localMarketplace: (search) => mcp.marketplace(search),
     resolveMarketplaceInstall: (entryId) => mcp.resolveMarketplaceEndpoint(entryId),
@@ -1296,7 +1299,12 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
   const sshProvisioner = new SshProvisioner({
     ...(globalThis.conductorRuntime ? { appRoot: globalThis.conductorRuntime.baseDir } : {}),
     onReady: async (payload) => {
-      remoteConductor.saveProvisioned(payload);
+      const previous = remoteConductor.status().profiles.find((p) => p.sshHost === payload.sshHost);
+      const oldToken = previous && remoteConductor.getCredentials(previous.id).token;
+      const saved = remoteConductor.saveProvisioned(payload);
+      if (previous && oldToken && previous.id === saved.id) {
+        mem0.rotateSharedConnection(previous.url, oldToken, saved.url, payload.token);
+      }
     },
   });
   const remoteCliAuth = new RemoteCliAuthManager({

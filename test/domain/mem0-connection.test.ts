@@ -87,3 +87,20 @@ it('caches verified auth so subsequent health polls only probe /health without c
   expect(await client.health()).toEqual({ reachable: true });
   expect(urls.map((u) => new URL(u).pathname)).toEqual(['/health']);
 });
+
+it('follows redeploys only for the exact shared cloud connection and persists the new key', async () => {
+  const { calls, fetcher } = transport();
+  const client = new Mem0Client({ connectionFile, fetch: fetcher });
+  client.configure({ url: 'https://old.example/api/mem0', apiKey: 'old-key' });
+  client.rotateSharedConnection('https://other.example', 'old-key', 'https://wrong.example', 'wrong-key');
+  client.rotateSharedConnection('https://old.example', 'other-key', 'https://wrong.example', 'wrong-key');
+  await client.get('test');
+  expect(calls[0]?.url).toBe('https://old.example/api/mem0/memories/test');
+  client.rotateSharedConnection('https://old.example', 'old-key', 'https://new.example', 'new-key');
+  await client.get('test');
+  await new Mem0Client({ connectionFile, fetch: fetcher }).get('test');
+  for (const call of calls.slice(1)) {
+    expect(call.url).toBe('https://new.example/api/mem0/memories/test');
+    expect(call.headers.get('X-API-Key')).toBe('new-key');
+  }
+});

@@ -101,6 +101,13 @@ export class Mem0Client {
     return { ok: true };
   }
 
+  /** SSH redeploy rotates both the public tunnel and its access token. */
+  rotateSharedConnection(oldUrl: string, oldToken: string, url: string, token: string): void {
+    if (this.urlOverride !== undefined || process.env['CONDUCTOR_MEM0_API_KEY'] !== undefined) return;
+    if (this.baseUrl !== `${oldUrl}/api/mem0` || this.apiKey !== oldToken) return;
+    this.configure({ url: `${url}/api/mem0`, apiKey: token });
+  }
+
   /** Persist a new connection (0600) and use it immediately. */
   configure(input: { url: string; apiKey: string }): void {
     if (this.connectionFile === undefined) throw new Mem0Error('This Mem0 client has no connection file to save to');
