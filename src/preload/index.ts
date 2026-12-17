@@ -43,6 +43,15 @@ import type { ArtifactImageData, GeneratedArtifactSpec, GeneratedFile } from '@s
 import type { FileBytes, FilePreview } from '@shared/file-preview';
 import type { RemoteConductorBridge } from '@shared/remote-conductor';
 import type { ConversationBridge } from '@shared/conversation';
+import type {
+  MiniAppAction,
+  MiniAppDetail,
+  MiniAppFile,
+  MiniAppInteractResult,
+  MiniAppScreenshotResult,
+  MiniAppSummary,
+  MiniAppTemplate,
+} from '@shared/mini-apps';
 
 // The preload bridge exposes exactly one namespaced object, `window.conductor`.
 // It is the only surface the sandboxed renderer can reach: typed `invoke`
@@ -573,6 +582,35 @@ const conductor = {
       invoke('dataControl.delete', { target }),
     // External-flow indicators arrive over the `dataflow.external` event
     // channel; subscribe via `on('dataflow.external', ...)`.
+  },
+  miniApps: {
+    list: (): Promise<MiniAppSummary[]> => invoke('miniApps.list'),
+    get: (input: { id: string }): Promise<MiniAppDetail> => invoke('miniApps.get', input),
+    create: (input: {
+      name: string;
+      description?: string;
+      icon?: string;
+      template?: MiniAppTemplate;
+      workspaceId?: string | null;
+      files?: readonly MiniAppFile[];
+      data?: Record<string, unknown>;
+    }): Promise<MiniAppDetail> => invoke('miniApps.create', input),
+    updateMeta: (input: { id: string; name?: string; description?: string; icon?: string }): Promise<MiniAppSummary> =>
+      invoke('miniApps.updateMeta', input),
+    updateFiles: (input: { id: string; files?: readonly MiniAppFile[]; deletePaths?: readonly string[] }): Promise<MiniAppDetail> =>
+      invoke('miniApps.updateFiles', input),
+    updateData: (input: { id: string; mode: 'replace' | 'patch'; data: Record<string, unknown> }): Promise<Record<string, unknown>> =>
+      invoke('miniApps.updateData', input),
+    delete: (input: { id: string }): Promise<{ deleted: boolean; id: string }> => invoke('miniApps.delete', input),
+    screenshot: (input: { id: string; width?: number; height?: number; waitMs?: number }): Promise<MiniAppScreenshotResult> =>
+      invoke('miniApps.screenshot', input),
+    interact: (input: {
+      id: string;
+      actions: readonly MiniAppAction[];
+      width?: number;
+      height?: number;
+      screenshot?: boolean;
+    }): Promise<MiniAppInteractResult> => invoke('miniApps.interact', input),
   },
   /**
    * Subscribe to a redacted main -> renderer event. Unknown channels are

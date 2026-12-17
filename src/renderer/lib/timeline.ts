@@ -40,7 +40,7 @@ export type TimelineItem =
   | { kind: 'error'; id: string; text: string; at: string; stale?: boolean }
   | { kind: 'diagnostics'; id: string; text: string; at: string }
   | { kind: 'handoff'; id: string; fromAgent?: string; fromModel?: string; toAgentId: string; toAgent: string; toModel?: string; reason?: string; at: string }
-  | { kind: 'delegation'; id: string; delegationId: string; childTaskId: string; childThreadKey: string; title: string; role: string; agentName?: string; model?: string; isolation: string; mode: string; at: string };
+  | { kind: 'delegation'; id: string; delegationId: string; childTaskId: string; childThreadKey: string; title: string; role: string; agentId?: string; agentName?: string; model?: string; isolation: string; mode: string; at: string };
 
 type Json = Record<string, unknown>;
 
@@ -376,7 +376,8 @@ export function buildTimeline(task: Task, details: TaskDetails | null): Timeline
       if (delegationId !== undefined && childTaskId !== undefined && childThreadKey !== undefined) {
         flushProse();
         flushWork();
-        const agentName = str(logPayload['agentName']) ?? str(logPayload['agentId']);
+        const agentId = str(logPayload['agentId']);
+        const agentName = str(logPayload['agentName']) ?? agentId;
         const model = str(logPayload['model']);
         items.push({
           kind: 'delegation',
@@ -386,6 +387,7 @@ export function buildTimeline(task: Task, details: TaskDetails | null): Timeline
           childThreadKey,
           title,
           role: str(logPayload['role']) ?? 'general',
+          ...(agentId !== undefined ? { agentId } : {}),
           ...(agentName !== undefined ? { agentName } : {}),
           ...(model !== undefined ? { model } : {}),
           isolation: str(logPayload['isolation']) ?? 'shared',

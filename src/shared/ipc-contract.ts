@@ -9,6 +9,7 @@ import { ICON_SCHEMAS, IconDataUrl } from './icon-contract';
 import { GITHUB_SCHEMAS } from './github-contract';
 import { UPDATE_SCHEMAS } from './update-contract';
 import { REMOTE_CONDUCTOR_SCHEMAS } from './remote-conductor';
+import { MINI_APPS_SCHEMAS } from './mini-apps';
 import { AttachmentIdsSchema } from './attachments';
 
 // The single source of truth for the IPC surface. Every invoke channel has a
@@ -242,6 +243,7 @@ export const INVOKE_SCHEMAS = {
   ...INTEGRATION_SCHEMAS,
   ...ICON_SCHEMAS,
   ...REMOTE_CONDUCTOR_SCHEMAS,
+  ...MINI_APPS_SCHEMAS,
   'workspace.list': WorkspaceListRequest,
   'workspace.setIcon': WorkspaceSetIconRequest,
   'workspace.create': WorkspaceCreateRequest,

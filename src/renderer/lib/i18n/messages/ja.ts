@@ -8,6 +8,7 @@ export const ja: MessageCatalog = {
   'nav.chat': 'チャット',
   'nav.work': 'ワーク',
   'nav.agents': 'エージェント',
+  'nav.apps': 'アプリ',
   'nav.projects': 'プロジェクト',
   'nav.tasks': 'タスク',
   'nav.memory': 'メモリ',

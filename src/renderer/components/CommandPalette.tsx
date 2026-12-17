@@ -15,7 +15,7 @@ import { relativeTime } from '../lib/time';
 import { cn } from '../lib/cn';
 import {
   FolderIcon, FolderPlusIcon, MessageIcon, PanelLeftIcon, ReturnIcon, SearchIcon, SquarePenIcon, TerminalIcon,
-  BrainIcon, GradCapIcon, HomeIcon, ListChecksIcon, PlugIcon, SettingsIcon, ShapesIcon, SparklesIcon, UsageIcon, WorkflowIcon,
+  BrainIcon, GradCapIcon, HomeIcon, LayersIcon, ListChecksIcon, PlugIcon, SettingsIcon, ShapesIcon, SparklesIcon, UsageIcon, WorkflowIcon,
 } from './ui/icons';
 import type { NavEntryId } from '../navigation';
 import { SESSION_COMMANDS, SESSION_COMMAND_DESCRIPTIONS, type SessionCommand } from '@shared/conversation';
@@ -110,6 +110,7 @@ function PaletteBody({ onClose }: { onClose: () => void }): React.JSX.Element {
       })),
       { id: 'go:work', group: 'Go to', label: t('nav.work'), keywords: 'threads projects', icon: <TerminalIcon size={15} />, run: () => { navigate('/work'); } },
       { id: 'go:agents', group: 'Go to', label: t('nav.agents'), keywords: 'sandbox bots browser', icon: <SparklesIcon size={15} />, run: () => { navigate('/agents'); } },
+      { id: 'go:apps', group: 'Go to', label: t('nav.apps'), keywords: 'mini apps dashboard tracker analytics', icon: <LayersIcon size={15} />, run: () => { navigate('/apps'); } },
       { id: 'go:home', group: 'Go to', label: t('nav.chat'), keywords: 'home conversations', icon: <MessageIcon size={15} />, run: () => { navigate('/home'); } },
       ...NAV_ENTRIES.filter((entry) => entry.id !== 'home').map((entry): Command => ({
         id: `go:${entry.id}`, group: 'Go to', label: entry.id === 'connected-apps' ? t('nav.connections') : entry.id === 'settings' ? t('nav.settings') : entry.label,

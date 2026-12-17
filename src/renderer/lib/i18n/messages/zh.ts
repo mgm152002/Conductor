@@ -8,6 +8,7 @@ export const zh: MessageCatalog = {
   'nav.chat': '聊天',
   'nav.work': '工作',
   'nav.agents': '智能体',
+  'nav.apps': '应用',
   'nav.projects': '项目',
   'nav.tasks': '任务',
   'nav.memory': '记忆',

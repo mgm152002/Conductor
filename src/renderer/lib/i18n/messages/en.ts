@@ -11,6 +11,7 @@ export const en = {
   'nav.chat': 'Chat',
   'nav.work': 'Work',
   'nav.agents': 'Agents',
+  'nav.apps': 'Apps',
   'nav.projects': 'Projects',
   'nav.tasks': 'Tasks',
   'nav.memory': 'Memory',

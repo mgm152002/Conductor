@@ -1,4 +1,4 @@
-import { BrandMark, agentBrand } from '../ui/BrandMarks';
+import { BrandMark, agentBrand, modelBrand } from '../ui/BrandMarks';
 
 // A CLI's logo: the provider's real brand mark (vendored open-source
 // logos, see BrandMarks) on a tile in a colour derived from the agent id.
@@ -33,6 +33,26 @@ export function AgentMark({ agentId, name, size = 18 }: { agentId: string; name:
       }}
     >
       {brand !== null ? <BrandMark brand={brand} size={Math.round(size * 0.62)} /> : initials(name)}
+    </span>
+  );
+}
+
+/** Subagents can run another provider's model through their CLI. */
+export function SubagentIcon({ agentId, name, model, size = 24 }: {
+  agentId: string | undefined;
+  name: string;
+  model?: string | undefined;
+  size?: number;
+}): React.JSX.Element {
+  const brand = modelBrand(model) ?? agentBrand(agentId);
+  return (
+    <span
+      aria-hidden="true"
+      title={name}
+      className="inline-flex shrink-0 items-center justify-center border border-border/80 bg-muted font-semibold text-foreground/90"
+      style={{ width: size, height: size, borderRadius: Math.round(size * 0.3), fontSize: Math.max(8, Math.round(size * 0.42)) }}
+    >
+      {brand !== null ? <BrandMark brand={brand} size={Math.round(size * 2 / 3)} /> : initials(name)}
     </span>
   );
 }

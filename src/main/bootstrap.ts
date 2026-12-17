@@ -138,6 +138,11 @@ import { AgentPrDescriptionGenerator } from './domain/pr-description';
 import { IconService } from './domain/icon-service';
 import { defaultModelKey } from '@shared/model-defaults';
 import { IpcChatEventEmitter, registerChatHandlers } from './ipc/register-chat';
+import { IpcMiniAppEventEmitter, registerMiniAppHandlers } from './ipc/register-mini-apps';
+import { MiniAppService } from './mini-apps/mini-app-service';
+import { ElectronMiniAppRunner } from './mini-apps/mini-app-runner';
+import { MiniAppMcpServer } from './mini-apps/mini-app-mcp';
+import { miniAppsGuidance } from '@shared/mini-apps';
 import { AgentLearningAnalyzer } from './domain/learning-analyzer';
 import { LearningCronService } from './domain/learning-cron';
 
@@ -178,6 +183,9 @@ export interface AppServices {
   threadTitles:ThreadTitleService;
   chat: ChatService;
   chatEvents: IpcChatEventEmitter;
+  miniApps: MiniAppService;
+  miniAppEvents: IpcMiniAppEventEmitter;
+  miniAppMcp: MiniAppMcpServer;
   store: SqliteStore;
   workspaces: WorkspaceService;
   settings: SettingsService;
@@ -256,6 +264,27 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
   const taskEvents = new IpcTaskEventEmitter(router);
   const externalFlowEvents = new IpcExternalFlowEmitter(router);
   const chatEvents = new IpcChatEventEmitter(router);
+  const miniAppEvents = new IpcMiniAppEventEmitter(router);
+  const miniApps = new MiniAppService({ store, dataDir });
+  const miniAppRunner = new ElectronMiniAppRunner();
+  const miniAppMcp = new MiniAppMcpServer({ service: miniApps, runner: miniAppRunner });
+  miniApps.onChange((event) => { miniAppEvents.emit(event); });
+  registerMiniAppHandlers(router, miniApps, miniAppRunner);
+  const miniAppServerReady = miniApps.start().catch((error: unknown) => {
+    console.warn('Mini Apps HTTP server failed to start:', error instanceof Error ? error.message : String(error));
+    return '';
+  });
+  const miniAppMcpReady = miniAppServerReady.then(() => miniAppMcp.start()).catch((error: unknown) => {
+    console.warn('Mini Apps MCP server failed to start:', error instanceof Error ? error.message : String(error));
+    return undefined;
+  });
+  const miniAppMcpForAgents = async () => {
+    const config = await miniAppMcpReady;
+    return config !== undefined
+      ? { key: config.key, url: config.url, headers: config.headers, tools: [...config.tools] }
+      : undefined;
+  };
+  host.onBeforeQuit(() => { void miniAppMcp.close(); void miniApps.close(); });
 
   const dataControl = new DataControlService(store, settings, audit, externalFlowEvents);
   const context = new ContextEngine(store);
@@ -546,7 +575,10 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
     {
       memory, catalogs: modelCatalogs, settings, attachments,
       contextWindow: (model, adapterId) => modelPricing.contextWindowFor(model, adapterId),
-      mcpServers: () => mcp.forAgents(),
+      mcpServers: async () => {
+        const [userServers, appsServer] = await Promise.all([mcp.forAgents(), miniAppMcpForAgents()]);
+        return appsServer !== undefined ? [...userServers, appsServer] : userServers;
+      },
       generateTitle: (firstMessage, pin) => threadTitles.generateTitle(firstMessage, pin),
       workingStyle: {
         enabled: () => workingStyle.getConfig().proactiveMode,
@@ -742,9 +774,12 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
         const subagentGuide = subagentSession !== undefined && subagentsRef !== undefined
           ? orchestrationGuidance(subagentsRef.isChildThread(task.threadId ?? task.id))
           : undefined;
-        const combinedGuidance = [styled.guidance, subagentGuide].filter((part) => part !== undefined && part !== '').join('\n\n');
+        const appsServer = base['mode'] !== 'read_only' ? await miniAppMcpForAgents() : undefined;
+        const appsGuide = appsServer !== undefined ? miniAppsGuidance() : undefined;
+        const combinedGuidance = [styled.guidance, subagentGuide, appsGuide].filter((part) => part !== undefined && part !== '').join('\n\n');
         const stepMcpServers = [
           ...(base['mode'] !== 'read_only' ? await mcp.forAgents() : []),
+          ...(appsServer !== undefined ? [appsServer] : []),
           ...(sandboxRun !== undefined ? [sandboxRun.server] : []),
           ...(subagentSession !== undefined ? [{ key: subagentSession.key, url: subagentSession.url, tools: [...subagentSession.tools] }] : []),
         ];
@@ -1484,6 +1519,9 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
     screenshots,localProfiles,threadTitles,agentAccounts,policy,dataDir,
     chat,
     chatEvents,
+    miniApps,
+    miniAppEvents,
+    miniAppMcp,
     store,
     workspaces,
     settings,

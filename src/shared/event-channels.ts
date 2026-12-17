@@ -37,6 +37,8 @@ export const EVENT_CHANNELS = [
   'desk.clone',
   // Dynamic subagent delegation started, updated, or finished. Payload: DelegationChangedEvent.
   'delegation.changed',
+  // Conductor Mini Apps created, updated, data changed, or deleted. Payload: MiniAppChangedEvent.
+  'mini-apps.changed',
 ] as const;
 
 export type EventChannel = (typeof EVENT_CHANNELS)[number];

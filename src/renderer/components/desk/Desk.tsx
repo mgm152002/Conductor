@@ -2,7 +2,7 @@ import {ProjectActions} from './ProjectActions';
 import type {ProjectAction} from '../../stores/preferences';
 import {useRef} from 'react';
 import { lazy,Suspense,useEffect,useState,type ReactNode } from 'react';
-import { AppWindow,PanelTopClose,Files,GitPullRequest,GitBranch,Globe,MessagesSquare,Minimize2,Maximize2,SquareTerminal,Users,X,Search,Info,TextQuote,ChevronUp,ChevronDown,Copy } from 'lucide-react';
+import { AppWindow,PanelTopClose,Files,GitPullRequest,GitBranch,Globe,MessagesSquare,Minimize2,Maximize2,SquareTerminal,Network,X,Search,Info,TextQuote,ChevronUp,ChevronDown,Copy } from 'lucide-react';
 import type { Task } from '@shared/domain';
 import { useHostContextStore } from '../../stores/host-context-store';
 import { useUiStore } from '../../stores';
@@ -30,7 +30,7 @@ const Terminal=lazy(()=>import('./Terminal'));
 const Browser=lazy(()=>import('./Browser'));
 const Reviews=lazy(()=>import('./Reviews'));
 const SubagentsPanel=lazy(()=>import('./SubagentsPanel'));
-const tabs={subagents:[Users,'Subagents'],reviews:[GitPullRequest,'Reviews'],files:[Files,'Files'],git:[GitBranch,'Git'],browser:[Globe,'Browser'],side:[MessagesSquare,'Threads']} as const;
+const tabs={subagents:[Network,'Subagents'],reviews:[GitPullRequest,'Reviews'],files:[Files,'Files'],git:[GitBranch,'Git'],browser:[Globe,'Browser'],side:[MessagesSquare,'Threads']} as const;
 type Tab=keyof typeof tabs;
 export function Desk({task,turns,children,header,details}:{task:Task;turns:Task[];children:ReactNode;header:ReactNode;details:ReactNode}){
   const detached=window.conductor.desk?.detached;

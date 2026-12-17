@@ -126,6 +126,7 @@ app.whenReady().then(async () => {
   // Let the orchestrator stream RUNNING execution events to the renderer.
   services.taskEvents.setWebContentsResolver(getWebContents);
   services.chatEvents.setWebContentsResolver(getWebContents);
+  services.miniAppEvents.setWebContentsResolver(getWebContents);
   services.remoteConductor.setWebContentsResolver(getWebContents);
 
   // Let the data-control service surface the external-flow indicator (Req 21.1).
@@ -151,6 +152,8 @@ app.whenReady().then(async () => {
   services.learningCron.start();
   app.on('before-quit', () => {
     void services.chat.stop();
+    void services.miniAppMcp.close();
+    void services.miniApps.close();
     services.connectorRuntime.stop();
     services.learningCron.stop();
     services.quotaPolling.stop();

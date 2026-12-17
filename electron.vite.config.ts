@@ -18,12 +18,14 @@ import tailwindcss from '@tailwindcss/vite';
 function cspPlugin(isDev: boolean): Plugin {
   const prodCsp =
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
-    "img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'";
+    "img-src 'self' data: blob:; media-src 'self' blob:; " +
+    "frame-src 'self' http://127.0.0.1:*; connect-src 'self'";
   const devCsp =
     "default-src 'self'; " +
     "script-src 'self' 'unsafe-inline'; " +
     "style-src 'self' 'unsafe-inline'; " +
     "img-src 'self' data: blob:; media-src 'self' blob:; " +
+    "frame-src 'self' http://127.0.0.1:*; " +
     "connect-src 'self' ws: wss: http://localhost:* http://127.0.0.1:*";
   const meta = `<meta http-equiv="Content-Security-Policy" content="${isDev ? devCsp : prodCsp}" />`;
   return {

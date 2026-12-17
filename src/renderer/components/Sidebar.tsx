@@ -20,7 +20,7 @@ import { cn } from '../lib/cn';
 import {
   BrainIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, ClockIcon, FolderIcon, FolderPlusIcon, GradCapIcon, ImageIcon, ListChecksIcon,
   ArrowLeftIcon, ArrowRightIcon, MessageIcon, PanelLeftIcon, PencilIcon, PhoneIcon, PlugIcon, PlusIcon, PullRequestIcon, IssueIcon, RotateIcon, SearchIcon,
-  ServerIcon, SettingsIcon, SparklesIcon, SquarePenIcon, TerminalIcon, TrashIcon, UsageIcon, XIcon,
+  LayersIcon, ServerIcon, SettingsIcon, SparklesIcon, SquarePenIcon, TerminalIcon, TrashIcon, UsageIcon, XIcon,
 } from './ui/icons';
 import { SIDEBAR_ICON, SIDEBAR_ROW } from './ui/sidebar-styles';
 import { SuggestionsInbox } from './suggestions/SuggestionsInbox';
@@ -786,6 +786,7 @@ export function Sidebar({ onNavigate,width=256 }: { onNavigate?: () => void;widt
   const path = location.pathname;
   const onHome = path === '/home';
   const onAgents = path === '/agents';
+  const onApps = path === '/apps';
   const onWork = path === '/work' || path.startsWith('/pr/');
 
   const workProjectId = useUiStore((s) => s.workProject);
@@ -834,9 +835,10 @@ export function Sidebar({ onNavigate,width=256 }: { onNavigate?: () => void;widt
           {attention > 0 ? <span title={t('sidebar.waitingOnYou', { count: attention })} className="rounded-sm bg-warning/8 px-1 text-xs font-medium text-warning tabular-nums dark:bg-warning/16">{attention}</span> : null}
         </button>
         <button type="button" onClick={() => { navigate('/agents'); onNavigate?.(); }} aria-current={onAgents ? 'page' : undefined} className={SIDEBAR_ROW}><SparklesIcon /><span>{t('nav.agents')}</span></button>
+        <button type="button" onClick={() => { navigate('/apps'); onNavigate?.(); }} aria-current={onApps ? 'page' : undefined} className={SIDEBAR_ROW}><LayersIcon /><span>{t('nav.apps')}</span></button>
       </div>
 
-      {onAgents ? (
+      {onAgents || onApps ? (
         <div ref={setSidebarSlot} className="flex min-h-0 flex-1 flex-col border-t border-sidebar-border" />
       ) : (
         <div className="flex min-h-0 flex-1 flex-col border-t border-sidebar-border">

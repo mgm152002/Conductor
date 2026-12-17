@@ -8,6 +8,7 @@ export const de: MessageCatalog = {
   'nav.chat': 'Chat',
   'nav.work': 'Arbeit',
   'nav.agents': 'Agenten',
+  'nav.apps': 'Apps',
   'nav.projects': 'Projekte',
   'nav.tasks': 'Aufgaben',
   'nav.memory': 'Gedächtnis',
