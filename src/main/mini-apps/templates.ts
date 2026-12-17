@@ -40,41 +40,8 @@ export const CONDUCTOR_APP_SDK_JS = String.raw`(() => {
 })();`;
 
 const styles = `
-:root {
-  color-scheme: light dark;
-  --paper:#f4f6f8; --surface:#fff; --ink:#172637; --muted:#586979;
-  --rule:#d7dfe6; --accent:#115c59; --positive:#087254; --negative:#ac3c45;
-}
-@media(prefers-color-scheme:dark) {
-  :root {
-    --paper:#141b23; --surface:#1e2832; --ink:#eef4f9; --muted:#afbfce;
-    --rule:#354454; --accent:#88d7cc; --positive:#70d5a3; --negative:#ffa3a9;
-  }
-}
-* { box-sizing:border-box }
-body { margin:0; background:var(--paper); color:var(--ink); font:15px/1.5 "Avenir Next",system-ui,sans-serif; font-variant-numeric:tabular-nums }
-main { width:min(1440px,94%); margin:clamp(18px,4vw,60px) auto }
-header,nav,.row { display:flex; gap:12px; align-items:center; justify-content:space-between; flex-wrap:wrap }
-h1,h2,p { margin:0 }
-h1 { font-size:clamp(28px,4vw,44px); letter-spacing:-.045em; overflow-wrap:anywhere }
-h2 { font-size:17px; letter-spacing:-.02em }
-small,th,label,.muted { font-size:13px; color:var(--muted); font-weight:500 }
-button,input,select,textarea { font:inherit; font-size:14px; color:inherit; background:var(--surface); border:1px solid var(--rule); border-radius:7px; padding:8px 12px; max-width:100% }
-button,select { cursor:pointer; font-weight:600 }
-button:hover,select:hover { border-color:var(--accent) }
-:focus-visible { outline:3px solid var(--accent); outline-offset:2px }
-.primary,[aria-pressed=true] { background:var(--accent); color:var(--surface); border-color:transparent }
-button:disabled { opacity:.6; cursor:wait }
-[role=alert] { color:var(--negative) }
-.stats { display:grid; grid-template-columns:repeat(4,1fr); margin:24px 0; background:var(--surface); border-block:1px solid var(--rule) }
-.stats div { padding:16px clamp(12px,2vw,32px); border-inline-start:1px solid var(--rule) }
-.stats div:first-child { border:0 }
-.stats strong { display:block; font-size:clamp(24px,3vw,38px); letter-spacing:-.04em }
-.panel { padding:20px; background:var(--surface); border:1px solid var(--rule); border-radius:12px; min-width:0 }
-.scroll { overflow:auto }
-table { width:100%; border-collapse:collapse; text-align:left }
-td,th { padding:14px 12px; border-bottom:1px solid var(--rule) }
-@media(max-width:680px) { .stats { grid-template-columns:1fr 1fr } .stats div:nth-child(3) { border:0 } }
+.c-inline-row { display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+#error:empty { display: none; }
 `;
 
 const common = `
@@ -82,6 +49,12 @@ const common = `
 const app = window.conductorApp;
 const $ = selector => document.querySelector(selector);
 const format = value => Number(value).toLocaleString('en-US');
+const darkQuery = typeof matchMedia === 'function' ? matchMedia('(prefers-color-scheme: dark)') : null;
+if (darkQuery) {
+  const syncTheme = () => document.documentElement.classList.toggle('dark', darkQuery.matches);
+  syncTheme();
+  darkQuery.addEventListener?.('change', syncTheme);
+}
 function escapeText(value) {
   const span = document.createElement('span');
   span.textContent = value ?? '';
@@ -115,57 +88,59 @@ const tracker = {
       ['Dropbox', 'Staff Designer', 'Rejected', '$186–240k', 'Reconnect next quarter.'],
     ].map(([company, role, stage, compensation, notes], id) => ({ id, company, role, stage, compensation, notes })),
   },
-  actions: '<button class="primary" id="add" disabled>+ Add application</button>',
-  body: `<section class="stats"></section>
-<nav>
-  <div id="filters" class="row"></div>
-  <div class="row">
-    <input type="search" id="search" placeholder="Search roles, companies…" aria-label="Search applications">
-    <div id="views">
-      <button aria-pressed="true">Kanban</button>
-      <button aria-pressed="false">Table</button>
+  actions: '<button class="c-btn c-btn-primary" id="add" disabled>+ Add application</button>',
+  body: `<section class="c-metrics-grid" id="stats"></section>
+<section class="c-group-card">
+  <div class="c-toolbar">
+    <div id="filters" class="c-seg-control"></div>
+    <div class="c-inline-row" style="margin-inline-start:auto">
+      <input type="search" id="search" class="c-field" placeholder="Search roles, companies…" aria-label="Search applications">
+      <div id="views" class="c-seg-control">
+        <button class="c-seg-item" aria-pressed="true">Kanban</button>
+        <button class="c-seg-item" aria-pressed="false">Table</button>
+      </div>
     </div>
   </div>
-</nav>
-<section id="results" class="scroll"></section>
-<dialog>
+  <section id="results" class="c-table-wrap"></section>
+</section>
+<dialog class="c-dialog">
   <form>
-    <h2>Add application</h2>
-    <label>Company<input name="company" required autofocus></label>
-    <label>Role<input name="role" required></label>
-    <label>Stage<select name="stage"></select></label>
-    <label>Compensation<input name="compensation" placeholder="$140–170k + equity"></label>
-    <label>Notes<textarea name="notes" rows="3"></textarea></label>
-    <div class="row"><button type="button" id="cancel">Cancel</button><button class="primary">Add application</button></div>
-    <p role="alert"></p>
+    <div class="c-dialog-header">
+      <h2 class="c-dialog-title">Add application</h2>
+      <button type="button" class="c-btn c-btn-ghost c-btn-xs" id="cancel">Close</button>
+    </div>
+    <div class="c-dialog-body">
+      <div class="c-form-grid">
+        <label class="c-label">Company<input class="c-field" name="company" required autofocus></label>
+        <label class="c-label">Role<input class="c-field" name="role" required></label>
+        <label class="c-label">Stage<select class="c-field" name="stage"></select></label>
+        <label class="c-label">Compensation<input class="c-field" name="compensation" placeholder="$140–170k + equity"></label>
+        <label class="c-label c-form-wide">Notes<textarea class="c-field" name="notes" rows="3"></textarea></label>
+      </div>
+      <p role="alert" class="c-alert" id="form-error"></p>
+    </div>
+    <div class="c-dialog-footer">
+      <button type="button" class="c-btn c-btn-outline" id="cancel-btn">Cancel</button>
+      <button class="c-btn c-btn-primary">Add application</button>
+    </div>
   </form>
 </dialog>`,
   css: `
-h1,.stats strong { font-family:Charter,Georgia,serif; font-weight:500 }
-#filters { gap:5px }
-#filters button { border-radius:24px; font-size:13px; padding:7px 11px }
-#results { margin-top:24px; padding-bottom:12px }
-.board { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(220px,1fr); gap:14px }
-.lane { border-top:3px solid var(--stage); padding-top:10px }
-.lane h2 { margin:0 4px 16px }
-article { margin-bottom:12px; overflow-wrap:anywhere }
-article strong { font-size:18px }
-article p { margin:12px 0 }
-article .muted { min-height:40px }
-select { border-radius:20px; font-size:13px; padding:6px; background:color-mix(in srgb,var(--stage) 14%,var(--surface)) }
-.remove { background:none; color:var(--muted); border:0; padding:4px; font-size:12px }
-.remove:hover { color:var(--negative) }
-table { background:var(--surface) }
-td:nth-child(5) { min-width:180px; max-width:400px; overflow-wrap:anywhere }
-dialog { background:var(--surface); color:inherit; border:none; border-radius:14px; padding:28px; width:min(420px,94vw) }
-dialog::backdrop { background:#101c3080 }
-form,label { display:grid; gap:6px }
-form { gap:14px }
-label>* { color:var(--ink); border-radius:6px }
+#results { padding: 16px; }
+#results:has(> table) { padding: 0; }
+#form-error:empty { display: none; }
+.board { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(220px, 1fr); gap: 12px; }
+.lane { display: flex; flex-direction: column; gap: 10px; }
+.lane-head { display: flex; align-items: center; justify-content: space-between; padding: 4px 2px; }
+.job-card { padding: 12px; display: flex; flex-direction: column; gap: 8px; overflow-wrap: anywhere; }
+.job-card .job-pay { font-size: 12px; font-weight: 500; color: var(--foreground); }
+.job-card .job-notes { font-size: 12px; color: var(--muted-foreground); min-height: 32px; }
+.stage-select { width: auto; height: 26px; padding: 0 8px; font-size: 12px; }
+td:nth-child(5) { min-width: 180px; max-width: 360px; overflow-wrap: anywhere; color: var(--muted-foreground); }
 `,
   js: `
 const stages = ['Saved','Applied','Interview','Offer','Rejected'];
-const colors = ['#8694a6','#467bce','#bc852c','#309573','#ce7178'];
+const tones = { Saved:'neutral', Applied:'info', Interview:'warning', Offer:'success', Rejected:'destructive' };
 const dialog = $('dialog');
 const form = $('form');
 let filter = 'All', view = 'Kanban', saving = false;
@@ -178,29 +153,30 @@ function render() {
   const count = stage => jobs.filter(job => job.stage === stage).length;
   const sent = jobs.length - count('Saved');
   const rate = sent ? Math.round(100 * (sent - count('Applied')) / sent) : 0;
-  const metrics = {Total:jobs.length, 'Active Interviews':count('Interview'), Offers:count('Offer'), 'Response Rate':rate + '%'};
-  $('.stats').innerHTML = Object.entries(metrics).map(([k,v]) => '<div><small>'+k+'</small><strong>'+v+'</strong></div>').join('');
-  $('#filters').innerHTML = ['All',...stages].map(s => '<button data-stage="'+s+'" aria-pressed="'+(s===filter)+'">'+s+' '+(s==='All'?jobs.length:count(s))+'</button>').join('');
+  const metrics = { Total: jobs.length, 'Active Interviews': count('Interview'), Offers: count('Offer'), 'Response Rate': rate + '%' };
+  $('#stats').innerHTML = Object.entries(metrics).map(([k,v]) => '<div class="c-metric-card"><span class="c-metric-label">'+k+'</span><strong class="c-metric-value">'+v+'</strong></div>').join('');
+  $('#filters').innerHTML = ['All',...stages].map(s => '<button class="c-seg-item" data-stage="'+s+'" aria-pressed="'+(s===filter)+'">'+s+' <span class="c-card-meta">'+(s==='All'?jobs.length:count(s))+'</span></button>').join('');
   const term = $('#search').value.trim().toLowerCase();
   const visible = jobs.map((job,index) => ({...job,index})).filter(job =>
     (filter==='All' || filter===job.stage) && [job.company,job.role,job.notes].join(' ').toLowerCase().includes(term));
   function item(job) {
     const [company,role,pay,notes] = [job.company,job.role,job.compensation,job.notes].map(escapeText);
-    const selector = '<select aria-label="Stage" data-index="'+job.index+'" style="--stage:'+colors[stages.indexOf(job.stage)]+'">'+options(job.stage)+'</select>';
-    const remove = '<button class="remove" data-index="'+job.index+'">Delete</button>';
-    if (view==='Table') return '<tr><td>'+[company,role,selector,pay,notes,remove].join('</td><td>')+'</td></tr>';
-    return '<article class="panel"><strong>'+company+'</strong><div>'+role+'</div><p>'+pay+'</p><p class="muted">'+notes+'</p><div class="row">'+selector+remove+'</div></article>';
+    const selector = '<select class="c-field stage-select" aria-label="Stage" data-index="'+job.index+'">'+options(job.stage)+'</select>';
+    const remove = '<button class="c-btn c-btn-ghost c-btn-xs remove" data-index="'+job.index+'">Delete</button>';
+    if (view==='Table') return '<tr><td><span class="c-company-name">'+company+'</span></td><td><span class="c-role-name">'+role+'</span></td><td>'+selector+'</td><td>'+pay+'</td><td>'+notes+'</td><td class="c-cell-actions">'+remove+'</td></tr>';
+    return '<article class="c-bar-card job-card"><div><strong class="c-company-name">'+company+'</strong><span class="c-role-name">'+role+'</span></div><div class="job-pay">'+pay+'</div><p class="job-notes">'+notes+'</p><div class="c-inline-row">'+selector+remove+'</div></article>';
   }
   const lanes = stages.filter(s => filter==='All' || filter===s).map(s => {
     const list = visible.filter(job => job.stage===s);
-    return '<section class="lane" style="--stage:'+colors[stages.indexOf(s)]+'"><h2 class="row">'+s+'<small>'+list.length+'</small></h2>'+list.map(item).join('')+'</section>';
+    const badge = '<span class="c-badge c-badge-'+(tones[s]||'neutral')+'"><span class="c-badge-dot"></span>'+s+'</span>';
+    return '<section class="lane"><div class="lane-head">'+badge+'<span class="c-card-meta">'+list.length+'</span></div>'+list.map(item).join('')+'</section>';
   });
-  $('#results').innerHTML = !visible.length ? '<p>No applications here. Clear filters or add an application.</p>' :
+  $('#results').innerHTML = !visible.length ? '<div class="c-empty-state"><p class="c-empty-title">No matching applications</p><p class="c-empty-desc">Clear filters or add a new application.</p></div>' :
     view==='Kanban' ? '<div class="board">'+lanes.join('')+'</div>' :
-    '<table><thead><tr><th>Company</th><th>Role</th><th>Stage</th><th>Compensation</th><th>Notes</th><th></th></tr></thead><tbody>'+visible.map(item).join('')+'</tbody></table>';
+    '<table class="c-table"><thead><tr><th>Company</th><th>Role</th><th>Stage</th><th>Compensation</th><th>Notes</th><th></th></tr></thead><tbody>'+visible.map(item).join('')+'</tbody></table>';
   $('#add').disabled = saving;
   document.querySelectorAll('#results select').forEach(el => el.value = jobs[el.dataset.index].stage);
-  document.querySelectorAll('#results select,#results button,form .primary').forEach(el => el.disabled = saving);
+  document.querySelectorAll('#results select,#results button,form .c-btn-primary').forEach(el => el.disabled = saving);
 }
 async function save(jobs) {
   if (saving) return false;
@@ -214,12 +190,12 @@ async function save(jobs) {
     return true;
   } catch (error) {
     failed(error);
-    $('form [role=alert]').textContent = error.message;
+    $('#form-error').textContent = error.message;
     return false;
   } finally { saving = false; render(); }
 }
-$('#add').onclick = () => { $('form [role=alert]').textContent = ''; dialog.showModal(); };
-$('#cancel').onclick = () => dialog.close();
+$('#add').onclick = () => { $('#form-error').textContent = ''; dialog.showModal(); };
+$('#cancel').onclick = $('#cancel-btn').onclick = () => dialog.close();
 form.onsubmit = async event => {
   event.preventDefault();
   const job = {id:crypto.randomUUID(), ...Object.fromEntries(new FormData(form))};
@@ -238,7 +214,8 @@ $('#results').onclick = ({target}) => {
   if (target.matches('.remove')) save(state.jobs.filter((_,i) => i!==Number(target.dataset.index)));
 };
 $('#filters').onclick = ({target}) => {
-  if (target.dataset.stage) { filter = target.dataset.stage; render(); }
+  const btn = target.closest('[data-stage]');
+  if (btn) { filter = btn.dataset.stage; render(); }
 };
 $('#views').onclick = ({target}) => {
   if (!target.matches('button') || !state) return;
@@ -282,35 +259,29 @@ function analyticsData() {
 const analytics = {
   icon: 'chart-column',
   description: 'Compare traffic and revenue with the previous period and follow customer activity.',
-  actions: '<nav aria-label="Timeframe"><button>7d</button><button aria-pressed="true">30d</button><button>90d</button></nav>',
-  body: `<section class="stats"></section>
-<div class="grid">
-  <section class="panel"><h2>Daily visitors</h2><div id="traffic"></div></section>
-  <section class="panel"><h2>Daily revenue</h2><div id="revenue"></div></section>
-  <section class="panel scroll"><h2>Acquisition</h2>
-    <table><thead><tr><th>Channel</th><th>Visitors</th><th>Share</th></tr></thead><tbody></tbody></table>
+  actions: '<nav class="c-seg-control" aria-label="Timeframe"><button class="c-seg-item">7d</button><button class="c-seg-item" aria-pressed="true">30d</button><button class="c-seg-item">90d</button></nav>',
+  body: `<section class="c-metrics-grid" id="stats"></section>
+<div class="charts-grid">
+  <section class="c-group-card"><div class="c-card-header"><h2 class="c-card-title">Daily visitors</h2></div><div class="chart-body" id="traffic"></div></section>
+  <section class="c-group-card"><div class="c-card-header"><h2 class="c-card-title">Daily revenue</h2></div><div class="chart-body" id="revenue"></div></section>
+  <section class="c-group-card"><div class="c-card-header"><h2 class="c-card-title">Acquisition</h2></div>
+    <div class="c-table-wrap"><table class="c-table"><thead><tr><th>Channel</th><th>Visitors</th><th>Share</th></tr></thead><tbody></tbody></table></div>
   </section>
-  <section class="panel"><h2>Live activity</h2><div aria-live="polite" id="feed"></div></section>
+  <section class="c-group-card"><div class="c-card-header"><h2 class="c-card-title">Live activity</h2></div><div aria-live="polite" id="feed" class="c-follow-list"></div></section>
 </div>`,
   css: `
-:root { --accent:#345abe; --bar:#168579 }
-@media(prefers-color-scheme:dark) { :root { --accent:#9ebaff; --bar:#64c7b9 } }
-.grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:18px }
-.stats div { border:1px solid var(--rule); border-radius:10px; background:var(--surface) }
-.stats { background:none; gap:12px; border:none }
-.up { color:var(--positive) }
-.down { color:var(--negative) }
-svg { width:100%; display:block; overflow:visible }
-svg text { fill:var(--muted); font:12px system-ui }
-svg .hit { cursor:crosshair; fill:transparent }
-svg .hit.selected { fill:var(--accent); opacity:.14 }
-output { display:block; margin:8px 0; color:var(--muted); font-weight:600 }
-th,td { text-align:right; padding-inline:5px }
-th:first-child,td:first-child { text-align:left }
-meter { display:block; width:100%; accent-color:var(--accent) }
-#feed .row { padding:12px 0; border-bottom:1px solid var(--rule) }
-#feed small { display:block }
-@media(max-width:800px) { .grid { grid-template-columns:1fr } }
+.charts-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.chart-body { padding: 14px 16px; }
+.up { color: var(--success); }
+.down { color: var(--destructive-foreground); }
+svg { width: 100%; display: block; overflow: visible; }
+svg text { fill: var(--muted-foreground); font: 11px var(--font-sans); }
+svg .hit { cursor: crosshair; fill: transparent; }
+svg .hit.selected { fill: var(--primary); opacity: .14; }
+output { display: block; margin-bottom: 8px; color: var(--muted-foreground); font-size: 12px; font-weight: 500; }
+.c-table th:not(:first-child), .c-table td:not(:first-child) { text-align: end; }
+.share-bar { margin-top: 4px; }
+@media (max-width: 800px) { .charts-grid { grid-template-columns: 1fr; } }
 `,
   js: `
 let days = 30;
@@ -328,10 +299,10 @@ function chart(root, rows, key, bars) {
   const x = i => 50 + width*(i+.5);
   const y = n => 184 - 164*n/max;
   const display = bars ? money : format;
-  const grid = [0,.5,1].map(t => '<path d="M50 '+y(max*t)+'h424" stroke="var(--rule)"/><text x="44" y="'+(y(max*t)+4)+'" text-anchor="end">'+display(Math.round(max*t))+'</text>').join('');
+  const grid = [0,.5,1].map(t => '<path d="M50 '+y(max*t)+'h424" stroke="var(--border)"/><text x="44" y="'+(y(max*t)+4)+'" text-anchor="end">'+display(Math.round(max*t))+'</text>').join('');
   const marks = bars
-    ? values.map((n,i) => '<rect x="'+(x(i)-width*.38)+'" y="'+y(n)+'" width="'+width*.76+'" height="'+(184-y(n))+'" fill="var(--bar)"/>').join('')
-    : '<polyline fill="none" stroke="var(--accent)" stroke-width="3" stroke-linejoin="round" points="'+values.map((n,i) => x(i)+','+y(n)).join(' ')+'"/>';
+    ? values.map((n,i) => '<rect x="'+(x(i)-width*.38)+'" y="'+y(n)+'" width="'+width*.76+'" height="'+(184-y(n))+'" rx="2" fill="var(--success)"/>').join('')
+    : '<polyline fill="none" stroke="var(--primary)" stroke-width="2.5" stroke-linejoin="round" points="'+values.map((n,i) => x(i)+','+y(n)).join(' ')+'"/>';
   const hits = rows.map((row,i) => '<rect class="hit" data-i="'+i+'" x="'+(50+i*width)+'" y="12" width="'+width+'" height="172"/>').join('');
   root.innerHTML = '<output></output><svg viewBox="0 0 480 214" tabindex="0" role="img" aria-label="Daily '+key+'. Use arrow keys to inspect dates.">'+grid+marks+hits+
     '<text x="50" y="207">'+dateLabel(rows[0].date)+'</text><text x="474" y="207" text-anchor="end">'+dateLabel(rows.at(-1).date)+'</text></svg>';
@@ -345,11 +316,11 @@ function render() {
   const daily = state.daily ?? [];
   const rows = daily.slice(-days);
   const current = totals(rows), previous = totals(daily.slice(-2*days,-days));
-  $('.stats').innerHTML = Object.entries(current).map(([label,value]) => {
+  $('#stats').innerHTML = Object.entries(current).map(([label,value]) => {
     const delta = previous[label] && daily.length>=days*2 ? 100*(value/previous[label]-1) : null;
     const shown = label==='Revenue' ? money(value) : label==='Conversion' ? value.toFixed(2)+'%' : format(value);
     const change = delta===null ? 'No comparison' : (delta>0?'+':'')+delta.toFixed(1)+'% vs prior '+days+'d';
-    return '<div><small>'+label+'</small><strong>'+shown+'</strong><small class="'+(delta<0?'down':'up')+'">'+change+'</small></div>';
+    return '<div class="c-metric-card"><span class="c-metric-label">'+label+'</span><strong class="c-metric-value">'+shown+'</strong><span class="c-metric-detail '+(delta!==null?(delta<0?'down':'up'):'')+'">'+change+'</span></div>';
   }).join('');
   const sources = new Map();
   for (const row of rows) {
@@ -357,9 +328,9 @@ function render() {
   }
   $('tbody').innerHTML = [...sources].sort((a,b) => b[1]-a[1]).map(([source,n]) => {
     const share = (100*n/(current.Visitors||1)).toFixed(1);
-    return '<tr><td>'+escapeText(source)+'</td><td>'+format(n)+'</td><td>'+share+'%<meter max="100" value="'+share+'"></meter></td></tr>';
+    return '<tr><td>'+escapeText(source)+'</td><td>'+format(n)+'</td><td>'+share+'%<span class="c-stage-track share-bar"><span class="c-stage-fill" style="--progress:'+share+'%"></span></span></td></tr>';
   }).join('');
-  $('#feed').innerHTML = (state.activity ?? []).map(item => '<div class="row"><div>'+escapeText(item.title)+'<small>'+escapeText(item.detail)+'</small></div><small>'+escapeText(item.time)+'</small></div>').join('');
+  $('#feed').innerHTML = (state.activity ?? []).map(item => '<div class="c-group-row"><div class="c-follow-main"><span class="c-follow-title">'+escapeText(item.title)+'</span><span class="c-follow-sub">'+escapeText(item.detail)+'</span></div><span class="c-card-meta">'+escapeText(item.time)+'</span></div>').join('');
   if (!rows.length) {
     $('#traffic').textContent = $('#revenue').textContent = 'No daily metrics yet.';
     return;
@@ -398,8 +369,8 @@ const blank = {
   description: 'A shared counter with live updates.',
   data: { count: 0 },
   actions: '',
-  body: '<section class="panel row"><output aria-live="polite">…</output><button class="primary" disabled>+ Increment</button></section>',
-  css: 'main { max-width:520px } section { margin-top:20px } output { font-size:36px }',
+  body: '<section class="c-group-card"><div class="c-group-row"><div class="c-follow-main"><span class="c-metric-label">Shared count</span><output class="c-metric-value" style="display:block" aria-live="polite">…</output></div><button class="c-btn c-btn-primary" disabled>+ Increment</button></div></section>',
+  css: '.c-container { max-width: 560px; }',
   js: `
 function render() {
   $('output').textContent = format(state.count ?? 0);
@@ -429,16 +400,26 @@ export function buildTemplate(template: MiniAppTemplate, name: string): {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>${title}</title>
+  <link rel="stylesheet" href="/sdk/conductor-ui.css">
   <link rel="stylesheet" href="styles.css">
   <script src="/sdk/conductor-app.js"></script>
   <script src="app.js" defer></script>
 </head>
 <body>
-  <main>
-    <header><h1>${title}</h1>${spec.actions}</header>
-    <p role="alert" id="error"></p>
-    ${spec.body}
-  </main>
+  <div class="c-app">
+    <header class="c-header">
+      <div class="c-header-left">
+        <h1 class="c-screen-title">${title}</h1>
+      </div>
+      <div class="c-header-actions">${spec.actions}</div>
+    </header>
+    <div class="c-scroll">
+      <main class="c-container">
+        <p role="alert" class="c-alert" id="error"></p>
+        ${spec.body}
+      </main>
+    </div>
+  </div>
 </body>
 </html>`;
   return {

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SqliteStore } from '@main/db/store';
+import { CONDUCTOR_UI_CSS } from '@main/mini-apps/conductor-ui';
 import { MiniAppService } from '@main/mini-apps/mini-app-service';
 import { CONDUCTOR_APP_SDK_JS } from '@main/mini-apps/templates';
 
@@ -31,6 +32,7 @@ describe('MiniAppService', () => {
     expect(app.files.map(f => f.path).sort()).toEqual(['app.js', 'index.html', 'styles.css']);
     const html = app.files.find(f => f.path === 'index.html')!.content;
     expect(html).toContain('&lt;demo&gt;');
+    expect(html).toContain('<link rel="stylesheet" href="/sdk/conductor-ui.css">');
     expect(html).toMatch(/<script src="\/sdk\/conductor-app.js"><\/script>\s*<script src="app.js"/);
     const js = app.files.find(f => f.path === 'app.js')!.content;
     expect(() => new Function(js)).not.toThrow();
@@ -114,6 +116,9 @@ describe('MiniAppService', () => {
     expect((await fetch(url + '..%2fdata.json')).status).toBe(400);
     const sdk = await fetch(base + '/sdk/conductor-app.js');
     expect(await sdk.text()).toBe(CONDUCTOR_APP_SDK_JS);
+    const uiCss = await fetch(base + '/sdk/conductor-ui.css');
+    expect(uiCss.headers.get('content-type')).toContain('text/css');
+    expect(await uiCss.text()).toBe(CONDUCTOR_UI_CSS);
     const starter = service.create({ name: 'Starter' });
     expect((await (await fetch(starter.url)).text()).match(/conductor-app\.js/g)).toHaveLength(1);
     await Promise.all([service.close(), service.close()]);

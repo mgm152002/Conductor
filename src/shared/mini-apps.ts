@@ -176,6 +176,7 @@ export function miniAppsGuidance(): string {
     '- Use `mini_app_list` and `mini_app_get` to discover existing mini apps, their files (`index.html`, `styles.css`, `app.js`), and live JSON data.',
     '- Use `mini_app_create` to build a new mini app from scratch (passing `files` and optional initial `data`) or from a starter template (`job-tracker`, `analytics-dashboard`, `blank`).',
     '- Mini apps automatically load `/sdk/conductor-app.js` which exposes `window.conductorApp` (`getData()`, `setData(obj)`, `patchData(obj)`, `onDataChange(cb)`, `onReload(cb)`) backed by Conductor\'s live data API & SSE stream.',
+    '- Include `<link rel="stylesheet" href="/sdk/conductor-ui.css">` to style Mini Apps with Conductor\'s native light/dark design tokens and UI primitives (`.c-app`, `.c-header`, `.c-container`, `.c-metrics-grid`, `.c-metric-card`, `.c-group-card`, `.c-btn`, `.c-badge`, `.c-seg-control`, `.c-field`, `.c-table`, `.c-dialog`, `.c-alert`, `.c-toast`; toggle `.dark` on `<html>` for dark mode).',
     '- Use `mini_app_update_files` to edit UI/code and `mini_app_read_data` / `mini_app_update_data` to read or mutate the app\'s live JSON state without rewriting UI code.',
     '- After building or modifying a mini app, ALWAYS verify it works by calling `mini_app_interact` (clicking/filling/checking DOM & consoleErrors) and/or `mini_app_screenshot`, and include the saved verification screenshot file path in your reply as a clickable Markdown `file://` link (and image when supported).',
   ].join('\n');

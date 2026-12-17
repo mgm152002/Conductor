@@ -8,6 +8,7 @@ import type {
   MiniAppChangedEvent, MiniAppDetail, MiniAppFile, MiniAppSummary, MiniAppTemplate,
 } from '@shared/mini-apps';
 import type { Store } from '../db/types';
+import { CONDUCTOR_UI_CSS } from './conductor-ui';
 import { buildTemplate, CONDUCTOR_APP_SDK_JS } from './templates';
 
 const columns = `id, name, description, icon, template, workspace_id AS workspaceId,
@@ -308,6 +309,11 @@ export class MiniAppService {
     if (get && path === '/sdk/conductor-app.js') {
       res.writeHead(200, { 'Content-Type': mime['.js']! });
       res.end(CONDUCTOR_APP_SDK_JS);
+      return;
+    }
+    if (get && path === '/sdk/conductor-ui.css') {
+      res.writeHead(200, { 'Content-Type': mime['.css']! });
+      res.end(CONDUCTOR_UI_CSS);
       return;
     }
     const asset = /^\/apps\/([^/]+)\/(.*)$/s.exec(path);
