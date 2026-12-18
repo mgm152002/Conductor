@@ -282,8 +282,15 @@ export function FlowEditor({
   }
 
   const point = (event: { clientX: number; clientY: number }): { x: number; y: number } => {
-    const rect = canvas.current?.getBoundingClientRect();
-    return { x: event.clientX - (rect?.left ?? 0), y: event.clientY - (rect?.top ?? 0) };
+    const element = canvas.current;
+    const rect = element?.getBoundingClientRect();
+    // The canvas is wider and taller than its viewport. Include the scroll
+    // offset so dragging and connecting remain anchored after panning.
+    const scroller = element?.parentElement;
+    return {
+      x: event.clientX - (rect?.left ?? 0) + (scroller?.scrollLeft ?? 0),
+      y: event.clientY - (rect?.top ?? 0) + (scroller?.scrollTop ?? 0),
+    };
   };
 
   const patchNodeLive = (id: string, x: number, y: number): void => {
