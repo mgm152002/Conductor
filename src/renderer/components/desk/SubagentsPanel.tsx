@@ -7,8 +7,8 @@ import {
   ChevronDown,
   ChevronRight,
   GitBranch,
+  Network,
   Square,
-  Users,
 } from 'lucide-react';
 import { isDelegationActive, type DelegatedSubagent } from '@shared/delegation';
 import type { Task } from '@shared/domain';
@@ -20,7 +20,7 @@ import { buildTimeline } from '../../lib/timeline';
 import { formatDuration } from '../../lib/time';
 import { isWorkingState } from '../../lib/thread-status';
 import { cn } from '../../lib/cn';
-import { AgentMark } from '../chat/AgentMark';
+import { SubagentIcon } from '../chat/AgentMark';
 import { SubagentStatusDot, SubagentStatusIcon, roleBadgeClass, shortModelName, subagentStatusMeta } from '../chat/SubagentBadge';
 import { MessagesTimeline } from '../chat/MessagesTimeline';
 import { WorkingIndicator } from '../chat/WorkingIndicator';
@@ -144,7 +144,7 @@ export default function SubagentsPanel({
   if (subagents.length === 0) {
     return (
       <DeskEmptyState
-        icon={Users}
+        icon={Network}
         title="No subagents yet"
         description={
           <>
@@ -208,6 +208,7 @@ export default function SubagentsPanel({
             const childElapsed = elapsedFor(child);
             const childModel = shortModelName(child.model);
             const agentLabel = child.agentName ?? child.agentId ?? 'Auto';
+            const status = subagentStatusMeta(child.workState);
             const attention = child.pendingApprovals + child.pendingQuestions;
             return (
               <li key={child.id} style={{ paddingLeft: indent }}>
@@ -217,19 +218,14 @@ export default function SubagentsPanel({
                   aria-selected={active}
                   onClick={() => { onSelect(child.id); }}
                   className={cn(
-                    'group flex w-full cursor-pointer items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-all',
+                    'group flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-all',
                     active
                       ? 'bg-card text-foreground shadow-xs ring-1 ring-border/80'
                       : 'text-muted-foreground hover:bg-muted/55 hover:text-foreground',
                     child.depth > 1 && 'relative before:absolute before:top-2 before:bottom-2 before:-left-2 before:w-px before:bg-border/70',
                   )}
                 >
-                  <div className="relative mt-0.5 shrink-0">
-                    <AgentMark agentId={child.agentId ?? agentLabel} name={agentLabel} size={20} />
-                    <span className="absolute -right-0.5 -bottom-0.5 rounded-full bg-background p-[1.5px]">
-                      <SubagentStatusDot state={child.workState} />
-                    </span>
-                  </div>
+                  <SubagentIcon agentId={child.agentId} name={agentLabel} model={child.model} />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
                       <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-foreground">{child.title}</span>
@@ -238,6 +234,10 @@ export default function SubagentsPanel({
                           {attention}
                         </span>
                       ) : null}
+                      <span className="inline-flex shrink-0" title={status.label}>
+                        <SubagentStatusDot state={child.workState} />
+                        <span className="sr-only">{status.label}</span>
+                      </span>
                       {childElapsed > 0 ? (
                         <span className="shrink-0 text-[10.5px] text-muted-foreground/80 tabular-nums">
                           {formatDuration(childElapsed)}
@@ -272,7 +272,7 @@ export default function SubagentsPanel({
           {/* Subagent workspace header */}
           <div className="shrink-0 border-b border-border/80 bg-card/40 px-3 py-2.5">
             <div className="flex items-center gap-2">
-              <AgentMark agentId={selected.agentId ?? selectedAgentLabel} name={selectedAgentLabel} size={22} />
+              <SubagentIcon agentId={selected.agentId} name={selectedAgentLabel} model={selected.model} />
               <div className="min-w-0 flex-1">
                 <p className="truncate text-[13px] font-semibold tracking-tight text-foreground" title={selected.title}>
                   {selected.title}

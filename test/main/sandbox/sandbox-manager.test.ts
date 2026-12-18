@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SandboxManager, SANDBOX_IMAGE, agentVolume, browserVolume, dockerSearchDirs, parseMemUsage, type DockerRunner } from '@main/sandbox/sandbox-manager';
 import { SandboxAgentService, groupSandboxKey } from '@main/sandbox/sandbox-agents';
 import { SandboxGateway } from '@main/sandbox/sandbox-gateway';
@@ -251,10 +251,10 @@ describe('SandboxAgentService', () => {
       return run!.guidance;
     };
     // No sandbox is running, so it is a (re)start.
-    expect(await guidance(first)).toMatch(/was just \(re\)started, so FIRST read \/home\/gem\/shared\/memory\.md/);
+    expect(await guidance(first)).toContain('When you start working in the sandbox, first read /home/gem/shared/memory.md');
     // Same CLI again, but still a fresh sandbox: also a restart.
     const second = addTurn('b', 'claude-code');
-    expect(await guidance(second)).toContain('FIRST read');
+    expect(await guidance(second)).toContain('first read');
     // Another CLI takes over.
     const third = addTurn('c', 'codex');
     expect(await guidance(third)).toContain('A different CLI or model has just taken over');
@@ -530,6 +530,54 @@ describe('SandboxAgentService', () => {
     subject.release({ id: 'thread-1', threadId: 'thread-1' });
   });
 
+  it('reports the run’s sandbox state and recovery without starting it for a status check', async () => {
+    const gateway = new SandboxGateway();
+    let rejectReady!: (error: Error) => void;
+    const ready = new Promise<void>((_resolve, reject) => { rejectReady = reject; });
+    const waitReady = vi.fn<() => Promise<void>>().mockReturnValueOnce(ready).mockResolvedValue(undefined);
+    const sandboxManager = new SandboxManager({ docker, waitReady });
+    const log = vi.fn();
+    const open = vi.spyOn(gateway, 'open').mockResolvedValue({
+      url: 'http://127.0.0.1:1234/mcp', listed: Promise.resolve(), toolNames: async () => [], dispose: () => {},
+    });
+    const subject = new SandboxAgentService({
+      store, manager: sandboxManager, gateway, approver: async () => 'accept', autoApprove: () => false,
+      deliverFile: () => {}, cliAvailable: () => true, log, agentWorkspace: () => 'agent-space',
+    });
+    const agent = subject.create(input);
+    const task = { id: 'thread-1', threadId: 'thread-1' };
+    subject.bindThread(task.threadId, agent.id);
+    const run = await subject.prepareStep(task as never, 'step-1', 'assisted_execution');
+    expect(run?.guidance).toContain('Use the "sandbox_status" tool');
+    const config = open.mock.calls[0]![0];
+    const status = config.sandboxStatus!;
+    const session = { config, listed: Promise.resolve(), markListed: () => {}, typedSecrets: new Set<string>() };
+    const checkStatus = () => gateway.call(session, 'sandbox_status', {}, new AbortController().signal);
+    expect(await checkStatus()).toMatchObject({ structuredContent: { state: 'stopped' } });
+    expect(dockerCalls).toEqual([]);
+
+    const starting = config.sandbox();
+    expect(status().state).toBe('starting');
+    const failed = expect(starting).rejects.toThrow('Readiness check failed');
+    await vi.waitFor(() => expect(waitReady).toHaveBeenCalledOnce());
+    rejectReady(new Error('Readiness check failed'));
+    await failed;
+    expect(status()).toEqual({ state: 'failed', message: 'The sandbox could not start: Readiness check failed' });
+
+    const retry = config.sandbox();
+    expect(status().state).toBe('starting');
+    await retry;
+    expect(status().state).toBe('ready');
+    expect(log.mock.calls.map(([, , activity]) => activity.status)).toEqual(['running', 'failed', 'running', 'completed']);
+    expect(new Set(log.mock.calls.map(([, , activity]) => activity.key))).toEqual(new Set(['sandbox-start:step-1']));
+
+    const stopping = sandboxManager.stop(agent.id);
+    expect(status().state).toBe('stopping');
+    await stopping;
+    expect(status().state).toBe('stopped');
+    subject.release(task);
+  });
+
   it('browses with the preferred browser and starts the sandbox only when it is needed', async () => {
     const closed: string[] = [];
     const fakeDriver = (): BrowserDriver => ({
@@ -579,6 +627,7 @@ describe('SandboxAgentService', () => {
     // An agent that only browses never gets a sandbox at all.
     const browseOnly = await tools('device', ['browser']);
     expect(browseOnly.names).not.toContain('return_file');
+    expect(browseOnly.names).toContain('sandbox_status');
     expect(browseOnly.guidance).toContain('You have no sandbox computer');
 
     const sandbox = await tools('sandbox');

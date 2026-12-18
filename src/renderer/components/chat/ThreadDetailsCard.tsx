@@ -17,7 +17,8 @@ import { agentLabel } from '../../lib/usage-format';
 import { cn } from '../../lib/cn';
 import { BotIcon, ChevronDownIcon, ChevronRightIcon, GitBranchIcon, MonitorIcon, ServerIcon, Spinner } from '../ui/icons';
 import { Dialog } from '../ui/primitives';
-import { AgentMark } from './AgentMark';
+import { SubagentIcon } from './AgentMark';
+import { shortModelName } from './SubagentBadge';
 import { PlanTaskRow, STATUS, agentChain } from './PlanCard';
 
 // The thread details card: a small glass card floating at
@@ -51,10 +52,10 @@ function SubagentRow({ planTask, step, details, onOpen }: { planTask: PlanTask; 
   return (
     <li>
       <button type="button" onClick={onOpen} disabled={step === undefined}
-        title={`${planTask.title}\n${chain.map((entry) => `${entry.name}${entry.model !== undefined ? ` · ${entry.model}` : ''}`).join(' → ')}`}
+        title={`${planTask.title}\n${chain.map((entry) => `${entry.name}${entry.model !== undefined ? ` · ${shortModelName(entry.model)}` : ''}`).join(' → ')}`}
         className={cn(ROW, 'group cursor-pointer disabled:cursor-default disabled:hover:bg-transparent')}>
         <span className="relative flex size-4 shrink-0 items-center justify-center">
-          {statusKey === 'running' ? <Spinner size={14} className="text-info" /> : <AgentMark agentId={current.agentId} name={current.name} size={16} />}
+          {statusKey === 'running' ? <Spinner size={14} className="text-info" /> : <SubagentIcon {...current} size={16} />}
           {statusKey === 'failed' ? <span aria-hidden="true" className="absolute -right-0.5 -bottom-0.5 size-2 rounded-full bg-destructive ring-2 ring-popover" /> : null}
           {fallbacks.length > 0 && statusKey !== 'failed' ? <span aria-hidden="true" className="absolute -right-0.5 -bottom-0.5 size-2 rounded-full bg-warning ring-2 ring-popover" /> : null}
         </span>

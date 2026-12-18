@@ -40,7 +40,7 @@ export type TimelineItem =
   | { kind: 'error'; id: string; text: string; at: string; stale?: boolean }
   | { kind: 'diagnostics'; id: string; text: string; at: string }
   | { kind: 'handoff'; id: string; fromAgent?: string; fromModel?: string; toAgentId: string; toAgent: string; toModel?: string; reason?: string; at: string }
-  | { kind: 'delegation'; id: string; delegationId: string; childTaskId: string; childThreadKey: string; title: string; role: string; agentName?: string; model?: string; isolation: string; mode: string; at: string };
+  | { kind: 'delegation'; id: string; delegationId: string; childTaskId: string; childThreadKey: string; title: string; role: string; agentId?: string; agentName?: string; model?: string; isolation: string; mode: string; at: string };
 
 type Json = Record<string, unknown>;
 
@@ -164,6 +164,7 @@ const WORK_VERBS: ReadonlyArray<{ match: RegExp; running: string; done: string }
   { match: /^(?:check|checked|checking)\s+(.+)$/i, running: 'Checking', done: 'Checked' },
   { match: /^(?:find|found|finding)\s+(.+)$/i, running: 'Finding', done: 'Found' },
   { match: /^(?:install|installed|installing)\s+(.+)$/i, running: 'Installing', done: 'Installed' },
+  { match: /^(?:start|started|starting)\s+(.+)$/i, running: 'Starting', done: 'Started' },
   { match: /^(?:build|built|building)\s+(.+)$/i, running: 'Building', done: 'Built' },
   { match: /^(?:test|tested|testing)\s+(.+)$/i, running: 'Testing', done: 'Tested' },
 ];
@@ -375,7 +376,8 @@ export function buildTimeline(task: Task, details: TaskDetails | null): Timeline
       if (delegationId !== undefined && childTaskId !== undefined && childThreadKey !== undefined) {
         flushProse();
         flushWork();
-        const agentName = str(logPayload['agentName']) ?? str(logPayload['agentId']);
+        const agentId = str(logPayload['agentId']);
+        const agentName = str(logPayload['agentName']) ?? agentId;
         const model = str(logPayload['model']);
         items.push({
           kind: 'delegation',
@@ -385,6 +387,7 @@ export function buildTimeline(task: Task, details: TaskDetails | null): Timeline
           childThreadKey,
           title,
           role: str(logPayload['role']) ?? 'general',
+          ...(agentId !== undefined ? { agentId } : {}),
           ...(agentName !== undefined ? { agentName } : {}),
           ...(model !== undefined ? { model } : {}),
           isolation: str(logPayload['isolation']) ?? 'shared',
@@ -429,11 +432,11 @@ export function buildTimeline(task: Task, details: TaskDetails | null): Timeline
     const source = str(logPayload['source']);
     const tone = toneForStatus(status);
     let existing = key !== undefined ? byKey.get(key) : undefined;
-    // A sealed entry belongs to an earlier segment. Fresh text that does not
-    // continue it (ACP reuses `acp:thought` after resetting its buffer) is a
-    // new segment: start a new row here rather than rewriting the old one.
-    // Completion-only updates (no text) still merge into the sealed entry.
-    if (existing !== undefined && text !== undefined && sealedEntries.has(existing)) {
+    const settlesWork = existing?.tone === 'running' && existing.icon !== 'thinking'
+      && (tone === 'success' || tone === 'error');
+    // ACP reuses its reasoning key after resetting the buffer. Split fresh
+    // text into a new segment, but let a tool's outcome settle its original row.
+    if (existing !== undefined && text !== undefined && sealedEntries.has(existing) && !settlesWork) {
       const prior = existing.detail ?? existing.label;
       const trimmed = text.trim();
       if (!trimmed.startsWith(prior) && !prior.startsWith(trimmed)) {
@@ -442,9 +445,7 @@ export function buildTimeline(task: Task, details: TaskDetails | null): Timeline
         existing = undefined;
       }
     }
-    // A completion update only carries a key and status; enrich the row
-    // that the matching start event already added. The row may live in an
-    // earlier group if assistant prose was flushed in between.
+    // Apply updates to the matching row even if it lives in an earlier group.
     if (existing !== undefined) {
       if (text !== undefined) existing.label = kind === 'reasoning' ? firstLine(text) : text.trim();
       Object.assign(existing,screenshotRefs(logPayload));

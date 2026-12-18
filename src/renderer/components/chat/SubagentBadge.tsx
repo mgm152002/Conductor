@@ -20,26 +20,24 @@ export function shortModelName(model: string | undefined): string | undefined {
   return model.split('/').pop() ?? model;
 }
 
+const DOT_COLOR: Record<DelegationWorkState, string> = {
+  working: 'bg-sky-500 dark:bg-sky-400',
+  waiting_for_children: 'bg-sky-500 dark:bg-sky-400',
+  waiting_for_approval: 'bg-amber-500 dark:bg-amber-400',
+  waiting_for_question: 'bg-amber-500 dark:bg-amber-400',
+  result_available: 'bg-emerald-500 dark:bg-emerald-400',
+  failed: 'bg-red-500 dark:bg-red-400',
+  cancelled: 'bg-muted-foreground/50',
+};
+
 export function SubagentStatusDot({ state, className }: { state: DelegationWorkState; className?: string }): React.JSX.Element {
-  switch (state) {
-    case 'working':
-    case 'waiting_for_children':
-      return (
-        <span className={cn('relative inline-flex size-2 shrink-0 items-center justify-center', className)} aria-hidden="true">
-          <span className="absolute inset-0 animate-ping rounded-full bg-sky-400/60" />
-          <span className="relative size-2 rounded-full bg-sky-500 dark:bg-sky-400" />
-        </span>
-      );
-    case 'waiting_for_approval':
-    case 'waiting_for_question':
-      return <span className={cn('size-2 shrink-0 rounded-full bg-amber-500 dark:bg-amber-400', className)} aria-hidden="true" />;
-    case 'result_available':
-      return <span className={cn('size-2 shrink-0 rounded-full bg-emerald-500 dark:bg-emerald-400', className)} aria-hidden="true" />;
-    case 'failed':
-      return <span className={cn('size-2 shrink-0 rounded-full bg-red-500 dark:bg-red-400', className)} aria-hidden="true" />;
-    case 'cancelled':
-      return <span className={cn('size-2 shrink-0 rounded-full bg-muted-foreground/50', className)} aria-hidden="true" />;
-  }
+  return (
+    <span className={cn('relative inline-flex size-2 shrink-0 rounded-full', DOT_COLOR[state], className)} aria-hidden="true">
+      {state === 'working' || state === 'waiting_for_children' ? (
+        <span className="absolute inset-0 rounded-full bg-sky-400/60 motion-safe:animate-ping" />
+      ) : null}
+    </span>
+  );
 }
 
 export function subagentStatusMeta(state: DelegationWorkState): { label: string; pillClass: string } {

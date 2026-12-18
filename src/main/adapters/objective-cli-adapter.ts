@@ -7,6 +7,7 @@ import { AGENT_PREFERENCE_ORDER } from '@shared/agent-preference';
 import { MAX_ATTACHMENT_EXTRACTED_CHARS, type AttachmentRef } from '@shared/attachments';
 import type { CatalogEntry } from '@shared/catalog';
 import { SANDBOX_MCP_KEY } from '@shared/sandbox-agents';
+import { MINI_APPS_MCP_KEY } from '@shared/mini-apps';
 import { artifactOutputInstruction } from '@shared/generated-artifacts';
 import type { PermissionProfile } from '@shared/domain';
 import { VISUAL_OUTPUT_INSTRUCTION } from '@shared/visual-output';
@@ -143,7 +144,7 @@ export function codexMcpOverrides(servers: readonly CodexMcpServer[] | undefined
       // MCP tool call ("requires approval, but approval policy is never").
       // The sandbox gateway asks the user itself, so Codex must not.
       // Conductor's question server only asks the user, so it needs no approval either.
-      if (server.key === SANDBOX_MCP_KEY || server.key === QUESTION_MCP_KEY) args.push('-c', `mcp_servers.${server.key}.default_tools_approval_mode="approve"`);
+      if (server.key === SANDBOX_MCP_KEY || server.key === QUESTION_MCP_KEY || server.key === MINI_APPS_MCP_KEY) args.push('-c', `mcp_servers.${server.key}.default_tools_approval_mode="approve"`);
       if (server.headers?.['Authorization']?.startsWith('Bearer ')) {
         args.push('-c', `mcp_servers.${server.key}.bearer_token_env_var=${tomlString(mcpTokenEnvName(server.key))}`);
       }

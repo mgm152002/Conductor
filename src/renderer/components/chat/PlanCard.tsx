@@ -8,7 +8,8 @@ import { formatDuration } from '../../lib/time';
 import { agentLabel, usageLabel } from '../../lib/usage-format';
 import { useWorkspaceStore } from '../../stores';
 import { BotIcon, ChevronDownIcon, ChevronRightIcon, FileTextIcon, LayersIcon, Spinner } from '../ui/icons';
-import { AgentMark } from './AgentMark';
+import { SubagentIcon } from './AgentMark';
+import { shortModelName } from './SubagentBadge';
 import { MessagesTimeline } from './MessagesTimeline';
 import { WorkIcon } from './WorkIcon';
 
@@ -30,8 +31,6 @@ export const STATUS: Record<TaskStep['status'], { label: string; tone: string }>
 };
 
 
-const shortModel = (model: string | undefined): string | undefined => model?.split('/').pop();
-
 /**
  * The agent chain for a step: every CLI (and model) it ran on, in order,
  * ending at the one that holds it now. One entry when there was no fallback.
@@ -39,11 +38,11 @@ const shortModel = (model: string | undefined): string | undefined => model?.spl
 export function agentChain(step: TaskStep | undefined, planAgent: string, fallbacks: readonly StepFallback[]): Array<{ agentId: string; name: string; model?: string | undefined }> {
   if (fallbacks.length === 0) {
     const id = step?.assignedAdapterId ?? planAgent;
-    return [{ agentId: id, name: agentLabel(id), model: shortModel(step?.run?.model) }];
+    return [{ agentId: id, name: agentLabel(id), model: step?.run?.model }];
   }
   const first = fallbacks[0]!;
-  const chain = [{ agentId: first.fromAgentId ?? planAgent, name: first.fromAgent ?? agentLabel(first.fromAgentId ?? planAgent), model: shortModel(first.fromModel) }];
-  for (const fallback of fallbacks) chain.push({ agentId: fallback.toAgentId, name: fallback.toAgent, model: shortModel(fallback.toModel) });
+  const chain = [{ agentId: first.fromAgentId ?? planAgent, name: first.fromAgent ?? agentLabel(first.fromAgentId ?? planAgent), model: first.fromModel }];
+  for (const fallback of fallbacks) chain.push({ agentId: fallback.toAgentId, name: fallback.toAgent, model: fallback.toModel });
   return chain;
 }
 
@@ -56,9 +55,9 @@ function AgentChain({ chain, compact = false }: { chain: ReturnType<typeof agent
         return (
           <span key={`${entry.agentId}-${index}`} className="flex min-w-0 items-center gap-1">
             {index > 0 ? <span aria-hidden="true" className="text-muted-foreground/70">→</span> : null}
-            <AgentMark agentId={entry.agentId} name={entry.name} size={14} />
+            <SubagentIcon {...entry} size={14} />
             <span className={cn('truncate', last ? 'text-muted-foreground' : 'line-through decoration-muted-foreground/50')}>
-              {entry.name}{!compact && entry.model !== undefined ? ` · ${entry.model}` : ''}
+              {entry.name}{!compact && entry.model !== undefined ? ` · ${shortModelName(entry.model)}` : ''}
             </span>
           </span>
         );
@@ -74,6 +73,7 @@ export function PlanTaskRow({ task, planTask, step, details, defaultOpen }: { ta
   const usage = step !== undefined ? details.usage?.byStep[step.id] : undefined;
   const fallbacks = useMemo(() => step === undefined ? [] : stepFallbacks(details.events, step.id), [step, details.events]);
   const chain = useMemo(() => agentChain(step, planTask.agent, fallbacks), [step, planTask.agent, fallbacks]);
+  const current = chain[chain.length - 1]!;
   const events = useMemo(
     () => step === undefined ? [] : details.events.filter((e) => e.stepId === step.id && e.kind !== 'transition'),
     [step, details],
@@ -105,14 +105,14 @@ export function PlanTaskRow({ task, planTask, step, details, defaultOpen }: { ta
       >
         <span className="relative flex size-4 shrink-0 items-center justify-center">
           {statusKey === 'running' ? <Spinner size={14} className="text-info" />
-            : <AgentMark agentId={chain[chain.length - 1]!.agentId} name={chain[chain.length - 1]!.name} size={16} />}
+            : <SubagentIcon {...current} size={16} />}
           {statusKey === 'failed' ? <span aria-hidden="true" className="absolute -right-0.5 -bottom-0.5 size-2 rounded-full bg-destructive ring-2 ring-background" /> : null}
           {statusKey === 'pending' || statusKey === 'skipped' || statusKey === 'cancelled' ? <span aria-hidden="true" className="absolute inset-0 rounded-[4px] bg-background/50" /> : null}
         </span>
         <span className={cn('min-w-0 flex-1 truncate text-sm font-medium leading-4', statusKey === 'pending' ? 'text-muted-foreground' : 'text-foreground/85')}>{planTask.title}</span>
         <span className={cn('flex max-w-1/2 shrink-0 items-center gap-1 text-2xs tabular-nums', statusKey === 'failed' ? 'text-destructive-foreground' : 'text-muted-foreground')}>
           <span className="truncate">
-            {fallbacks.length > 0 ? <span className="text-warning">{chain.map((entry) => entry.name).join(' → ')}</span> : (chain[chain.length - 1]!.model ?? chain[chain.length - 1]!.name)}
+            {fallbacks.length > 0 ? <span className="text-warning">{chain.map((entry) => entry.name).join(' → ')}</span> : (shortModelName(current.model) ?? current.name)}
           </span>
           {duration !== undefined ? <span className="shrink-0">· {duration}</span> : null}
           {usage !== undefined ? <span className="hidden shrink-0 sm:inline">· {usageLabel(usage).replace(' tokens', ' tok')}</span> : null}

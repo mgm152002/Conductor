@@ -8,7 +8,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { z } from 'zod';
-import { SandboxGateway, isLookOnly, toolGroup } from '@main/sandbox/sandbox-gateway';
+import { SandboxGateway, isLookOnly, toolGroup, type SandboxAvailability } from '@main/sandbox/sandbox-gateway';
 import { readSandboxFile } from '@main/sandbox/sandbox-agents';
 import { agentMemory, agentMemoryNamespace, SHARED_MEMORY_NAMESPACE } from '@main/sandbox/agent-memory';
 import { SharedKnowledgeSync, chunkText } from '@main/sandbox/shared-knowledge';
@@ -111,6 +111,32 @@ describe('isLookOnly', () => {
 });
 
 describe('SandboxGateway', () => {
+  it.each([false, true])('serves sandbox status without acquiring the sandbox or asking for approval (disabled: %s)', async (noSandbox) => {
+    let acquired = false;
+    let asked = false;
+    let snapshot: SandboxAvailability = noSandbox
+      ? { state: 'disabled', message: 'This run has no sandbox.' }
+      : { state: 'starting', message: 'The sandbox is starting.' };
+    const opened = await gateway.open({
+      agentName: 'Researcher', tools: ['shell'], approval: 'all', lazySandbox: true, noSandbox,
+      sandboxStatus: () => snapshot,
+      sandbox: async () => { acquired = true; throw new Error('Unexpected sandbox acquisition'); },
+      decide: async () => { asked = true; return 'decline'; },
+    });
+    const cli = await connect(opened.url);
+    try {
+      expect((await cli.listTools()).tools.map((tool) => tool.name)).toContain('sandbox_status');
+      const check = () => cli.callTool({ name: 'sandbox_status' });
+      expect(await check()).toMatchObject({ structuredContent: snapshot });
+      if (!noSandbox) {
+        snapshot = { state: 'ready', message: 'The sandbox is ready.' };
+        expect(await check()).toMatchObject({ structuredContent: snapshot });
+      }
+      expect(acquired).toBe(false);
+      expect(asked).toBe(false);
+    } finally { await cli.close(); }
+  });
+
   it('passes Markdown and explicitly chosen attachment paths through the Slack tool', async () => {
     const opened = await gateway.open({
       agentName: 'Researcher', tools: ['files'], approval: 'risky',

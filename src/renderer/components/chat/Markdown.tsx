@@ -1,11 +1,13 @@
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
-import 'katex/dist/katex.min.css';
+// Match the markup produced by rehype-katex's locked KaTeX version.
+import '../../../../node_modules/rehype-katex/node_modules/katex/dist/katex.min.css';
 import { Suspense, lazy, memo, createContext, useContext, useState, isValidElement, type ImgHTMLAttributes, type ReactNode } from 'react';
 import type { Element } from 'hast';
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
 import { LocalFileLink, isLocalFileHref } from './LocalFileLink';
 import remarkGfm from 'remark-gfm';
+import { remarkLatexDelimiters } from './remark-latex-delimiters';
 import { cn } from '../../lib/cn';
 import { splitVideoUrls, splitVisualBlocks, visualSourceToSvg } from '../../lib/visuals';
 import { splitArtifactBlocks } from '@shared/generated-artifacts';
@@ -35,7 +37,7 @@ const InPreContext = createContext(false);
 const ListDepthContext = createContext(0);
 
 /** Hoisted plugin arrays so react-markdown keeps one unified processor across renders. */
-const REMARK_PLUGINS = [remarkGfm, remarkMath];
+const REMARK_PLUGINS = [remarkGfm, remarkMath, remarkLatexDelimiters];
 const REHYPE_PLUGINS = [rehypeKatex];
 
 // Matches a reference-style link/footnote definition like `[id]: https://...`.

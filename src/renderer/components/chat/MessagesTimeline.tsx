@@ -33,8 +33,8 @@ import {
   AlertCircleIcon, ChevronRightIcon, ListChecksIcon, SparklesIcon, TerminalIcon, XIcon,
 } from '../ui/icons';
 import { AttachmentTray } from '../attachments';
-import { AgentMark, HandoffDivider } from './AgentMark';
-import { SubagentStatusDot, SubagentStatusIcon, roleBadgeClass, shortModelName, subagentStatusMeta } from './SubagentBadge';
+import { HandoffDivider, SubagentIcon } from './AgentMark';
+import { SubagentStatusIcon, roleBadgeClass, shortModelName, subagentStatusMeta } from './SubagentBadge';
 import { MessageActions } from './MessageActions';
 import { UserText } from './UserText';
 import { useSmoothText } from '../../hooks/useSmoothText';
@@ -204,9 +204,10 @@ function DelegationCard({ item }: { item: Extract<TimelineItem, { kind: 'delegat
 
   const title = live?.title ?? item.title;
   const role = live?.role ?? item.role;
-  const agentName = live?.agentName ?? item.agentName ?? live?.agentId ?? 'Subagent';
-  const agentId = live?.agentId ?? agentName;
-  const model = shortModelName(live?.model ?? item.model);
+  const agentId = live?.agentId ?? item.agentId;
+  const agentName = live?.agentName ?? item.agentName ?? agentId ?? 'Subagent';
+  const model = live?.model ?? item.model;
+  const modelName = shortModelName(model);
   const isolation = live?.isolation ?? item.isolation;
   const statusMeta = live ? subagentStatusMeta(live.workState) : null;
   const attention = live ? live.pendingApprovals + live.pendingQuestions : 0;
@@ -220,14 +221,7 @@ function DelegationCard({ item }: { item: Extract<TimelineItem, { kind: 'delegat
       onClick={() => { document.dispatchEvent(new CustomEvent('conductor:subagent', { detail: item.delegationId })); }}
       className="group flex w-full cursor-pointer items-center gap-2.5 rounded-xl border border-border/80 bg-card/60 px-3 py-2.5 text-left text-xs transition-all hover:border-ring/50 hover:bg-card"
     >
-      <div className="relative shrink-0">
-        <AgentMark agentId={agentId} name={agentName} size={24} />
-        {live ? (
-          <span className="absolute -right-0.5 -bottom-0.5 rounded-full bg-background p-[1.5px]">
-            <SubagentStatusDot state={live.workState} />
-          </span>
-        ) : null}
-      </div>
+      <SubagentIcon agentId={agentId} name={agentName} model={model} />
       <span className="min-w-0 flex-1">
         <span className="flex items-center gap-2">
           <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground">{title}</span>
@@ -249,7 +243,7 @@ function DelegationCard({ item }: { item: Extract<TimelineItem, { kind: 'delegat
           ) : null}
         </span>
         <span className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-          <span className="font-medium text-foreground/75">{agentName}{model ? ` · ${model}` : ''}</span>
+          <span className="font-medium text-foreground/75">{agentName}{modelName ? ` · ${modelName}` : ''}</span>
           <span className={cn('rounded px-1.5 py-px text-[10px] font-medium capitalize', roleBadgeClass(role))}>{role}</span>
           {isolation === 'worktree' ? (
             <span className="inline-flex items-center gap-0.5 rounded bg-muted/80 px-1.5 py-px text-[10px] text-muted-foreground">

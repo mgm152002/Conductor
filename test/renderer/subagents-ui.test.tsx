@@ -6,8 +6,12 @@ import { MemoryRouter } from 'react-router-dom';
 import type { DelegatedSubagent } from '@shared/delegation';
 import type { Task } from '@shared/domain';
 import SubagentsPanel from '../../src/renderer/components/desk/SubagentsPanel';
+import { SubagentIcon } from '../../src/renderer/components/chat/AgentMark';
 import { MessagesTimeline } from '../../src/renderer/components/chat/MessagesTimeline';
+import { SubagentStatusDot } from '../../src/renderer/components/chat/SubagentBadge';
+import { BrandMark } from '../../src/renderer/components/ui/BrandMarks';
 import { DelegationContext } from '../../src/renderer/lib/delegation-context';
+import { buildTimeline } from '../../src/renderer/lib/timeline';
 import { SuggestionsInbox } from '../../src/renderer/components/suggestions/SuggestionsInbox';
 import { useApprovalStore, useQuestionStore, useTaskStore, useThreadTierStore } from '../../src/renderer/stores';
 
@@ -99,6 +103,55 @@ describe('T3-style Subagent UI & Inbox behavior', () => {
     host.remove();
   });
 
+  it.each([
+    'working', 'waiting_for_children', 'waiting_for_approval', 'waiting_for_question',
+    'result_available', 'failed', 'cancelled',
+  ] as const)('gives the %s dot its own dimensions in inline content', (state) => {
+    mount(<span><SubagentStatusDot state={state} /></span>);
+    const dot = host.querySelector('span > span')!;
+    expect(dot.classList.contains('inline-flex')).toBe(true);
+    expect(dot.classList.contains('size-2')).toBe(true);
+    expect(dot.className).toMatch(/\bbg-/);
+    expect(dot.childElementCount).toBe(state === 'working' || state === 'waiting_for_children' ? 1 : 0);
+  });
+
+  it.each([
+    ['antigravity', 'gemini-4-neon-medium', 'gemini'],
+    ['opencode', 'openai/custom-deployment', 'openai'],
+    ['claude-code', 'claude-sonnet-4-5', 'claude'],
+    ['codex', 'unknown-model', 'openai'],
+    ['antigravity', undefined, 'google'],
+  ] as const)('uses the model brand then the CLI for %s / %s', (agentId, model, expected) => {
+    mount(<><SubagentIcon agentId={agentId} name={agentId} model={model} /><BrandMark brand={expected} /></>);
+    const tile = host.firstElementChild as HTMLElement;
+    const mark = tile.querySelector('svg')!;
+    expect(mark.innerHTML).toBe(host.lastElementChild?.innerHTML);
+    expect(mark.getAttribute('fill')).toBe('currentColor');
+    expect(tile.classList.contains('bg-muted')).toBe(true);
+    expect(tile.style.backgroundColor).toBe('');
+  });
+
+  it('keeps a monogram for an unknown subagent', () => {
+    mount(<SubagentIcon agentId="local" name="Local Agent" />);
+    expect(host.textContent).toBe('LA');
+  });
+
+  it('preserves the CLI mark when a saved delegation has no model or live data', () => {
+    const task = makeTask();
+    const items = buildTimeline(task, {
+      task, steps: [], artifacts: [], attachments: [], approvals: [], verification: null,
+      events: [{
+        id: 'event', taskId: task.id, kind: 'log', createdAt: task.createdAt,
+        payload: {
+          kind: 'delegation', delegationId: 'sub_1', childTaskId: 'child', childThreadKey: 'child',
+          agentId: 'codex', agentName: 'Codex CLI',
+        },
+      }],
+    });
+    mount(<MessagesTimeline live={false} items={items.filter((item) => item.kind === 'delegation')} />);
+    expect(host.querySelector('[title="Codex CLI"] > svg')).not.toBeNull();
+  });
+
   it('renders SubagentsPanel with T3-style roster, live status, collapsible brief, and composer', () => {
     const runningChild = makeSubagent();
     const completedChild = makeSubagent({
@@ -129,6 +182,8 @@ describe('T3-style Subagent UI & Inbox behavior', () => {
     expect(host.textContent).toContain('Audit OAuth token refresh');
     expect(host.textContent).toContain('Write unit tests for refresh lock');
     expect(host.textContent).toContain('Codex · gpt-5.4');
+    expect(host.querySelectorAll('[title="Codex"] > svg[fill="currentColor"]')).toHaveLength(2);
+    expect(host.querySelector('[role="option"] [title="Completed"] .bg-emerald-500')).not.toBeNull();
     expect(host.querySelector('input[placeholder="Steer Audit OAuth token refresh…"]')).not.toBeNull();
 
     // Task brief disclosure expands on click
@@ -148,7 +203,7 @@ describe('T3-style Subagent UI & Inbox behavior', () => {
   });
 
   it('renders live inline DelegationCard in MessagesTimeline and dispatches conductor:subagent on click', () => {
-    const liveChild = makeSubagent();
+    const liveChild = makeSubagent({ agentId: 'antigravity', agentName: 'Antigravity CLI', model: 'google/gemini-4-neon-medium' });
     const map = new Map([[liveChild.id, liveChild]]);
     const received: string[] = [];
     const onEvent = (e: Event): void => { received.push((e as CustomEvent<string>).detail); };
@@ -178,7 +233,9 @@ describe('T3-style Subagent UI & Inbox behavior', () => {
 
     expect(host.textContent).toContain('Audit OAuth token refresh');
     expect(host.textContent).toContain('Working');
-    expect(host.textContent).toContain('Codex · gpt-5.4');
+    expect(host.textContent).toContain('Antigravity CLI · gemini-4-neon-medium');
+    expect(host.querySelector('button > [title="Antigravity CLI"] > svg[fill="currentColor"]')).not.toBeNull();
+    expect(host.querySelectorAll('.bg-sky-500')).toHaveLength(1);
     expect(host.textContent).toContain('worktree');
 
     const button = host.querySelector('button');
