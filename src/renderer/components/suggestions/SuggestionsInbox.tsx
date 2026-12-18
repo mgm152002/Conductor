@@ -107,7 +107,7 @@ export function SuggestionsInbox({ variant = 'inline' }: { /** `bar` opens under
         className={variant === 'bar' ? 'bar-icon relative' : variant === 'footer' ? 'side-icon relative size-7' : cn(SIDEBAR_ICON, 'relative')}
       >
         <InboxIcon size={variant === 'footer' ? 14 : 15} />
-        {total > 0 ? <span className="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-0.5 text-[9px] font-semibold text-primary-foreground tabular-nums">{total}</span> : null}
+        {total > 0 ? <span className={cn('absolute -top-0.5 -right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full px-0.5 text-[9px] font-semibold tabular-nums', variant === 'footer' ? 'bg-sidebar-row-active text-sidebar-foreground' : 'bg-primary text-primary-foreground')}>{total}</span> : null}
       </button>
       {open ? (
         <div role="dialog" aria-label="Inbox" className={cn('animate-pop-in absolute z-50 w-80 rounded-xl border border-border bg-surface-raised p-3 text-left shadow-pop', variant === 'bar' ? 'top-9 right-0' : variant === 'footer' ? 'bottom-9 left-0' : 'top-9 left-0')}>

@@ -1,111 +1,711 @@
-import { useEffect, useState } from 'react';
-import { MenuSelect } from '../components/ui/MenuSelect';
+import { createPortal } from 'react-dom';
+import { useUiStore } from '../stores';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import type { AdapterRecord, DagWorkflow, WorkflowTestReport } from '@shared/domain';
-import { WorkflowSaveSchema, type WorkflowHistoryRun } from '@shared/automation-contract';
+import type { WorkflowHistoryRun } from '@shared/automation-contract';
+import type { AgentFlow } from '@shared/agent-flows';
+import type { SandboxAgent } from '@shared/sandbox-agents';
 import { ScreenScaffold } from './ScreenScaffold';
-import { DelegateToCloudButton } from '../components/phone/DelegateToCloudButton';
 import { useWorkspaces } from '../hooks/useWorkspaces';
-import { buttonClass, Field, inputClass, JsonField, lines, message, panelClass, pretty, readJson } from '../components/automation/fields';
-import { WorkflowIcon } from '../components/ui/icons';
+import { cn } from '../lib/cn';
+import { message } from '../components/automation/fields';
+import { DelegateToCloudButton } from '../components/phone/DelegateToCloudButton';
+import { MenuSelect } from '../components/ui/MenuSelect';
+import { Alert, Badge, Button, Dialog } from '../components/ui/primitives';
+import { CheckIcon, ClockIcon, ExternalLinkIcon, HistoryIcon, PlayIcon, PlusIcon, WorkflowIcon } from '../components/ui/icons';
+import { FlowEditor } from '../components/agents/FlowEditor';
+import { FlowHistory } from '../components/agents/FlowHistory';
+import { describeCron } from '../lib/flow-schedule';
+import { WorkflowListPanel } from '../components/workflows/WorkflowListPanel';
+import { WorkflowStepsEditor } from '../components/workflows/WorkflowStepsEditor';
+import { WorkflowSettingsEditor } from '../components/workflows/WorkflowSettingsEditor';
+import { WorkflowRunHistoryTab } from '../components/workflows/WorkflowRunHistoryTab';
+import { WorkflowVersionsTab } from '../components/workflows/WorkflowVersionsTab';
+import {
+  buildWorkflowSaveInput,
+  createStarterDraft,
+  draftFingerprint,
+  summarizeTriggers,
+  workflowToDraft,
+  type WorkflowDraft,
+} from '../components/workflows/workflow-draft';
 
-const starter = {
-  name: '', triggers: [{ kind: 'manual' as const }], inputSchema: null, outputSchema: null, requiredContext: [],
-  steps: [{ id: 'step-1', description: 'Describe the work to perform', requiredCapability: 'objective.fulfill', dependsOn: [], requiresApproval: true }],
-  validationCriteria: [], errorRecovery: { kind: 'abort' as const }, memoryUpdates: [],
-};
-function editFields(w: typeof starter | DagWorkflow) {
-  return { name: w.name, triggers: pretty(w.triggers), inputSchema: pretty(w.inputSchema), outputSchema: pretty(w.outputSchema), requiredContext: w.requiredContext.join('\n'), steps: pretty(w.steps), validationCriteria: pretty(w.validationCriteria), errorRecovery: pretty(w.errorRecovery), memoryUpdates: pretty(w.memoryUpdates) };
-}
+type EditorTab = 'steps' | 'settings' | 'run' | 'versions';
+type WorkflowsView =
+  | { kind: 'flow'; id: string | 'new' }
+  | { kind: 'flow-history' }
+  | { kind: 'pipeline' };
+
+const TABS: ReadonlyArray<{ id: EditorTab; label: string }> = [
+  { id: 'steps', label: 'Steps' },
+  { id: 'settings', label: 'Settings' },
+  { id: 'run', label: 'Run & History' },
+  { id: 'versions', label: 'Versions' },
+];
+
 export function WorkflowsScreen(): React.JSX.Element {
+  const slot = useUiStore((state) => state.sidebarSlot);
+  const [flows, setFlows] = useState<AgentFlow[]>([]);
+  const [sandboxAgents, setSandboxAgents] = useState<SandboxAgent[]>([]);
+  const [view, setView] = useState<WorkflowsView>({ kind: 'pipeline' });
+  const [deletingFlow, setDeletingFlow] = useState<AgentFlow | null>(null);
+  const lastFlowRef = useRef<string | undefined>(undefined);
   const [items, setItems] = useState<DagWorkflow[]>([]);
   const [adapters, setAdapters] = useState<AdapterRecord[]>([]);
   const [selected, setSelected] = useState<DagWorkflow | null>(null);
   const [versions, setVersions] = useState<DagWorkflow[]>([]);
   const [history, setHistory] = useState<WorkflowHistoryRun[]>([]);
-  const [fields, setFields] = useState(() => editFields(starter));
+  const [draft, setDraft] = useState<WorkflowDraft>(() => createStarterDraft());
+  const [baseline, setBaseline] = useState<string>(() => draftFingerprint(createStarterDraft()));
+  const [activeTab, setActiveTab] = useState<EditorTab>('steps');
+  const [query, setQuery] = useState('');
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [test, setTest] = useState<WorkflowTestReport | null>(null);
+  const [testReport, setTestReport] = useState<WorkflowTestReport | null>(null);
   const [runWorkspace, setRunWorkspace] = useState('');
   const [taskId, setTaskId] = useState('');
+
+  const userInteractedRef = useRef(false);
+  const loadSeqRef = useRef(0);
+
   const { workspaces, activeWorkspaceId, error: workspaceError } = useWorkspaces();
   const workspaceId = runWorkspace || activeWorkspaceId || workspaces[0]?.id || '';
-  const change = (key: keyof typeof fields) => (value: string) => { setFields(f => ({ ...f, [key]: value })); setNotice(''); };
-  const refresh = async () => { setItems(await window.conductor.workflows.list()); };
-  async function load(workflow: DagWorkflow) {
-    setSelected(workflow); setFields(editFields(workflow)); setTest(null); setNotice('');
-    const [v, h] = await Promise.all([window.conductor.workflows.versions(workflow.workflowId), window.conductor.workflows.history(workflow.workflowId)]);
-    setVersions(v); setHistory(h);
-  }
-  async function perform(action: () => Promise<void>) {
-    setBusy(true); setError('');
-    try { await action(); } catch (e) { setError(message(e)); } finally { setBusy(false); }
-  }
-  useEffect(() => { let live = true; window.conductor.workflows.list().then(list => { if (live) setItems(list); }).catch(e => { if (live) setError(message(e)); }).finally(() => { if (live) setLoading(false); }); return () => { live = false; }; }, []);
-  useEffect(() => { let live = true; window.conductor.registry.listAdapters().then(list => { if (live) setAdapters(list); }).catch(() => { /* Editing saved definitions remains usable when capability discovery fails. */ }); return () => { live = false; }; }, []);
-  const newWorkflow = () => { setSelected(null); setVersions([]); setHistory([]); setFields(editFields(starter)); setError(''); setNotice(''); setTest(null); setTaskId(''); };
-  async function save() {
-    const input = WorkflowSaveSchema.safeParse({
-      ...(selected ? { workflowId: selected.workflowId } : {}), name: fields.name,
-      triggers: readJson('Triggers', fields.triggers), inputSchema: readJson('Input schema', fields.inputSchema), outputSchema: readJson('Output schema', fields.outputSchema),
-      requiredContext: lines(fields.requiredContext), steps: readJson('Steps', fields.steps), validationCriteria: readJson('Validation criteria', fields.validationCriteria),
-      errorRecovery: readJson('Error recovery', fields.errorRecovery), memoryUpdates: readJson('Memory updates', fields.memoryUpdates),
+
+  const dirty = useMemo(() => draftFingerprint(draft) !== baseline, [draft, baseline]);
+
+  const [pendingChange, setPendingChange] = useState<(() => void) | null>(null);
+  const changeDraft = (action: () => void): void => {
+    if (dirty) setPendingChange(() => action);
+    else action();
+  };
+  const openWorkflow = (workflow: DagWorkflow): void => {
+    if (view.kind === 'pipeline' && workflow.workflowId === selected?.workflowId && workflow.version === selected.version) return;
+    changeDraft(() => {
+      setView({ kind: 'pipeline' });
+      void perform(() => loadWorkflow(workflow));
     });
-    if (!input.success) throw new Error(input.error.issues.map(i => `${i.path.join('.')}: ${i.message}`).join('\n'));
-    const saved = await window.conductor.workflows.save(input.data);
-    await refresh(); await load(saved); setNotice(`Saved version ${saved.version}. Previous versions are retained.`);
-  }
-  async function execute(mode: 'start' | 'test') {
+  };
+  const openFlow = (id: string | 'new'): void => {
+    changeDraft(() => {
+      userInteractedRef.current = true;
+      if (id !== 'new') lastFlowRef.current = id;
+      setView({ kind: 'flow', id });
+    });
+  };
+  const openFlowHistory = (): void => {
+    changeDraft(() => {
+      userInteractedRef.current = true;
+      setView({ kind: 'flow-history' });
+    });
+  };
+
+  const latestVersion = useMemo(() => {
+    if (!selected) return 0;
+    return versions.reduce((max, item) => Math.max(max, item.version), selected.version);
+  }, [selected, versions]);
+
+  const visibleItems = useMemo(() => {
+    const trimmed = query.trim().toLowerCase();
+    if (!trimmed) return items;
+    return items.filter((workflow) => (
+      workflow.name.toLowerCase().includes(trimmed)
+      || workflow.steps.some((step) => step.id.toLowerCase().includes(trimmed) || step.description.toLowerCase().includes(trimmed))
+    ));
+  }, [items, query]);
+
+  const loadWorkflow = useCallback(async (workflow: DagWorkflow) => {
+    const seq = ++loadSeqRef.current;
+    const nextDraft = workflowToDraft(workflow);
+    setVersions([]);
+    setHistory([]);
+    setSelected(workflow);
+    setDraft(nextDraft);
+    setBaseline(draftFingerprint(nextDraft));
+    setTestReport(null);
+    setNotice('');
+    setTaskId('');
+    const [versionList, historyList] = await Promise.all([
+      window.conductor.workflows.versions(workflow.workflowId),
+      window.conductor.workflows.history(workflow.workflowId),
+    ]);
+    if (seq !== loadSeqRef.current) return;
+    setVersions(versionList.length > 0 ? versionList : [workflow]);
+    setHistory(historyList);
+  }, []);
+
+  const refresh = useCallback(async () => {
+    const list = await window.conductor.workflows.list();
+    setItems(list);
+    return list;
+  }, []);
+
+  const perform = useCallback(async (action: () => Promise<void>) => {
+    setBusy(true);
+    setError('');
+    try {
+      await action();
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let live = true;
+    Promise.all([
+      window.conductor.flows.list().catch(() => [] as AgentFlow[]),
+      window.conductor.sandboxAgents.list().catch(() => [] as SandboxAgent[]),
+      window.conductor.workflows.list(),
+    ])
+      .then(async ([flowList, agentList, list]) => {
+        if (!live) return;
+        setFlows(flowList);
+        setSandboxAgents(agentList);
+        setItems(list);
+        if (!userInteractedRef.current) {
+          if (flowList.length > 0) {
+            lastFlowRef.current = flowList[0]!.id;
+            setView({ kind: 'flow', id: flowList[0]!.id });
+          } else if (list[0]) {
+            setView({ kind: 'pipeline' });
+            await loadWorkflow(list[0]);
+          } else {
+            setView({ kind: 'flow', id: 'new' });
+          }
+        }
+      })
+      .catch((err) => {
+        if (live) setError(message(err));
+      })
+      .finally(() => {
+        if (live) setLoading(false);
+      });
+    return () => {
+      live = false;
+    };
+  }, [loadWorkflow]);
+
+  useEffect(() => {
+    let live = true;
+    window.conductor.registry
+      .listAdapters()
+      .then((list) => {
+        if (live) setAdapters(list);
+      })
+      .catch(() => {
+        /* Editing saved definitions remains usable when capability discovery fails. */
+      });
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  const startNewWorkflow = (): void => {
+    userInteractedRef.current = true;
+    loadSeqRef.current += 1;
+    setView({ kind: 'pipeline' });
+    const starter = createStarterDraft();
+    setSelected(null);
+    setVersions([]);
+    setHistory([]);
+    setDraft(starter);
+    setBaseline(draftFingerprint(starter));
+    setActiveTab('steps');
+    setError('');
+    setNotice('');
+    setTestReport(null);
+    setTaskId('');
+  };
+
+  const patchDraft = (patch: Partial<WorkflowDraft>): void => {
+    userInteractedRef.current = true;
+    setDraft((current) => ({ ...current, ...patch }));
+    setNotice('');
+  };
+
+  const revertDraft = (): void => {
+    if (!selected) return;
+    const restored = workflowToDraft(selected);
+    setDraft(restored);
+    setBaseline(draftFingerprint(restored));
+    setError('');
+    setNotice('');
+  };
+
+  const save = async (): Promise<void> => {
+    const input = buildWorkflowSaveInput(draft, selected?.workflowId);
+    const saved = await window.conductor.workflows.save(input);
+    await refresh();
+    await loadWorkflow(saved);
+    setNotice(`Saved version ${saved.version}. Previous versions are retained.`);
+  };
+
+  const execute = async (mode: 'start' | 'test'): Promise<void> => {
     if (!selected) return;
     const request = { workflowId: selected.workflowId, version: selected.version, workspaceId };
-    if (mode === 'test') { setTest(await window.conductor.workflows.test(request)); }
-    else { const task = await window.conductor.workflows.start(request); setTaskId(task.id); setNotice(`Workflow version ${selected.version} started. Monitor its task for approvals and results.`); }
+    if (mode === 'test') {
+      setTestReport(await window.conductor.workflows.test(request));
+    } else {
+      const task = await window.conductor.workflows.start(request);
+      setTaskId(task.id);
+      setNotice(`Workflow version ${selected.version} started. Monitor its task for approvals and results.`);
+    }
     setHistory(await window.conductor.workflows.history(selected.workflowId));
-  }
-  return <ScreenScaffold title="Workflows" screen="workflows" layout="workbench" icon={<WorkflowIcon size={16} />}>
-    <div className="grid gap-5 text-foreground lg:grid-cols-[280px_minmax(0,1fr)]">
-      <aside className={`${panelClass} self-start space-y-3 lg:sticky lg:top-5`} aria-label="Saved workflows">
-        <div className="flex justify-between gap-2"><h2 className="font-semibold">Saved workflows</h2><button className={buttonClass} disabled={busy} onClick={newWorkflow}>New</button></div>
-        <button className={buttonClass} disabled={busy || loading} onClick={() => void perform(refresh)}>Refresh</button>
-        {loading ? <p role="status">Loading workflows…</p> : !items.length ? <p className="text-sm text-muted-foreground">No workflows yet.</p> : <ul className="space-y-2">{items.map(w => <li key={w.workflowId}><button className={`${buttonClass} w-full text-left ${selected?.workflowId === w.workflowId ? 'bg-accent ' : ''}`} disabled={busy} onClick={() => void perform(() => load(w))}>{w.name}<span className="block text-xs text-muted-foreground">v{w.version} · {w.steps.length} steps</span></button></li>)}</ul>}
-      </aside>
-      <div className="min-w-0 space-y-5">
-        {error && <p role="alert" className="whitespace-pre-wrap rounded-md border border-destructive/30 p-3 text-sm text-destructive-foreground">{error}</p>}
-        {notice && <p role="status" className="text-sm">{notice}</p>}
-        {taskId && <Link className="text-sm underline" to="/active-tasks">View active tasks · {taskId.slice(0, 8)}</Link>}
-        <form className={`${panelClass} space-y-4`} onSubmit={e => { e.preventDefault(); void perform(save); }}>
-          <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="font-semibold">{selected ? `Edit workflow · v${selected.version}` : 'Create workflow'}</h2>{selected && <label className="flex items-center gap-2 text-sm">View version <MenuSelect variant="box" label="Workflow version" disabled={busy} value={String(selected.version)} onChange={next => { const w = versions.find(v => v.version === Number(next)); if (w) void perform(() => load(w)); }} options={versions.map(v => ({ value: String(v.version), label: `v${v.version}`, hint: new Date(v.createdAt).toLocaleString() }))} /></label>}</div>
-          <fieldset disabled={busy} className="space-y-4">
-            <Field label="Workflow name"><input className={inputClass} required maxLength={255} value={fields.name} onChange={e => change('name')(e.target.value)} /></Field>
-            <JsonField label="Steps and dependencies (JSON)" value={fields.steps} onChange={change('steps')} rows={14} hint="id, description, requiredCapability, dependsOn. Max 500." />
-            <details className="text-sm"><summary className="cursor-pointer font-medium">Registered capabilities</summary>{adapters.length ? <ul className="mt-2 space-y-1">{adapters.flatMap(adapter => adapter.capabilities.map(capability => <li key={`${adapter.id}-${capability.id}`} className="text-xs"><code>{capability.id}</code> · {adapter.name}{!adapter.available ? " (unavailable)" : ""}</li>))}</ul> : <p className="mt-2 text-xs text-muted-foreground">No capabilities. Connect an agent first.</p>}</details>
-            <details className="text-sm"><summary className="cursor-pointer font-medium">Step options and example</summary><p className="my-2">Advanced options are saved but can't run yet.</p><pre className="overflow-auto rounded-md bg-accent p-3 text-xs">{pretty({ id: 'inspect', description: 'Inspect the project', requiredCapability: 'objective.fulfill', dependsOn: [], requiredPermissions: [{ kind: 'filesystem_read', scope: '/project' }], requiresApproval: false, loop: { continueWhile: 'repeat', maxIterations: 3 }, branch: { expression: 'approved', whenTrue: ['next-step-id'], whenFalse: [] }, policy: { maxRetries: 1, timeoutMs: 30000 }, errorRecovery: { kind: 'abort' } })}</pre></details>
-            <JsonField label="Triggers (JSON)" value={fields.triggers} onChange={change('triggers')} hint="manual, scheduled, or event. Not dispatched yet — run manually below." />
-            <div className="grid gap-4 xl:grid-cols-2"><JsonField label="Input schema (JSON)" value={fields.inputSchema} onChange={change('inputSchema')} hint="Metadata only. Use null if none." /><JsonField label="Output schema (JSON)" value={fields.outputSchema} onChange={change('outputSchema')} hint="Metadata only. Use null if none." /></div>
-            <Field label="Required context" hint="One per line."><textarea className={inputClass} rows={3} value={fields.requiredContext} onChange={e => change('requiredContext')(e.target.value)} /></Field>
-            <JsonField label="Validation criteria (JSON)" value={fields.validationCriteria} onChange={change('validationCriteria')} hint='Rules: nonempty, contains: text, file: path.' />
-            <JsonField label="Error recovery (JSON)" value={fields.errorRecovery} onChange={change('errorRecovery')} hint="Only abort can run." rows={3} />
-            <JsonField label="Memory updates (JSON)" value={fields.memoryUpdates} onChange={change('memoryUpdates')} hint="Leave [] to run." />
-            <button className={buttonClass} type="submit">{busy ? 'Working…' : selected ? 'Save new version' : 'Create workflow'}</button>
-          </fieldset>
-        </form>
-        {selected && <section className={`${panelClass} space-y-4`} aria-label="Run saved workflow">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-semibold">Run saved version {selected.version}</h2>
-            <DelegateToCloudButton target={{ kind: 'workflow', workflowId: selected.workflowId, workflowName: selected.name }} />
-          </div>
-          <p className="text-xs text-muted-foreground">Runs the saved version.</p>
-          <p className="rounded-md border border-border p-3 text-xs">Dependency steps only. Branches, loops, and retries can't run yet.</p>
-          {workspaceError && <p role="alert" className="text-sm text-destructive-foreground">{workspaceError}</p>}
-          <Field label="Project"><MenuSelect variant="box" label="Project" disabled={busy} value={workspaceId} onChange={setRunWorkspace} options={workspaces.length === 0 ? [{ value: '', label: 'Create a project first' }] : workspaces.map(w => ({ value: w.id, label: w.name }))} /></Field>
-          <div className="flex flex-wrap gap-2"><button className={buttonClass} disabled={busy || !workspaceId} onClick={() => void perform(() => execute('start'))}>Run saved workflow</button><button className={buttonClass} disabled={busy || !workspaceId} onClick={() => void perform(() => execute('test'))}>Validate configuration</button></div>
-          {test && <div role="status"><h3 className="font-medium">Configuration validation · {test.durationMs} ms</h3>{test.results.length ? <ul>{test.results.map((r, index) => <li key={`${r.criterionId}-${index}`} className="mt-2 text-sm">{r.outcome.toUpperCase()} · {r.criterionId}: {r.detail || 'No detail provided'}</li>)}</ul> : <p className="text-sm">No criteria reported.</p>}</div>}
-        </section>}
-        {selected && <section className={`${panelClass} space-y-3`} aria-label="Workflow execution history"><div className="flex items-center justify-between gap-2"><h2 className="font-semibold">Execution history</h2><button className={buttonClass} disabled={busy} onClick={() => void perform(async () => setHistory(await window.conductor.workflows.history(selected.workflowId)))}>Refresh history</button></div>{!history.length ? <p className="text-sm text-muted-foreground">No workflow runs recorded yet.</p> : history.map(run => <details key={run.id}><summary className="cursor-pointer text-sm">v{run.version} · {run.status} · {new Date(run.startedAt).toLocaleString()}</summary><div className="overflow-auto">{run.taskId && <Link className="text-xs underline" to="/active-tasks">View task {run.taskId.slice(0, 8)} for outputs and approvals</Link>}<table className="w-full text-left text-xs"><thead><tr>{['Step', 'Iteration', 'Started', 'Ended', 'Outcome', 'Attempts', 'Recovery / detail'].map(h => <th key={h} className="p-2">{h}</th>)}</tr></thead><tbody>{run.history.map((s, index) => <tr key={`${s.stepId}-${index}`}><td className="p-2">{s.stepId}</td><td>{s.iteration ?? "—"}</td><td>{s.startedAt ?? "—"}</td><td>{s.endedAt ?? "—"}</td><td>{s.outcome}</td><td>{s.attempts ?? "—"}</td><td>{s.recoveryAction} {s.detail}</td></tr>)}</tbody></table></div></details>)}</section>}
+  };
+
+  const viewingOlderVersion = selected !== null && selected.version < latestVersion;
+  const triggerSummary = summarizeTriggers(draft.triggers);
+  const tabCounts: Partial<Record<EditorTab, number>> = {
+    steps: draft.steps.length,
+    run: history.length,
+    versions: versions.length,
+  };
+
+  const activeFlow = view.kind === 'flow' && view.id !== 'new'
+    ? flows.find((item) => item.id === view.id) ?? null
+    : null;
+
+  const sidebarContent = (
+    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+      <div className="px-2 pt-2 pb-1">
+        <div className="mb-1 flex items-center gap-1">
+          <button
+            type="button"
+            onClick={openFlowHistory}
+            aria-current={view.kind === 'flow-history' ? 'page' : undefined}
+            className={cn('nav-row h-7 min-w-0 flex-1 gap-2 px-2 text-xs', view.kind === 'flow-history' && 'text-sidebar-foreground')}
+          >
+            <HistoryIcon size={13} />
+            <span className="truncate">Run history</span>
+          </button>
+          <Button
+            variant="ghost"
+            size="xs"
+            onClick={() => openFlow('new')}
+            aria-label="New flow"
+            title="New visual flow"
+          >
+            <PlusIcon size={12} />
+            New
+          </Button>
+        </div>
+        <h2 className="side-label mt-1 px-2 text-xs">
+          <span className="flex-1">Flows</span>
+          <span className="text-2xs tabular-nums">{flows.length}</span>
+        </h2>
+        {flows.length === 0 ? (
+          <p className="px-2 py-1.5 text-2xs text-sidebar-muted-foreground">No saved visual flows yet.</p>
+        ) : (
+          <ul className="flex flex-col gap-px" aria-label="Visual flows">
+            {flows.map((flow) => {
+              const active = view.kind === 'flow' && view.id === flow.id;
+              const scheduled = flow.schedule?.enabled === true;
+              return (
+                <li key={flow.id}>
+                  <button
+                    type="button"
+                    onClick={() => openFlow(flow.id)}
+                    aria-current={active ? 'page' : undefined}
+                    title={scheduled ? describeCron(flow.schedule!.cron) : undefined}
+                    className={cn('nav-row h-8 gap-2 px-2', active && 'text-sidebar-foreground')}
+                  >
+                    <WorkflowIcon size={14} />
+                    <span className="min-w-0 flex-1 truncate">{flow.name}</span>
+                    {scheduled ? <ClockIcon size={12} className="shrink-0 text-sidebar-muted-foreground" /> : null}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+
+      <div className="mt-1 flex min-h-0 flex-1 flex-col border-t border-sidebar-border/70">
+        <WorkflowListPanel
+          items={items}
+          visible={visibleItems}
+          selectedId={view.kind === 'pipeline' ? selected?.workflowId : undefined}
+          query={query}
+          loading={loading}
+          busy={busy}
+          onQueryChange={setQuery}
+          onSelect={(workflow) => {
+            userInteractedRef.current = true;
+            openWorkflow(workflow);
+          }}
+          onCreate={() => changeDraft(startNewWorkflow)}
+          onRefresh={() => {
+            void perform(async () => {
+              await refresh();
+            });
+          }}
+        />
       </div>
     </div>
-  </ScreenScaffold>;
+  );
+
+  const deleteFlowDialog = (
+    <Dialog
+      open={deletingFlow !== null}
+      title={`Delete “${deletingFlow?.name ?? ''}”?`}
+      description="Its steps and schedule will be removed. Past runs stay in history."
+      onClose={() => setDeletingFlow(null)}
+      footer={(
+        <>
+          <Button variant="ghost" onClick={() => setDeletingFlow(null)}>Cancel</Button>
+          <Button
+            variant="destructive"
+            onClick={() => {
+              const target = deletingFlow;
+              setDeletingFlow(null);
+              if (target === null) return;
+              void window.conductor.flows.remove(target.id).then(() => {
+                setFlows((current) => {
+                  const next = current.filter((item) => item.id !== target.id);
+                  if (next[0]) setView({ kind: 'flow', id: next[0].id });
+                  else setView({ kind: 'flow', id: 'new' });
+                  return next;
+                });
+              }).catch((err) => { setError(message(err)); });
+            }}
+          >
+            Delete flow
+          </Button>
+        </>
+      )}
+    />
+  );
+
+  const discardDialog = (
+    <Dialog
+      open={pendingChange !== null}
+      title="Discard unsaved changes?"
+      description="Your edits to this workflow will be lost."
+      onClose={() => setPendingChange(null)}
+      footer={(
+        <>
+          <Button variant="ghost" onClick={() => setPendingChange(null)}>Keep editing</Button>
+          <Button variant="destructive" onClick={() => { setPendingChange(null); pendingChange?.(); }}>Discard changes</Button>
+        </>
+      )}
+    />
+  );
+
+  if (view.kind === 'flow') {
+    return (
+      <section data-screen="workflows" className="flex h-full min-h-0 flex-col bg-background">
+        {slot && createPortal(sidebarContent, slot)}
+        <FlowEditor
+          key={view.id}
+          flow={activeFlow}
+          agents={sandboxAgents}
+          onSaved={(saved) => {
+            setFlows((current) => {
+              const without = current.filter((item) => item.id !== saved.id);
+              return [saved, ...without];
+            });
+            lastFlowRef.current = saved.id;
+            setView({ kind: 'flow', id: saved.id });
+          }}
+          onDeleted={() => {
+            if (activeFlow !== null) setDeletingFlow(activeFlow);
+          }}
+          onOpenHistory={openFlowHistory}
+        />
+        {deleteFlowDialog}
+        {discardDialog}
+      </section>
+    );
+  }
+
+  if (view.kind === 'flow-history') {
+    return (
+      <section data-screen="workflows" className="flex h-full min-h-0 flex-col bg-background">
+        {slot && createPortal(sidebarContent, slot)}
+        <FlowHistory
+          onOpenFlow={(id) => openFlow(id)}
+          onBack={() => openFlow(lastFlowRef.current ?? flows[0]?.id ?? 'new')}
+        />
+        {deleteFlowDialog}
+        {discardDialog}
+      </section>
+    );
+  }
+
+  return (
+    <ScreenScaffold
+      title="Workflows"
+      screen="workflows"
+      layout="wide"
+      icon={<WorkflowIcon size={16} />}
+      actions={(
+        <Button variant="ghost" size="sm" disabled={busy} onClick={() => changeDraft(startNewWorkflow)}>
+          <PlusIcon size={13} />
+          New pipeline
+        </Button>
+      )}
+    >
+      <div className="min-w-0 text-foreground">
+        {slot && createPortal(sidebarContent, slot)}
+
+        <div className="min-w-0 space-y-3">
+          {error ? (
+            <Alert tone="destructive">
+              <span className="whitespace-pre-wrap">{error}</span>
+            </Alert>
+          ) : null}
+
+          {notice || taskId ? (
+            <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-3.5 py-2.5 text-xs">
+              <div className="flex min-w-0 items-center gap-2 text-foreground">
+                <CheckIcon size={13} className="shrink-0 text-success" />
+                <span className="min-w-0 break-words">{notice || 'Workflow run started.'}</span>
+              </div>
+              {taskId ? (
+                <Link
+                  to="/active-tasks"
+                  className="inline-flex shrink-0 items-center gap-1 font-mono text-2xs text-primary hover:underline"
+                >
+                  <span>View active tasks · {taskId.slice(0, 8)}</span>
+                  <ExternalLinkIcon size={11} />
+                </Link>
+              ) : null}
+            </div>
+          ) : null}
+
+          <section
+            aria-label="Workflow workspace"
+            className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-card"
+          >
+            {/* Editor header */}
+            <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border/75 px-4 py-3">
+              <div className="min-w-0 flex-1">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <input
+                    aria-label="Workflow name"
+                    maxLength={255}
+                    disabled={busy}
+                    value={draft.name}
+                    placeholder="Name this workflow"
+                    onChange={(event) => patchDraft({ name: event.target.value })}
+                    className="-ml-1.5 min-w-0 max-w-full flex-none field-sizing-content truncate rounded-md border border-transparent bg-transparent px-1.5 py-0.5 text-sm font-semibold tracking-tight text-foreground placeholder:text-muted-foreground hover:border-border focus:border-ring focus:bg-background focus:outline-none"
+                  />
+                  {selected && versions.length <= 1 ? (
+                    <span className="shrink-0 rounded-md border border-border/70 px-1.5 py-0.5 text-2xs font-medium text-muted-foreground tabular-nums">
+                      v{selected.version}
+                    </span>
+                  ) : null}
+                  {!selected ? <Badge tone="info">Draft</Badge> : null}
+                  {dirty ? <Badge tone="warning">Unsaved</Badge> : null}
+                </div>
+                <p className="mt-0.5 truncate text-2xs text-muted-foreground tabular-nums">
+                  {selected
+                    ? `${draft.steps.length} ${draft.steps.length === 1 ? 'step' : 'steps'} · ${triggerSummary}${viewingOlderVersion ? ` · latest v${latestVersion}` : ''}`
+                    : `Not saved yet · ${draft.steps.length} ${draft.steps.length === 1 ? 'step' : 'steps'}`}
+                </p>
+              </div>
+
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                {selected && versions.length > 1 ? (
+                  <MenuSelect
+                    variant="box"
+                    className="h-7 w-auto min-w-15 justify-between gap-2 px-2.5"
+                    label="Workflow version"
+                    disabled={busy}
+                    value={String(selected.version)}
+                    onChange={(next) => {
+                      const match = versions.find((item) => item.version === Number(next));
+                      if (match) openWorkflow(match);
+                    }}
+                    options={[...versions]
+                      .sort((a, b) => b.version - a.version)
+                      .map((item) => ({
+                        value: String(item.version),
+                        label: `v${item.version}`,
+                        hint: new Date(item.createdAt).toLocaleString(),
+                      }))}
+                  />
+                ) : null}
+
+                {selected ? (
+                  <DelegateToCloudButton
+                    align="right"
+                    target={{ kind: 'workflow', workflowId: selected.workflowId, workflowName: selected.name }}
+                  />
+                ) : null}
+
+                {selected && dirty ? (
+                  <Button variant="primary" size="sm" disabled={busy} onClick={() => void perform(save)}>
+                    {busy ? 'Saving…' : `Save v${latestVersion + 1}`}
+                  </Button>
+                ) : null}
+
+                {selected && activeTab !== 'run' ? (
+                  <Button variant="outline" size="sm" disabled={busy} onClick={() => setActiveTab('run')}>
+                    <PlayIcon size={12} />
+                    Run
+                  </Button>
+                ) : null}
+              </div>
+            </header>
+
+            {/* Underline tab navigation */}
+            <div className="overflow-x-auto border-b border-border/75 px-2" role="tablist" aria-label="Workflow sections">
+              <div className="flex min-w-max">
+                {TABS.map((tab, index) => {
+                  const active = activeTab === tab.id;
+                  const count = tabCounts[tab.id];
+                  const muted = !selected && (tab.id === 'run' || tab.id === 'versions');
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      id={`workflow-tab-${tab.id}`}
+                      aria-selected={active}
+                      aria-controls={`workflow-panel-${tab.id}`}
+                      tabIndex={active ? 0 : -1}
+                      onClick={() => setActiveTab(tab.id)}
+                      onKeyDown={(event) => {
+                        if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+                        event.preventDefault();
+                        const nextIndex = event.key === 'Home'
+                          ? 0
+                          : event.key === 'End'
+                            ? TABS.length - 1
+                            : (index + (event.key === 'ArrowRight' ? 1 : -1) + TABS.length) % TABS.length;
+                        const nextTab = TABS[nextIndex];
+                        if (!nextTab) return;
+                        setActiveTab(nextTab.id);
+                        event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('button')[nextIndex]?.focus();
+                      }}
+                      className={cn(
+                        'relative inline-flex cursor-pointer items-center gap-1.5 px-3 py-2.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring',
+                        active ? 'text-foreground' : 'text-muted-foreground hover:text-foreground',
+                        muted && !active && 'opacity-70',
+                      )}
+                    >
+                      <span>{tab.label}</span>
+                      {count !== undefined && count > 0 ? (
+                        <span className="rounded bg-muted px-1 py-0.2 text-3xs text-muted-foreground tabular-nums">
+                          {count}
+                        </span>
+                      ) : null}
+                      {active ? (
+                        <span className="absolute inset-x-2.5 bottom-0 h-0.5 rounded-full bg-primary" aria-hidden="true" />
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Active tab content */}
+            {activeTab === 'steps' || activeTab === 'settings' ? (
+              <form
+                className="flex min-h-0 flex-1 flex-col"
+                noValidate
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void perform(save);
+                }}
+              >
+                <div
+                  role="tabpanel"
+                  id={`workflow-panel-${activeTab}`}
+                  aria-labelledby={`workflow-tab-${activeTab}`}
+                  className="p-4"
+                >
+                  {activeTab === 'steps' ? (
+                    <WorkflowStepsEditor
+                      draft={draft}
+                      adapters={adapters}
+                      disabled={busy}
+                      onChange={patchDraft}
+                    />
+                  ) : (
+                    <WorkflowSettingsEditor
+                      draft={draft}
+                      disabled={busy}
+                      onChange={patchDraft}
+                      onReplaceDraft={(next) => {
+                        userInteractedRef.current = true;
+                        setDraft(next);
+                        setNotice('Applied JSON to editor. Save to persist a new version.');
+                      }}
+                    />
+                  )}
+                </div>
+
+                <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-border/75 bg-background/40 px-4 py-3">
+                  <p className="text-2xs text-muted-foreground tabular-nums">
+                    {selected
+                      ? dirty
+                        ? `Unsaved edits · saves as v${latestVersion + 1}`
+                        : `Matches saved v${selected.version}`
+                      : 'Saving creates v1.'}
+                  </p>
+                  <div className="flex items-center gap-2">
+                    {selected && dirty ? (
+                      <Button variant="ghost" size="sm" disabled={busy} onClick={() => changeDraft(revertDraft)}>
+                        Revert
+                      </Button>
+                    ) : null}
+                    <Button variant="primary" size="sm" type="submit" disabled={busy}>
+                      {busy ? 'Saving…' : selected ? 'Save new version' : 'Create workflow'}
+                    </Button>
+                  </div>
+                </footer>
+              </form>
+            ) : (
+              <div
+                role="tabpanel"
+                id={`workflow-panel-${activeTab}`}
+                aria-labelledby={`workflow-tab-${activeTab}`}
+                className="p-4"
+              >
+                {activeTab === 'run' ? (
+                  <WorkflowRunHistoryTab
+                    selected={selected}
+                    dirty={dirty}
+                    workspaces={workspaces}
+                    workspaceId={workspaceId}
+                    workspaceError={workspaceError}
+                    busy={busy}
+                    testReport={testReport}
+                    history={history}
+                    onWorkspaceChange={setRunWorkspace}
+                    onRun={() => void perform(() => execute('start'))}
+                    onValidate={() => void perform(() => execute('test'))}
+                    onRefreshHistory={() => {
+                      if (!selected) return;
+                      void perform(async () => {
+                        setHistory(await window.conductor.workflows.history(selected.workflowId));
+                      });
+                    }}
+                    onGoToSteps={() => setActiveTab('steps')}
+                  />
+                ) : (
+                  <WorkflowVersionsTab
+                    selected={selected}
+                    versions={versions}
+                    busy={busy}
+                    onSelectVersion={openWorkflow}
+                    onEditSteps={() => setActiveTab('steps')}
+                    onGoToRun={() => setActiveTab('run')}
+                  />
+                )}
+              </div>
+            )}
+          </section>
+        </div>
+      </div>
+      {deleteFlowDialog}
+      {discardDialog}
+    </ScreenScaffold>
+  );
 }

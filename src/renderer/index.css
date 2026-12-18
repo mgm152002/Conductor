@@ -60,7 +60,7 @@
   --chat-max: 46rem;
   --topbar-height: 52px;
   --bar-height: 52px;
-  --header-height: 52px;
+  --header-height: 48px;
   --sidebar-icon-color: color-mix(in srgb, var(--sidebar-muted-foreground) 85%, var(--sidebar));
 }
 
@@ -859,7 +859,39 @@ body {
   -webkit-app-region: no-drag;
 }
 
-.dark .shadow-composer { box-shadow: 0 14px 32px -18px rgb(0 0 0 / 75%); }
+/* The sidebar already exposes the local host switcher. */
+[data-sidebar='shown'] .window-header [data-local-host] { display: none; }
+
+.action-popover:popover-open { animation: workspace-reveal 120ms ease-out; }
+@keyframes workspace-reveal {
+  from { opacity: 0; transform: translateY(3px); }
+}
+
+.composer-glass.shadow-composer {
+  background: color-mix(in srgb, var(--card) 94%, transparent);
+  border-color: color-mix(in srgb, var(--border) 85%, transparent);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 4%);
+}
+.composer-glass.shadow-composer:focus-within {
+  border-color: color-mix(in srgb, var(--foreground) 4%, var(--border));
+}
+.composer-glass.shadow-composer:has(:focus-visible:not(textarea)) {
+  border-color: var(--input);
+}
+.composer-glass textarea::placeholder { color: var(--placeholder); }
+.composer-glass button[type='submit']:disabled {
+  background: color-mix(in srgb, var(--foreground) 10%, transparent);
+  color: var(--muted-foreground);
+}
+@media (prefers-reduced-motion: reduce) {
+  .action-popover:popover-open { animation: none; }
+  *, *::before, *::after {
+    transition-duration: 0s !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+  }
+}
 
 /* Message boxes float over the conversation: translucent, with the messages
    blurred behind them as they scroll underneath. Keep blur radius moderate

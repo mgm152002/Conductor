@@ -5,6 +5,7 @@ import { Suspense, lazy, memo, useEffect, useState, type ReactNode } from 'react
 import { GitBranch } from 'lucide-react';
 import { isDelegationActive } from '@shared/delegation';
 import { formatWorkLabel, type TimelineItem, type WorkEntry } from '../../lib/timeline';
+import { quizFallback } from '../../lib/quiz';
 import { formatDuration } from '../../lib/time';
 import { useDelegationById } from '../../lib/delegation-context';
 import { cn } from '../../lib/cn';
@@ -45,7 +46,7 @@ const UserMessage = memo(function UserMessage({ item, onEdit, editor }: { item: 
   if (editor !== undefined && editor !== null) return <div className="flex flex-col items-end">{editor}</div>;
   const checks = item.criteria.filter((criterion) => criterion !== 'response: nonempty');
   return (
-    <div className="group/msg flex flex-col items-end gap-1">
+    <div className="group/msg flex flex-col items-end gap-1 [@media(max-height:700px)]:gap-0">
       <div className="relative max-w-[80%] min-w-0 rounded-2xl bg-message px-4 py-2.5 text-message-foreground">
         {item.attachments.length > 0 ? (
           <div className="mb-2">
@@ -263,11 +264,17 @@ function DelegationCard({ item }: { item: Extract<TimelineItem, { kind: 'delegat
   );
 }
 
-export const MessagesTimeline = memo(function MessagesTimeline({ items, live,taskId,onEdit,editor }: { items: TimelineItem[]; live: boolean;taskId?:string|undefined;
+export const MessagesTimeline = memo(function MessagesTimeline({ items, live, taskId, onEdit, editor, requestText }: {
+  items: TimelineItem[]; live: boolean; taskId?: string | undefined;
+  /** Completed chat turns can add answer controls to a plain-text quiz. */
+  requestText?: string | undefined;
   /** Edit the user's prompt (Work threads, while idle). */ onEdit?: (() => void) | undefined;
   /** Shown in place of the user's prompt while it is being edited. */ editor?: ReactNode }): React.JSX.Element {
-  const {activity,stream,announcements}=usePreferences();
+  const activity = usePreferences((s) => s.activity);
+  const stream = usePreferences((s) => s.stream);
+  const announcements = usePreferences((s) => s.announcements);
   const final=items.findLast(item=>item.kind==='assistant');
+  const quiz = !live && requestText && final ? quizFallback(requestText, final.text) : null;
   const galleries=new Map(items.flatMap(item=>item.kind==='work'?[[item.id,workImages(item.entries)] as const]:[]));
   items=items.flatMap((item):TimelineItem[]=>{
     if(item.kind==='assistant'&&live&&!stream)return [];
@@ -282,11 +289,11 @@ export const MessagesTimeline = memo(function MessagesTimeline({ items, live,tas
     }
     return [item];
   });
-  const lastWorkIndex = items.map((i) => i.kind).lastIndexOf('work');
+  const lastWorkIndex = items.findLastIndex((item) => item.kind === 'work');
   return (
     <ol className="flex flex-col gap-5" aria-live={announcements?"polite":"off"} aria-relevant="additions text" aria-label="Conversation">
       {items.map((item, index) => (
-        <li key={item.id}>
+        <li key={item.id} className={item.kind === 'user' && index < items.length - 1 ? '[@media(max-height:700px)]:-mb-4' : undefined}>
           {item.kind === 'user' ? (item.id.startsWith('steer:')
             ? <UserMessage item={item} />
             : <UserMessage item={item} onEdit={onEdit} editor={editor} />) : null}
@@ -313,6 +320,9 @@ export const MessagesTimeline = memo(function MessagesTimeline({ items, live,tas
           {item.kind === 'assistant' ? (
             <div className="flex flex-col gap-3 px-1">
               {imageRuns(item.text).map((part,n)=>typeof part==='string'?<MarkdownText key={n} text={part} live={live && index === items.length - 1} />:<ScreenshotGallery key={n} shots={part} taskId={taskId}/>)}
+              {item === final && quiz !== null ? (
+                <Suspense fallback={null}><Markdown text={'```a2ui\n' + quiz + '\n```'} /></Suspense>
+              ) : null}
             </div>
           ) : null}
           {item.kind === 'error' && item.stale === true ? (

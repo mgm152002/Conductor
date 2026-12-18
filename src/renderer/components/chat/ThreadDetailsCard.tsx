@@ -1,3 +1,5 @@
+import { FileDiff, FolderOpen, ExternalLink, GitPullRequest } from 'lucide-react';
+import { ProjectActions } from '../desk/ProjectActions';
 import {ThreadInsights} from '../desk/ThreadInsights';
 import {ThreadCheckout} from '../desk/ThreadCheckout';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -13,7 +15,7 @@ import { stepFallbacks } from '../../lib/timeline';
 import { formatDuration } from '../../lib/time';
 import { agentLabel } from '../../lib/usage-format';
 import { cn } from '../../lib/cn';
-import { BotIcon, ChevronDownIcon, ChevronRightIcon, GitBranchIcon, LayersIcon, MonitorIcon, ServerIcon, Spinner } from '../ui/icons';
+import { BotIcon, ChevronDownIcon, ChevronRightIcon, GitBranchIcon, MonitorIcon, ServerIcon, Spinner } from '../ui/icons';
 import { Dialog } from '../ui/primitives';
 import { AgentMark } from './AgentMark';
 import { PlanTaskRow, STATUS, agentChain } from './PlanCard';
@@ -25,7 +27,7 @@ import { PlanTaskRow, STATUS, agentChain } from './PlanCard';
 // details and work log in a dialog.
 
 /** Panel row: 32px, soft hover fill, icon then label. */
-const ROW = 'flex h-8 w-full min-w-0 items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] font-medium text-foreground/80 transition-colors hover:bg-black/[0.035] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring dark:hover:bg-white/[0.08]';
+const ROW = 'flex h-8 w-full min-w-0 items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] font-normal text-foreground/85 transition-colors hover:bg-black/[0.035] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring dark:hover:bg-white/[0.08]';
 
 function Section({ title, aside, children }: { title: string; aside?: React.ReactNode; children: React.ReactNode }): React.JSX.Element {
   return (
@@ -115,33 +117,51 @@ export function ThreadDetailsCard({ task, project, details, className, changes: 
   const waves = plan?.waves ?? [];
   const allIds = waves.flatMap((w) => w.tasks);
   const doneCount = allIds.filter((id) => stepFor(id)?.status === 'succeeded').length;
+  const local = !host.remote && activeHost === null;
+  const openTool = (tool: 'files' | 'git'): void => {
+    document.dispatchEvent(new CustomEvent('conductor:tool', { detail: tool }));
+  };
   const openTask = opened !== null ? planTasks.get(opened) : undefined;
 
   return (
-    <aside aria-label="Thread details" className={cn('w-[280px]', className)}>
-      <div className="dropdown-glass isolate flex max-h-[calc(100vh-140px)] flex-col overflow-hidden rounded-2xl shadow-lg/5">
+    <aside aria-label="Thread details" className={cn('w-[262px]', className)}>
+      <div className="isolate flex max-h-[calc(100vh-140px)] flex-col overflow-hidden rounded-2xl border border-border/80 bg-card">
         <div className="min-h-0 overflow-y-auto">
-          <Section title="Environment">
-            <div className={ROW} title={host.title}>
+          <section aria-label="Environment" className="px-2 py-1.5">
+            <div className={cn(ROW, 'hover:bg-transparent dark:hover:bg-transparent')} title={host.title}>
               {host.remote
                 ? <ServerIcon size={16} className="shrink-0 text-emerald-600 dark:text-emerald-400" />
                 : <MonitorIcon size={16} className="shrink-0 text-muted-foreground" />}
               <span className={cn('truncate', host.remote && 'text-emerald-700 dark:text-emerald-300')}>{host.label}</span>
+              {local && <button type="button" aria-label="Open project files" title={project.rootPath} className="ml-auto cursor-pointer rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground" onClick={() => openTool('files')}><FolderOpen size={15} /></button>}
             </div>
+            {local && <>
+              <button type="button" className={ROW} onClick={() => openTool('files')}>
+                <ExternalLink size={15} className="text-muted-foreground" /> Open in editor <ChevronRightIcon size={13} className="ml-auto text-muted-foreground" />
+              </button>
+              <ProjectActions project={project.id} />
+            </>}
+          </section>
+          <section aria-label="Source control" className="border-t border-border/60 px-2 py-1.5">
             <div className={ROW} title={branch}>
               <GitBranchIcon size={16} className="shrink-0 text-muted-foreground" />
-              <span className="min-w-0 flex-1 truncate font-mono text-xs">{branch}</span>
+              <span className="min-w-0 flex-1 truncate">{branch}</span>
               {changes?.shared||changes?.worktree ? <span className="shrink-0 text-2xs font-normal text-muted-foreground">{changes.shared?'shared':'worktree'}</span> : null}
             </div>
+            {local && changes?.isRepository && (
+              <button type="button" className={ROW} onClick={() => openTool('git')}>
+                <GitPullRequest size={16} className="text-muted-foreground" /> Commit, push &amp; PR <ChevronRightIcon size={13} className="ml-auto text-muted-foreground" />
+              </button>
+            )}
             <button type="button" onClick={() => { openDetails('files'); }} className={cn(ROW, 'cursor-pointer')} title="Open changed files and diffs">
-              <LayersIcon size={16} className="shrink-0 text-muted-foreground" />
+              <FileDiff size={16} className="shrink-0 text-muted-foreground" />
               <span className="min-w-0 flex-1 truncate">Changes</span>
               <span className="shrink-0 font-mono text-2xs font-normal tabular-nums"><span className="text-success">+{additions.toLocaleString()}</span> <span className="text-destructive-foreground">−{deletions.toLocaleString()}</span></span>
               <ChevronRightIcon size={12} className="shrink-0 text-muted-foreground" />
             </button>
-            {!host.remote&&activeHost===null?<ThreadCheckout task={task}/>:null}
-            <ThreadInsights task={task} details={details} local={!host.remote&&activeHost===null}/>
-          </Section>
+            {local && <ThreadCheckout task={task} />}
+            <ThreadInsights task={task} details={details} local={local} />
+          </section>
 
           {plan !== null ? (
             <Section title="Subagents" aside={plan.plan !== undefined ? `${doneCount}/${allIds.length}` : undefined}>
@@ -217,7 +237,7 @@ export function ThreadDetailsFloat({ task, project, details }: { task: Task; pro
       <ThreadDetailsCard task={task} project={project} details={details} changes={changes} className="absolute top-3 right-3 z-20 hidden @min-[60rem]:block" />
       <div ref={box} className="relative z-20 mx-3 mt-2 flex shrink-0 flex-col items-end gap-2 @min-[60rem]:hidden">
         <button type="button" aria-expanded={open} aria-label="Thread details" onClick={() => { setOpen((v) => !v); }}
-          className="dropdown-glass flex h-8 cursor-pointer items-center gap-2 rounded-full px-3 text-[13px] font-medium text-foreground/80 shadow-lg/5 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
+          className="dropdown-glass flex h-8 cursor-pointer items-center gap-2 rounded-full px-3 text-[13px] font-normal text-foreground/85 shadow-lg/5 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
           {live ? <Spinner size={13} className="text-info" /> : plan !== null ? <BotIcon size={15} className="text-muted-foreground" /> : <MonitorIcon size={15} className="text-muted-foreground" />}
           {plan !== null && ids.length > 0 ? <>Subagents <span className="text-xs font-normal text-muted-foreground tabular-nums">{done}/{ids.length}</span></> : 'Details'}
           <ChevronDownIcon size={13} className={cn('text-muted-foreground transition-transform', open && 'rotate-180')} />

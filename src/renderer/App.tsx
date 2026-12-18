@@ -22,6 +22,7 @@ const ConnectedAppsScreen = lazy(() => import('./screens/ConnectedAppsScreen').t
 const MemoryScreen = lazy(() => import('./screens/MemoryScreen').then((m) => ({ default: m.MemoryScreen })));
 const UsageScreen = lazy(() => import('./screens/UsageScreen').then((m) => ({ default: m.UsageScreen })));
 const AgentsScreen = lazy(() => import('./screens/AgentsScreen').then((m) => ({ default: m.AgentsScreen })));
+const AppsScreen = lazy(() => import('./screens/AppsScreen').then((m) => ({ default: m.AppsScreen })));
 const SettingsScreen = lazy(() => import('./screens/SettingsScreen').then((m) => ({ default: m.SettingsScreen })));
 
 function ScreenFallback(): React.JSX.Element {
@@ -57,9 +58,12 @@ function AppRoutes(): React.JSX.Element {
   const navigate = useNavigate();
   const lastPage = useRef<Location | null>(null);
   const modal = isModalPath(location.pathname);
-  if (!modal) lastPage.current = location;
+  if (!modal && location.pathname !== '/secrets') lastPage.current = location;
   const behind: Location = modal ? (lastPage.current ?? { ...location, pathname: DEFAULT_PATH, search: '', hash: '' }) : location;
-  const close = (): void => { void navigate(`${behind.pathname}${behind.search}`); };
+  const close = (): void => {
+    if (lastPage.current) void navigate(-1);
+    else void navigate(DEFAULT_PATH, { replace: true });
+  };
   return (
     <>
       <AutoSettle />
@@ -68,6 +72,7 @@ function AppRoutes(): React.JSX.Element {
           <Route index element={<Navigate to={DEFAULT_PATH} replace />} />
           <Route path="work" element={<WorkScreen />} />
           <Route path="agents" element={<Suspense fallback={<ScreenFallback />}><AgentsScreen /></Suspense>} />
+          <Route path="apps" element={<Suspense fallback={<ScreenFallback />}><AppsScreen /></Suspense>} />
           <Route path="secrets" element={<Navigate to="/settings/secrets" replace />} />
           <Route path="pr/:workspaceId/:number" element={<Suspense fallback={<ScreenFallback />}><PullRequestScreen /></Suspense>} />
           {NAV_ENTRIES.map((entry) => {

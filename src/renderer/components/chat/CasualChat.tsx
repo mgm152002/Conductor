@@ -1,3 +1,5 @@
+import { ActionPopover } from '../ui/ActionPopover';
+import { ComposerAction, ComposerAttachments, ComposerHeading, composerStyles } from './ComposerControls';
 import {usePreferences} from '../../stores/preferences';
 import {Capture} from '../desk/Capture';
 import {useHostContextStore} from '../../stores/host-context-store';
@@ -21,7 +23,7 @@ import { ScopedPendingApprovals } from './PendingApprovalPanel';
 import { DeleteChatDialog } from '../threads/DeleteChatDialog';
 import { RenameChatDialog } from '../threads/RenameChatDialog';
 import { SpaceNameDialog } from '../threads/SpaceDialogs';
-import { ArrowUpIcon, MessageIcon, PencilIcon, PlusIcon, StopIcon, TrashIcon } from '../ui/icons';
+import { MessageIcon, MoreIcon, PencilIcon, PlusIcon, TrashIcon } from '../ui/icons';
 import { EntityIcon } from '../ui/EntityIcon';
 import { ProviderAvatar, agentBrand } from '../ui/BrandMarks';
 import { MenuSelect } from '../ui/MenuSelect';
@@ -99,7 +101,10 @@ const ChatMessageRow = memo(function ChatMessageRow({
         {message.role === 'user'
           ? <UserText text={message.content} />
           : (message.content || (message.activity?.length ?? 0) > 0 || message.error) && timelineItems !== null
-            ? <MessagesTimeline items={timelineItems} live={message.status === 'streaming'} />
+            ? <MessagesTimeline
+                items={timelineItems} live={message.status === 'streaming'}
+                requestText={message.status === 'complete' ? requestText : undefined}
+              />
             : null}
         {showWorking ? (
           // Live row under the reply when no tool call is already animating:
@@ -132,7 +137,8 @@ export function CasualChat(): React.JSX.Element {
   const conversation = useChatStore((state) => selectedId === null ? undefined : state.conversations[selectedId]);
   const draftKey = selectedId ?? 'new';
   const text = useChatStore((state) => state.drafts[draftKey] ?? '');
-  const agents = useAgents().filter((agent) => !agent.remote && agent.available);
+  const allAgents = useAgents();
+  const agents = useMemo(() => allAgents.filter((agent) => !agent.remote && agent.available), [allAgents]);
   // The CLI/model selection lives in the persisted composer store, per CLI:
   // sending a message, opening another thread, or switching CLI never clears
   // it — it changes only when the user picks something else.
@@ -141,6 +147,8 @@ export function CasualChat(): React.JSX.Element {
   const chatChoices = useComposerStore((s) => s.chatChoices);
   const setChatChoice = useComposerStore((s) => s.setChatChoice);
   const [submitting, setSubmitting] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const modifiedEnter = usePreferences((s) => s.modifiedEnter);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -185,7 +193,8 @@ export function CasualChat(): React.JSX.Element {
   });
   const currentSelection = useRef(selectedId);
   currentSelection.current = selectedId;
-  const busy = submitting || conversation?.messages.some((message) => message.status === 'streaming') === true;
+  const streaming = conversation?.messages.some((message) => message.status === 'streaming') === true;
+  const busy = submitting || streaming;
   // Mid-thread switching: a local pick wins over the thread's last agent, so
   // the next message can move to another CLI (and its models) in the same
   // conversation; history is passed to whichever agent runs next.
@@ -222,13 +231,6 @@ export function CasualChat(): React.JSX.Element {
   useLayoutEffect(() => {
     followScroll();
   }, [conversation, dockHeight, followScroll]);
-
-  useEffect(() => {
-    const element = textarea.current;
-    if (!element) return;
-    element.style.height = 'auto';
-    element.style.height = `${Math.min(element.scrollHeight, 180)}px`;
-  }, [text]);
 
   /**
    * Send the composer draft, or `reply` (an answer to interactive agent UI)
@@ -271,13 +273,22 @@ export function CasualChat(): React.JSX.Element {
       });
       const store = useChatStore.getState();
       store.receive(snapshot);
-      if (fromDraft) { store.setDraft(draftKey, ''); attachmentDraft.reset(); }
-      if (currentSelection.current === originatingId) store.select(snapshot.thread.id);
-      autoScroll.scrollToBottom('auto');
+      if (fromDraft) {
+        // A user can edit the next draft while the send request is in flight.
+        if (store.drafts[draftKey] === text) store.setDraft(draftKey, '');
+        attachmentDraft.reset();
+      }
+      if (currentSelection.current === originatingId) {
+        store.select(snapshot.thread.id);
+        autoScroll.scrollToBottom('auto');
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not send message');
       if (!fromDraft) throw err;
-    } finally { setSubmitting(false); if (fromDraft) textarea.current?.focus(); }
+    } finally {
+      setSubmitting(false);
+      if (fromDraft && currentSelection.current === originatingId) textarea.current?.focus();
+    }
   }
 
   /** Copy this chat up to `messageId` into a new chat and open it. */
@@ -336,10 +347,12 @@ export function CasualChat(): React.JSX.Element {
   }, [conversation?.messages, agents]);
 
   async function stop(): Promise<void> {
-    if (selectedId === null) return;
+    if (selectedId === null || stopping) return;
     setLoadFailed(false);
+    setStopping(true);
     try { await window.conductor.chat.cancel(selectedId); }
     catch (err) { setError(err instanceof Error ? err.message : 'Could not stop reply'); }
+    finally { setStopping(false); }
   }
 
   const hasMessages = (conversation?.messages.length ?? 0) > 0;
@@ -362,9 +375,9 @@ export function CasualChat(): React.JSX.Element {
   }, [conversation?.messages]);
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col bg-background">
-      <header className={cn('window-header flex shrink-0 items-center gap-2 px-4', hasMessages || conversation !== undefined ? 'border-b border-border' : '')}>
+      <header className="window-header flex shrink-0 items-center gap-2 border-b border-border px-4">
         <div className="flex min-w-0 flex-1 items-center gap-2">
-          <h1 className={cn('min-w-0 truncate text-[13px] font-medium', conversation === undefined && 'sr-only')}>{conversation?.thread.title ?? 'New chat'}</h1>
+          <h1 className="min-w-0 truncate text-[13px] font-medium">{conversation?.thread.title ?? 'New chat'}</h1>
           <HostBadge />
           <DelegateToCloudButton target={{
             kind: 'chat',
@@ -372,26 +385,26 @@ export function CasualChat(): React.JSX.Element {
             ...(typeof conversation?.thread.spaceId === 'string' ? { spaceId: conversation.thread.spaceId } : {}),
           }} />
           {conversation !== undefined ? (
-            <>
+            <ActionPopover label="Chat actions" trigger={<MoreIcon size={16} />}>
               <button
                 type="button"
                 onClick={() => { setRenamingThread(conversation.thread); }}
                 aria-label={`Rename chat: ${conversation.thread.title}`}
                 title="Rename chat"
-                className="flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                className="flex cursor-pointer items-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
               >
-                <PencilIcon size={13} />
+                <PencilIcon size={14} />Rename chat
               </button>
               <button
                 type="button"
                 onClick={() => { setDeletingThread(conversation.thread); }}
                 aria-label={`Delete chat: ${conversation.thread.title}`}
                 title="Delete chat"
-                className="flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-destructive-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                className="flex cursor-pointer items-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-destructive-foreground focus-visible:outline-2 focus-visible:outline-ring"
               >
-                <TrashIcon size={13} />
+                <TrashIcon size={14} />Delete chat
               </button>
-            </>
+            </ActionPopover>
           ) : null}
         </div>
         <div className="flex shrink-0 items-center gap-2">
@@ -422,8 +435,8 @@ export function CasualChat(): React.JSX.Element {
       ) : null}
       {deletingThread !== null ? <DeleteChatDialog thread={deletingThread} open onClose={() => { setDeletingThread(null); }} /> : null}
       {renamingThread !== null ? <RenameChatDialog key={renamingThread.id} thread={renamingThread} open onClose={() => { setRenamingThread(null); }} /> : null}
-      <div className={hasMessages ? 'relative flex min-h-0 flex-1 flex-col' : 'contents'}>
-      <div ref={scroller} onScroll={autoScroll.onScroll} className={hasMessages ? 'min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]' : 'shrink-0 pt-[22vh]'}>
+      <div className={hasMessages ? 'relative flex min-h-0 flex-1 flex-col' : 'flex min-h-0 flex-1 flex-col overflow-y-auto px-5 pt-6 pb-[12vh]'}>
+      <div ref={scroller} onScroll={autoScroll.onScroll} className={hasMessages ? 'min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]' : 'mt-auto shrink-0'}>
         {hasMessages ? (
           <div className="mx-auto flex w-full max-w-(--chat-max) flex-col gap-7 px-6 pt-8" style={{ paddingBottom: dockHeight + 24 }} aria-label="Chat messages">
             <ReplyContext.Provider value={stableReply}>
@@ -441,9 +454,7 @@ export function CasualChat(): React.JSX.Element {
             </ReplyContext.Provider>
           </div>
         ) : (
-          <div className="flex flex-col items-center px-6 pb-5 text-center">
-            <h1 className="w-full text-center text-2xl font-normal tracking-tight text-foreground sm:text-3xl">What’s on your mind?</h1>
-          </div>
+          <ComposerHeading>What’s on your mind?</ComposerHeading>
         )}
       </div>
       {hasMessages ? <ChatMarkers scrollerRef={scroller} items={markerItems} bottomOffset={dockHeight} /> : null}
@@ -456,7 +467,7 @@ export function CasualChat(): React.JSX.Element {
         />
       ) : null}
       {/* With messages, the composer floats over the conversation's end. */}
-      <div ref={dock} className={cn('mx-auto w-full max-w-(--chat-max) px-5 pb-5', hasMessages ? 'pointer-events-none absolute inset-x-0 bottom-0 [&>*]:pointer-events-auto' : 'min-h-0 flex-1 overflow-y-auto pt-1')}>
+      <div ref={dock} className={cn('mx-auto w-full max-w-(--chat-max)', hasMessages ? 'pointer-events-none absolute inset-x-0 bottom-0 px-5 pb-4 [&>*]:pointer-events-auto' : 'mb-auto shrink-0')}>
         {loading ? <p role="status" className="composer-glass mb-2 w-fit rounded-lg px-2.5 py-1 text-xs text-muted-foreground">Loading conversation…</p> : null}
         {notice !== null ? <p role="status" className="composer-glass mb-2 w-fit rounded-lg px-2.5 py-1 text-xs text-muted-foreground">{notice}</p> : null}
         {error ? <p role="alert" className="composer-glass mb-2 w-fit rounded-lg px-2.5 py-1 text-xs text-destructive-foreground [overflow-wrap:anywhere]">{error} {loadFailed ? <button type="button" onClick={() => { setRevision((value) => value + 1); }} className="underline">Retry loading</button> : null}</p> : null}
@@ -465,47 +476,53 @@ export function CasualChat(): React.JSX.Element {
         {selectedId !== null ? <PendingQuestionPanel scopeId={selectedId} /> : null}
         {selectedId !== null ? <ScopedPendingApprovals taskId={selectedId} /> : null}
         {mentions.menu}
-        <form ref={box} onSubmit={(event) => { event.preventDefault(); void send(); }} onDragOver={attachmentDraft.onDragOver} onDrop={attachmentDraft.onDrop} className="composer-glass relative rounded-2xl border border-input p-2.5 shadow-composer transition-[border-color,box-shadow] focus-within:border-ring/60">
+        <form ref={box} onSubmit={(event) => { event.preventDefault(); void send(); }} onDragOver={attachmentDraft.onDragOver} onDrop={attachmentDraft.onDrop} className={composerStyles.box}>
+          <ComposerAttachments draft={attachmentDraft} disabled={submitting} />
           <label htmlFor="casual-message" className="sr-only">Message</label>
           <div className="relative">
-          {liveMarkdown ? <LiveMarkdownLayer text={text} textarea={textarea} /> : null}
-          <textarea ref={textarea} id="casual-message" style={liveMarkdown ? LIVE_MARKDOWN_TEXTAREA_STYLE : undefined} value={text} maxLength={10000} onChange={(event) => { useChatStore.getState().setDraft(draftKey, event.target.value); }} onPaste={e=>{const pasted=e.clipboardData.getData('text/plain');if(pasted.length>6000){e.preventDefault();void attachmentDraft.addFiles([markdownDraftFile('paste.md',pasted)]);}else attachmentDraft.onPaste(e);}} {...mentions.textareaProps} onKeyDown={(event) => {
-            if (mentions.onKeyDown(event)) return;
-            if(event.nativeEvent.isComposing)return;
-            const mod=event.metaKey||event.ctrlKey;
-            if(event.key==='Enter'&&!event.shiftKey&&(!usePreferences.getState().modifiedEnter||mod)){event.preventDefault();void send();return;}
-            const el=event.currentTarget;
-            const change=editMarkdown(text,el.selectionStart,el.selectionEnd,event.key,mod,event.shiftKey);
-            if(change&&change.text.length<=10000){event.preventDefault();useChatStore.getState().setDraft(draftKey,change.text);requestAnimationFrame(()=>el.setSelectionRange(change.start,change.end));}
-          }} placeholder="Ask anything. @ other chats, / commands" rows={2} className="block max-h-45 min-h-14 w-full resize-none bg-transparent px-1.5 py-1 text-sm leading-relaxed outline-none placeholder:text-muted-foreground/60" />
-          </div>
-          <div className="px-1 pt-1">
-            <AttachmentTray
-              attachments={attachmentDraft.attachments}
-            onMarkup={file=>void attachmentDraft.addFiles([file])}
-              onRemove={(id) => { void attachmentDraft.remove(id); }}
-              onPick={() => { void attachmentDraft.pick(); }}
-              picker={false}
-              busy={attachmentDraft.busy}
-              disabled={submitting}
-              progress={attachmentDraft.progress}
-              errors={attachmentDraft.errors}
-              onClearErrors={attachmentDraft.clearErrors}
+            {liveMarkdown ? <LiveMarkdownLayer text={text} textarea={textarea} /> : null}
+            <textarea
+              ref={textarea}
+              id="casual-message"
+              style={liveMarkdown ? LIVE_MARKDOWN_TEXTAREA_STYLE : undefined}
+              value={text}
+              maxLength={10000}
+              onChange={(event) => { useChatStore.getState().setDraft(draftKey, event.target.value); }}
+              onPaste={(event) => {
+                const pasted = event.clipboardData.getData('text/plain');
+                if (pasted.length > 6000) {
+                  event.preventDefault();
+                  void attachmentDraft.addFiles([markdownDraftFile('paste.md', pasted)]);
+                } else attachmentDraft.onPaste(event);
+              }}
+              {...mentions.textareaProps}
+              onKeyDown={(event) => {
+                if (event.defaultPrevented || event.nativeEvent.isComposing || mentions.onKeyDown(event)) return;
+                const mod = event.metaKey || event.ctrlKey;
+                if (event.key === 'Enter' && !event.shiftKey && (!modifiedEnter || mod)) {
+                  event.preventDefault();
+                  if (!event.repeat && !submitting) void send();
+                  return;
+                }
+                const el = event.currentTarget;
+                const change = editMarkdown(text, el.selectionStart, el.selectionEnd, event.key, mod, event.shiftKey);
+                if (change && change.text.length <= 10000) {
+                  event.preventDefault();
+                  useChatStore.getState().setDraft(draftKey, change.text);
+                  requestAnimationFrame(() => el.setSelectionRange(change.start, change.end));
+                }
+              }}
+              placeholder="Ask anything. @ other chats, / commands"
+              rows={1}
+              className={cn(composerStyles.input, 'block')}
             />
           </div>
-          <div className="mt-2 flex min-w-0 items-center justify-between gap-2">
-            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
-              {local&&<Capture/>}
+          <div className={composerStyles.toolbar}>
+            <div className={composerStyles.options} role="group" aria-label="Chat options">
               <AttachButton onPick={() => { void attachmentDraft.pick(); }} count={attachmentDraft.attachments.length} disabled={attachmentDraft.busy || submitting} />
-              {local ? <DictationButton onError={setError} disabled={submitting} onText={(spoken) => {
-                const el = textarea.current;
-                const next = insertSpoken(text, el?.selectionStart ?? text.length, el?.selectionEnd ?? text.length, spoken);
-                if (next.text.length > 10000) { setError('The message would be too long.'); return; }
-                useChatStore.getState().setDraft(draftKey, next.text);
-                requestAnimationFrame(() => { textarea.current?.focus(); textarea.current?.setSelectionRange(next.cursor, next.cursor); });
-              }} /> : null}
               <MenuSelect
                 label="Chat agent"
+                className="max-w-[min(100%,11rem)]"
                 value={selectedAgent}
                 disabled={busy}
                 title="Agent for the next message"
@@ -523,13 +540,30 @@ export function CasualChat(): React.JSX.Element {
                 ]}
               />
               {selectedAgent ? <ModelEffortPicker agentId={selectedAgent} value={runChoice} onChange={(choice) => { setChatChoice(selectedAgent, choice); }} /> : null}
-            </div>
-            <div className="flex shrink-0 items-center gap-1.5">
               {selectedId !== null ? <ContextMeter usage={conversation?.context} variant="compact" /> : null}
-              {busy && selectedId !== null ? <button type="button" onClick={() => { void stop(); }} aria-label="Stop reply" className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-foreground text-background"><StopIcon size={14} /></button> : <button type="submit" aria-label="Send message" disabled={!text.trim() || busy || loading || !selectedAgent || attachmentDraft.busy || attachmentDraft.errors.length > 0} className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-primary text-primary-foreground transition-[filter,transform,background-color] duration-150 hover:brightness-110 active:scale-90 disabled:cursor-default disabled:bg-muted disabled:text-muted-foreground/60"><ArrowUpIcon size={16} /></button>}
+            </div>
+            <div className={composerStyles.actions}>
+              {local ? <Capture /> : null}
+              {local ? <DictationButton onError={setError} disabled={submitting} onText={(spoken) => {
+                const el = textarea.current;
+                const next = insertSpoken(text, el?.selectionStart ?? text.length, el?.selectionEnd ?? text.length, spoken);
+                if (next.text.length > 10000) { setError('The message would be too long.'); return; }
+                useChatStore.getState().setDraft(draftKey, next.text);
+                requestAnimationFrame(() => { textarea.current?.focus(); textarea.current?.setSelectionRange(next.cursor, next.cursor); });
+              }} /> : null}
+              {streaming && selectedId !== null ? (
+                <ComposerAction label="Stop reply" title="Stop reply" pending={stopping} onStop={() => { void stop(); }} />
+              ) : (
+                <ComposerAction
+                  label={submitting ? 'Sending…' : 'Send message'}
+                  title={modifiedEnter ? 'Send message (⌘ / Ctrl + Enter)' : 'Send message (Enter)'}
+                  disabled={!text.trim() || loading || !selectedAgent || attachmentDraft.busy || attachmentDraft.errors.length > 0}
+                  pending={submitting}
+                />
+              )}
             </div>
           </div>
-          {currentSpace !== null ? <p className="mt-1.5 px-1.5 text-3xs text-muted-foreground">Sharing context with {spaceSiblingCount} other {spaceSiblingCount === 1 ? 'chat' : 'chats'} in {currentSpace.name}</p> : null}
+          {currentSpace !== null ? <p className="px-4 pb-2.5 text-xs text-muted-foreground [overflow-wrap:anywhere]">Sharing context with {spaceSiblingCount} other {spaceSiblingCount === 1 ? 'chat' : 'chats'} in {currentSpace.name}</p> : null}
         </form>
       </div>
       </div>

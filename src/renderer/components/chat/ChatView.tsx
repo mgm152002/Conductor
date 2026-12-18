@@ -50,6 +50,9 @@ import { ReplyContext, type ReplySender } from '../../lib/reply-context';
 // panel on the right. With no thread selected it shows the Work board (the
 // composer over every thread as cards); with no project it prompts to add one.
 
+// Keep short windows readable without cutting into the floating composer.
+const THREAD_BODY = 'mx-auto flex w-full max-w-(--chat-max) flex-col gap-8 px-5 pt-6 [--dock-gap:24px] [@media(max-height:700px)]:pt-2 [@media(max-height:700px)]:[--dock-gap:8px]';
+
 function useNow(active: boolean): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -159,7 +162,10 @@ const Turn = memo(function Turn({ task, isLatest, onDetails, onLoaded, previousR
   return (
     <section id={"turn-"+task.id} data-turn={task.id} aria-label={`Message: ${task.objective.slice(0, 60)}`} className="group/turn flex flex-col gap-5">
       {error !== null ? <Alert action={<Button size="xs" variant="ghost" onClick={refresh}>Retry details</Button>}>{error}</Alert> : null}
-      <MessagesTimeline taskId={task.id} items={items} live={live} onEdit={handleEdit} editor={editor} />
+      <MessagesTimeline
+        taskId={task.id} items={items} live={live} onEdit={handleEdit} editor={editor}
+        requestText={task.state === 'COMPLETED' && !hasDeliveredFiles ? task.objective : undefined}
+      />
       {!live && replyText !== '' && requestedKind !== null && !hasArtifactBlock(replyText) && !hasFileLink && !hasDeliveredFiles
         ? <GeneratedArtifact spec={synthesizeSpec(requestedKind, task.objective, replyText)} />
         : null}
@@ -190,7 +196,7 @@ const Turn = memo(function Turn({ task, isLatest, onDetails, onLoaded, previousR
         </p>
       ) : null}
       {!live ? (
-        <div className="-mt-3 flex items-center">
+        <div className="-mt-3 flex items-center [@media(max-height:700px)]:-mt-4">
           <MessageActions text={replyText} at={task.updatedAt} onFork={handleFork} className="group-hover/turn:opacity-100" />
           {!isLatest && handleDetails !== undefined ? (
             <button type="button" onClick={handleDetails} className="ms-auto cursor-pointer text-3xs text-muted-foreground opacity-0 transition-opacity group-hover/turn:opacity-100 hover:text-foreground focus-visible:opacity-100">Inspect this message</button>
@@ -275,6 +281,12 @@ function Thread({ focused, project }: { focused: Task; project: Workspace | unde
   }, [activeSubagents]);
   const forkedFrom = isForkRoot(root) ? root.parentTaskId : undefined;
   const sections = useMemo(() => threadSections(turns), [turns]);
+  // Match the sidebar immediately, including while the new turn is being routed.
+  const previousAgent = turns.findLast((turn) => turn.lastAdapterId || turnRuns.has(turn.id));
+  const currentAgentId = latest.lastAdapterId
+    ?? latestDetails?.steps.findLast((step) => step.assignedAdapterId)?.assignedAdapterId
+    ?? previousAgent?.lastAdapterId
+    ?? (previousAgent && turnRuns.get(previousAgent.id)?.agentId);
   const markerItems = useMemo<ChatMarkerItem[]>(
     () => sections
       .filter((section): section is Extract<typeof section, { kind: 'turn' }> => section.kind === 'turn')
@@ -289,17 +301,17 @@ function Thread({ focused, project }: { focused: Task; project: Workspace | unde
 
   return (
     <Desk task={latest} turns={turns}
-      header={<ChatHeader project={project} task={latest} title={turns[0] ?? latest} />}
+      header={(tools, panels) => <ChatHeader project={project} task={latest} title={turns[0] ?? latest} tools={tools} panels={panels} />}
       details={<ThreadDetailsFloat task={latest} project={project} details={latestDetails} />}>
         <div className="relative flex min-h-0 flex-1 flex-col">
         <div
           ref={scroller}
           onScroll={autoScroll.onScroll}
           // Room on the right for the floating details card, so it never covers the chat.
-          className={cn('min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]', !noFloat && '@min-[60rem]:pr-[300px]')}
+          className={cn('min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]', !noFloat && '@min-[60rem]:pr-[282px]')}
         >
           {/* Bottom padding keeps the last message clear of the floating composer. */}
-          <div className="mx-auto flex w-full max-w-(--chat-max) flex-col gap-8 px-5 pt-6" style={{ paddingBottom: dockHeight + 24 }}>
+          <div className={THREAD_BODY} style={{ paddingBottom: `calc(${dockHeight}px + var(--dock-gap))` }}>
             {forkedFrom !== undefined ? <ForkedHistory sourceId={forkedFrom} onLoaded={follow} depth={0} /> : null}
             {/* Interactive agent UI in this thread answers through the docked composer. */}
             <DelegationContext.Provider value={delegationsById}>
@@ -340,31 +352,30 @@ function Thread({ focused, project }: { focused: Task; project: Workspace | unde
           scrollerRef={scroller}
           items={markerItems}
           bottomOffset={dockHeight}
-          className={cn(!noFloat && '@min-[60rem]:right-[308px]')}
+          className={cn(!noFloat && '@min-[60rem]:right-[290px]')}
         />
         <ScrollToBottomButton
           visible={autoScroll.showJump}
           onClick={() => { autoScroll.scrollToBottom(); }}
           bottomOffset={dockHeight}
           streaming={isWorkingState(latest.state) || activeSubagents.length > 0}
-          className={cn(!noFloat && '@min-[60rem]:pr-[300px]')}
+          className={cn(!noFloat && '@min-[60rem]:pr-[282px]')}
         />
         {/* The composer floats over the end of the conversation; messages
             scroll underneath it, blurred by its glass. */}
-        <div ref={dock} className={cn('pointer-events-none absolute inset-x-0 bottom-0 px-5 [&>*]:pointer-events-auto', !noFloat && '@min-[60rem]:pr-[320px]')}>
-          <AgentSetupNotice />
-          <Mem0OfflineNotice />
-          <LimitWaitBanner task={latest} details={latestDetails} />
-          <PendingApprovalPanel task={latest} />
-          <PendingQuestionPanel scopeId={latest.id} />
-          <Composer
-            task={latest}
-            replyRef={composerReply}
-            currentAgentId={
-              [...(latestDetails?.steps ?? [])].reverse().find((s) => s.assignedAdapterId !== undefined)?.assignedAdapterId
-              ?? [...turns].reverse().map((turn) => turnRuns.get(turn.id)?.agentId).find((id): id is string => id !== undefined)
-            }
-          />
+        <div ref={dock} className={cn('pointer-events-none absolute inset-x-0 bottom-0', !noFloat && '@min-[60rem]:pr-[282px]')}>
+          <div className="mx-auto w-full max-w-(--chat-max) px-5 [&>*]:pointer-events-auto">
+            <AgentSetupNotice />
+            <Mem0OfflineNotice />
+            <LimitWaitBanner task={latest} details={latestDetails} />
+            <PendingApprovalPanel task={latest} />
+            <PendingQuestionPanel scopeId={latest.id} />
+            <Composer
+              task={latest}
+              replyRef={composerReply}
+              currentAgentId={currentAgentId}
+            />
+          </div>
         </div>
         </div>
       {detailsOpen ? (
@@ -413,7 +424,9 @@ function useConversationUpTo(sourceId: string): { source: Task | undefined; turn
   const key = source !== undefined ? threadKey(source) : null;
   useEffect(() => {
     if (source !== undefined) return;
-    void window.conductor.task.get(sourceId).then((task) => { useTaskStore.getState().upsert(task); }).catch(() => undefined);
+    let active = true;
+    void window.conductor.task.get(sourceId).then((task) => { if (active) useTaskStore.getState().upsert(task); }).catch(() => undefined);
+    return () => { active = false; };
   }, [source, sourceId]);
   useEffect(() => {
     if (key === null) return;
@@ -453,13 +466,9 @@ function ForkedHistory({ sourceId, onLoaded, depth }: { sourceId: string; onLoad
 /** Forking a message: the conversation so far, and a composer that starts the new thread. */
 function ForkDraft({ sourceId, project }: { sourceId: string; project: Workspace | undefined }): React.JSX.Element {
   const { source, turns } = useConversationUpTo(sourceId);
-  const scroller = useRef<HTMLDivElement>(null);
+  const { ref: scroller, follow, onScroll } = useAutoScroll({ resetKey: sourceId });
   const [dock, dockHeight] = useElementHeight<HTMLDivElement>();
-  const toBottom = useCallback(() => {
-    const element = scroller.current;
-    if (element !== null) element.scrollTop = element.scrollHeight;
-  }, []);
-  useLayoutEffect(() => { toBottom(); }, [dockHeight, turns.length, toBottom]);
+  useLayoutEffect(() => { follow(); }, [dockHeight, turns.length, follow]);
   const forkMarkers = useMemo<ChatMarkerItem[]>(
     () => turns.map((turn) => ({ id: turn.id, label: turn.objective, at: turn.createdAt })),
     [turns],
@@ -475,10 +484,10 @@ function ForkDraft({ sourceId, project }: { sourceId: string; project: Workspace
         <Button size="sm" variant="ghost" className="ms-auto" onClick={() => { useUiStore.getState().setForkFrom(null); }}>Cancel</Button>
       </header>
       <div className="relative flex min-h-0 flex-1 flex-col">
-        <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto">
-          <div className="mx-auto flex w-full max-w-(--chat-max) flex-col gap-8 px-5 pt-6" style={{ paddingBottom: dockHeight + 24 }}>
-            {turns[0] !== undefined && isForkRoot(turns[0]) ? <ForkedHistory sourceId={turns[0].parentTaskId!} onLoaded={toBottom} depth={1} /> : null}
-            {turns.map((turn) => <Turn key={turn.id} task={turn} isLatest={false} onLoaded={toBottom} />)}
+        <div ref={scroller} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto">
+          <div className={THREAD_BODY} style={{ paddingBottom: `calc(${dockHeight}px + var(--dock-gap))` }}>
+            {turns[0] !== undefined && isForkRoot(turns[0]) ? <ForkedHistory sourceId={turns[0].parentTaskId!} onLoaded={follow} depth={1} /> : null}
+            {turns.map((turn) => <Turn key={turn.id} task={turn} isLatest={false} onLoaded={follow} />)}
             <p className="flex items-center gap-3 text-xs text-muted-foreground">
               <span className="h-px flex-1 bg-border" />
               <span className="flex items-center gap-1.5"><ForkIcon size={12} />Your next message starts a new thread from here</span>

@@ -78,20 +78,51 @@ async function setup() {
   });
   const runOptions = new RunResolver(s, undefined, undefined);
   const runner = new TaskRunner({ store: s, orchestrator, stateMachine: machine, permissions, registry, audit, emitter, runOptions });
-  return { s, runner, machine, workspace, other, runOptions, queries: new TaskQueries(s, orchestrator, permissions, storage) };
+  return { s, runner, machine, orchestrator, workspace, other, runOptions, queries: new TaskQueries(s, orchestrator, permissions, storage) };
 }
 
 describe('conversation threads', () => {
+  it('shows the chosen agent, planner and finally the last assigned agent in every task summary', async () => {
+    const { s, orchestrator, workspace, queries, runOptions } = await setup();
+    const task = await orchestrator.createTask({ workspaceId: workspace.id, objective: 'Plan a release' });
+    const expectAgent = (agent: string | undefined): void => {
+      const current = orchestrator.getTask(task.id);
+      expect(current?.lastAdapterId).toBe(agent);
+      expect(queries.list({ workspaceId: workspace.id })).toEqual([current]);
+      expect(queries.thread(task.id)).toEqual([current]);
+      expect(orchestrator.listActive()).toEqual([current]);
+    };
+    expectAgent(undefined);
+    runOptions.save(task.id, {}, 'codex');
+    expectAgent('codex');
+    s.db.prepare(`INSERT INTO task_plans (task_id, planner_adapter_id, status, created_at, updated_at)
+      VALUES (?, 'kiro', 'planning', ?, ?)`).run(task.id, task.createdAt, task.updatedAt);
+    expectAgent('kiro');
+
+    // Step order, not insert order, determines the latest assignment. An
+    // unassigned final step must not erase the preceding agent's logo.
+    const step = s.db.prepare(`INSERT INTO task_steps (id, task_id, ordinal, description, assigned_adapter_id, status)
+      VALUES (?, ?, ?, 'Release step', ?, 'pending')`);
+    step.run('review', task.id, 1, 'claude-code');
+    step.run('build', task.id, 0, 'codex');
+    step.run('publish', task.id, 2, null);
+    expectAgent('claude-code');
+    s.db.prepare("UPDATE task_steps SET assigned_adapter_id = 'remote:mac' WHERE id = 'review'").run();
+    expectAgent('remote:mac');
+  });
+
   it('continues a Codex thread by resuming the provider session', async () => {
     const { s, runner, machine, workspace, queries } = await setup();
     const first = await runner.create({ workspaceId: workspace.id, objective: 'first question', agentId: 'codex' });
     await runner.waitForIdle(first.id);
+    expect(first.lastAdapterId).toBe('codex');
     expect(machine.getTask(first.id)?.state).toBe('COMPLETED');
     expect(machine.getTask(first.id)?.threadId).toBe(first.id);
     expect(replyFor(s, first.id)).toBe('Reply to first question | resumed=none | history=0');
 
     const second = await runner.create({ workspaceId: workspace.id, objective: 'follow up', parentTaskId: first.id });
     await runner.waitForIdle(second.id);
+    expect(second.lastAdapterId).toBe('codex');
     const done = machine.getTask(second.id)!;
     expect(done.state).toBe('COMPLETED');
     expect(done.threadId).toBe(first.id);
@@ -103,12 +134,15 @@ describe('conversation threads', () => {
   });
 
   it('passes earlier turns as reference when another agent continues the thread', async () => {
-    const { s, runner, machine, workspace } = await setup();
+    const { s, runner, machine, workspace, queries } = await setup();
     const first = await runner.create({ workspaceId: workspace.id, objective: 'plan the launch', agentId: 'codex' });
     await runner.waitForIdle(first.id);
     const second = await runner.create({ workspaceId: workspace.id, objective: 'summarize it', parentTaskId: first.id, agentId: 'claude-code' });
     await runner.waitForIdle(second.id);
+    expect(second.lastAdapterId).toBe('claude-code');
     expect(machine.getTask(second.id)?.state).toBe('COMPLETED');
+    expect(queries.list().map((turn) => turn.lastAdapterId)).toEqual(['claude-code', 'codex']);
+    expect(queries.thread(first.id).map((turn) => turn.lastAdapterId)).toEqual(['codex', 'claude-code']);
     expect(replyFor(s, second.id)).toBe('Text reply to summarize it with 1 earlier turns: Reply to plan the launch | resumed=none | history=0');
   });
 

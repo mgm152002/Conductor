@@ -162,7 +162,6 @@ function setupBridge() {
         answeredQuestions.push({ id, answers });
         return true;
       }),
-      resolveAgent: (taskId) => (taskId === 'desktop-qa-task' ? { kind: 'sandbox', id: 'agent-qa', name: 'QA' } : undefined),
     },
   });
 
@@ -553,8 +552,19 @@ describe('SlackAgentBridge replying to agent notifications and questions', () =>
     expect(sent.at(-1)!.text).toContain('Answered *QA* (Staging) — resuming');
   });
 
-  it('posts desktop-originated agent questions to Slack and lets the user answer in the created thread', async () => {
-    const { bridge, sent, answeredQuestions } = setupBridge();
+  it.each([false, true])('keeps desktop questions local (prior notification thread: %s)', async (hasNotification) => {
+    const { bridge, sent } = setupBridge();
+    await bridge.handleMessage(slackMsg('@QA deploy preview', '1700001200.000100'));
+    if (hasNotification) {
+      bridge.registerNotificationThread({
+        threadTs: '1700009001.000100',
+        taskId: 'desktop-qa-task',
+        agentKind: 'sandbox',
+        agentId: 'agent-qa',
+        agentName: 'QA',
+      });
+    }
+    const before = sent.length;
 
     const req: AgentQuestionRequest = {
       id: 'q-req-desktop',
@@ -565,13 +575,7 @@ describe('SlackAgentBridge replying to agent notifications and questions', () =>
       questions: [{ id: 'confirm', question: 'Should I wipe the test database?' }],
     };
     await bridge.questionRequested(req);
-    expect(sent).toHaveLength(1);
-    expect(sent[0]!.text).toContain('*QA* has a question');
-
-    const createdThreadTs = '1700009001.000100';
-    await bridge.handleMessage(slackMsg('yes, go ahead', createdThreadTs));
-    expect(answeredQuestions).toEqual([{ id: 'q-req-desktop', answers: { confirm: ['yes, go ahead'] } }]);
-    expect(sent.at(-1)!.text).toContain('Answered *QA* (yes, go ahead) — resuming');
+    expect(sent).toHaveLength(before);
   });
 });
 

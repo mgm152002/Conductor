@@ -1,5 +1,5 @@
 import {usePreferences} from '../stores/preferences';
-import { useEffect } from 'react';
+import { useEffect, useLayoutEffect } from 'react';
 import type { Appearance } from '@shared/ipc-contract';
 import { BUILT_IN_THEMES, GRAPHITE_DARK_THEME_COLORS, GRAPHITE_LIGHT_THEME_COLORS, getThemeColorsForAppearance, type ThemeColorRole } from '@shared/theme-palettes';
 import { useThemeStore, type ThemeId } from '../stores/theme-store';
@@ -68,7 +68,7 @@ export function useSystemAppearance(): Appearance {
   }, [setAppearance]);
 
   // Apply whenever the shown appearance or the theme changes.
-  useEffect(() => {
+  useLayoutEffect(() => {
     applyTheme((appearance==='dark'?dark:light)||themeId, appearance);
     const root=document.documentElement;
     for(const [role,color] of Object.entries(overrides[appearance]))root.style.setProperty(roleVariable(role as ThemeColorRole),color);

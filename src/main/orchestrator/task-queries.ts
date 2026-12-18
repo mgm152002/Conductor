@@ -12,6 +12,7 @@ import { redact } from '../ipc/redaction';
 import { taskUsage } from '../usage/usage';
 import type { ContextWindowLookup, PriceLookup } from '../usage/pricing';
 import type { TaskPlanView } from '@shared/plan';
+import { rowToTask, TASK_SELECT, type TaskRow } from './task-rows';
 import { sinceContextBoundary } from './thread-context';
 
 /** The model/effort a step's agent ran with, from its stored execution input. */
@@ -42,17 +43,19 @@ export class TaskQueries {
     private readonly contextWindow?: ContextWindowLookup) {}
 
   list(input: {workspaceId?:string;limit?:number} = {}): Task[] {
-    const rows = this.store.db.prepare(`SELECT id FROM tasks ${input.workspaceId ? 'WHERE workspace_id = ?' : ''}
-      ORDER BY created_at DESC, rowid DESC LIMIT ?`).all(...(input.workspaceId ? [input.workspaceId] : []),input.limit ?? 100) as {id:string}[];
-    return rows.map((r)=>this.orchestrator.getTask(r.id)!);
+    const rows = this.store.db.prepare(`${TASK_SELECT} ${input.workspaceId ? 'WHERE workspace_id = ?' : ''}
+      ORDER BY created_at DESC, rowid DESC LIMIT ?`)
+      .all(...(input.workspaceId ? [input.workspaceId] : []), input.limit ?? 100) as TaskRow[];
+    return rows.map(rowToTask);
   }
 
   /** Every task in a conversation thread, oldest first. */
   thread(threadId: string): Task[] {
-    const rows = this.store.db.prepare(`SELECT id FROM tasks WHERE thread_id = ? OR id = ?
-      ORDER BY created_at ASC, rowid ASC LIMIT 200`).all(threadId, threadId) as {id:string}[];
-    return rows.map((r)=>this.orchestrator.getTask(r.id)!).filter((t) => (t.threadId ?? t.id) === threadId);
+    const rows = this.store.db.prepare(`${TASK_SELECT} WHERE thread_id = ? OR id = ?
+      ORDER BY created_at ASC, rowid ASC LIMIT 200`).all(threadId, threadId) as TaskRow[];
+    return rows.map(rowToTask).filter((t) => (t.threadId ?? t.id) === threadId);
   }
+
   details(id: string): TaskDetails {
     const task = this.orchestrator.getTask(id);
     if (!task) throw new Error(`Task ${id} not found`);

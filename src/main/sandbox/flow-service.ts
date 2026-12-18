@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Task } from '@shared/domain';
-import { DEFAULT_MAX_ROUNDS, DEFAULT_REPLY_HOURS, flowProblem, type AgentFlow, type FlowEdge, type FlowExecutionNode, type FlowInput, type FlowNode, type FlowNodeStatus, type FlowRun, type FlowSchedule, type ReviewVerdict } from '@shared/agent-flows';
+import { DEFAULT_DELAY_MINUTES, DEFAULT_MAX_ROUNDS, DEFAULT_REPLY_HOURS, flowProblem, type AgentFlow, type FlowEdge, type FlowExecutionNode, type FlowInput, type FlowNode, type FlowNodeStatus, type FlowRun, type FlowSchedule, type ReviewVerdict } from '@shared/agent-flows';
 import type { Store } from '../db/types';
 import { nextCronRun } from './cron';
 import type { TaskCreator, ReplyReader } from './sandbox-agents';
@@ -41,8 +41,17 @@ interface Definition {
   thread?: RunThreadState;
 }
 
-/** Reply and review steps both pause the flow on an email from the user. */
+/** Reply and review steps both pause the flow on an email or Slack message from the user. */
 const isWaitKind = (kind: FlowExecutionNode['kind']): kind is 'reply' | 'review' => kind === 'reply' || kind === 'review';
+/** Built-in control/notification steps that do not run as a sandbox agent. */
+const isSystemKind = (kind: FlowExecutionNode['kind']): boolean =>
+  kind === 'reply' || kind === 'review' || kind === 'condition' || kind === 'delay' || kind === 'notify';
+
+function formatDelayLabel(minutes: number): string {
+  if (minutes < 60) return `${minutes} min`;
+  const hours = minutes / 60;
+  return Number.isInteger(hours) ? `${hours} h` : `${minutes} min`;
+}
 
 /**
  * Which saved step each node of a run belongs to, and which attempt of it it is. A rewind adds
@@ -174,7 +183,7 @@ export class AgentFlowService {
   save(input: FlowInput): AgentFlow {
     const problem = flowProblem(input.nodes, input.edges);
     if (problem !== undefined) throw new Error(problem);
-    for (const node of input.nodes) if (!isWaitKind(node.kind) && this.deps.agents.get(node.agentId) === undefined) throw new Error('A step uses an agent that no longer exists.');
+    for (const node of input.nodes) if (!isSystemKind(node.kind) && this.deps.agents.get(node.agentId) === undefined) throw new Error('A step uses an agent that no longer exists.');
     let next: string | null = null;
     if (input.schedule !== null) {
       const at = nextCronRun(input.schedule.cron, this.now());
@@ -222,6 +231,7 @@ export class AgentFlowService {
   }
 
   async tick(): Promise<void> {
+    await this.checkDelays().catch(() => undefined);
     await this.checkReplies().catch(() => undefined);
     const now = this.now();
     const due = this.db.prepare('SELECT id FROM agent_flows WHERE next_run_at IS NOT NULL AND next_run_at <= ?').all(now.toISOString()) as Array<{ id: string }>;
@@ -324,7 +334,22 @@ export class AgentFlowService {
       const run = this.runById(row.id);
       if (run === undefined) return [];
       const definition = parse<Definition>(row.definition, { name: 'Flow', nodes: [], edges: [] });
-      const labels = Object.fromEntries(definition.nodes.map((node) => [node.id, node.kind === 'reply' ? 'Wait for your email reply' : node.kind === 'review' ? 'Review: approve or send back' : node.kind === 'rewind' ? 'Rewind with feedback' : this.deps.agents.get(node.agentId)?.name ?? 'Agent']));
+      const labels = Object.fromEntries(definition.nodes.map((node) => [
+        node.id,
+        node.kind === 'reply'
+          ? 'Wait for your reply'
+          : node.kind === 'review'
+            ? 'Review: approve or send back'
+            : node.kind === 'condition'
+              ? 'Branch on output'
+              : node.kind === 'delay'
+                ? `Wait ${formatDelayLabel(node.waitMinutes ?? DEFAULT_DELAY_MINUTES)}`
+                : node.kind === 'notify'
+                  ? 'Send notification'
+                  : node.kind === 'rewind'
+                    ? 'Rewind with feedback'
+                    : this.deps.agents.get(node.agentId)?.name ?? 'Agent',
+      ]));
       const order = new Map(definition.nodes.map((node, index) => [node.id, index]));
       return [{ ...run, nodes: [...run.nodes].sort((a, b) => (order.get(a.nodeId) ?? 0) - (order.get(b.nodeId) ?? 0)), flowName: definition.name, labels }];
     });
@@ -425,6 +450,45 @@ export class AgentFlowService {
           changed = true;
           if (node.kind === 'rewind') {
             this.db.prepare("UPDATE agent_flow_run_nodes SET status = 'done', output = ?, note = 'Feedback routed to a new revision.' WHERE run_id = ? AND node_id = ?").run(node.prompt, runId, node.id);
+            continue;
+          }
+          if (node.kind === 'condition') {
+            const prevOutput = fired
+              .map((edge) => states.get(edge.from)?.output ?? '')
+              .filter((text) => text.trim() !== '')
+              .join('\n\n') || run.input;
+            const edgeBranch = matchBranch(definition, node.id, prevOutput);
+            let branch: string;
+            if (edgeBranch !== null) {
+              branch = edgeBranch;
+            } else {
+              const pattern = (node.condition ?? '').trim();
+              let matched = prevOutput.trim() !== '';
+              if (pattern !== '') {
+                try { matched = new RegExp(pattern, 'i').test(prevOutput); } catch { matched = prevOutput.toLowerCase().includes(pattern.toLowerCase()); }
+              }
+              branch = matched ? 'match' : 'else';
+            }
+            this.db.prepare("UPDATE agent_flow_run_nodes SET status = 'done', output = ?, branch = ?, note = ? WHERE run_id = ? AND node_id = ?")
+              .run(prevOutput.slice(0, MAX_OUTPUT), branch, `Matched branch "${branch}".`, runId, node.id);
+            continue;
+          }
+          if (node.kind === 'delay') {
+            const mins = node.waitMinutes ?? DEFAULT_DELAY_MINUTES;
+            const prevOutput = fired
+              .map((edge) => states.get(edge.from)?.output ?? '')
+              .filter((text) => text.trim() !== '')
+              .join('\n\n');
+            this.db.prepare("UPDATE agent_flow_run_nodes SET status = 'running', started_at = ?, output = ?, note = ? WHERE run_id = ? AND node_id = ?")
+              .run(this.now().toISOString(), prevOutput.slice(0, MAX_OUTPUT), `Waiting ${formatDelayLabel(mins)} before continuing.`, runId, node.id);
+            continue;
+          }
+          if (node.kind === 'notify') {
+            const prevOutput = fired
+              .map((edge) => states.get(edge.from)?.output ?? '')
+              .filter((text) => text.trim() !== '')
+              .join('\n\n');
+            await this.runNotifyNode(runId, run, definition, node, prevOutput);
             continue;
           }
           if (isWaitKind(node.kind)) {
@@ -846,10 +910,84 @@ export class AgentFlowService {
     }
   }
 
+  /** Send a direct email or Slack notification without spinning up a full agent turn. */
+  private async runNotifyNode(runId: string, run: RunRow, definition: Definition, node: FlowExecutionNode, prevOutput: string): Promise<void> {
+    const channel = node.channel ?? 'auto';
+    const mail = this.deps.mail;
+    const slack = this.deps.slack;
+    const mailReady = channel !== 'slack' && mail !== undefined && mail.status().configured;
+    const slackReady = channel !== 'email' && slack !== undefined && slack.status().configured;
+    if (!mailReady && !slackReady) {
+      const label = channel === 'slack' ? 'Slack is' : channel === 'email' ? 'Email is' : 'Neither Email nor Slack is';
+      this.db.prepare("UPDATE agent_flow_run_nodes SET status = 'failed', note = ? WHERE run_id = ? AND node_id = ?")
+        .run(`${label} connected, so the notification could not be sent.`, runId, node.id);
+      return;
+    }
+    const interpolate = (template: string): string =>
+      template
+        .replace(/\{\{\s*input\s*\}\}/g, run.input)
+        .replace(/\{\{\s*previous\s*\}\}/g, prevOutput);
+    const body = (node.prompt.trim() !== '' ? interpolate(node.prompt) : prevOutput || run.input || `Update from "${definition.name}"`).trim();
+    const subject = (node.subject?.trim() ? interpolate(node.subject.trim()) : `${definition.name || 'Workflow'} update`).trim();
+    const sentVia: string[] = [];
+    if (mailReady) {
+      const sent = await mail.sendWithMeta(subject, body, undefined, definition.thread?.mailThreadId ? {
+        threadId: definition.thread.mailThreadId,
+        ...(definition.thread.mailReplyMessageId !== undefined ? { replyToMessageId: definition.thread.mailReplyMessageId } : {}),
+      } : undefined).catch(() => undefined);
+      if (sent !== undefined) {
+        sentVia.push('email');
+        this.updateRunThread(runId, {
+          ...(sent.threadId ? { mailThreadId: sent.threadId } : {}),
+          ...(sent.messageId ? { mailReplyMessageId: sent.messageId } : {}),
+          mailSubject: subject,
+        });
+      }
+    }
+    if (slackReady) {
+      const threadTs = definition.thread?.slackThreadTs;
+      const posted = await slack.sendReply(body, undefined, threadTs ? { threadTs } : undefined).catch(() => undefined);
+      if (posted !== undefined) {
+        sentVia.push('Slack');
+        if (posted.threadTs !== '') {
+          this.updateRunThread(runId, { slackThreadTs: posted.threadTs });
+        }
+      }
+    }
+    if (sentVia.length === 0) {
+      this.db.prepare("UPDATE agent_flow_run_nodes SET status = 'failed', note = 'Failed to deliver notification.' WHERE run_id = ? AND node_id = ?").run(runId, node.id);
+      return;
+    }
+    this.db.prepare("UPDATE agent_flow_run_nodes SET status = 'done', output = ?, note = ? WHERE run_id = ? AND node_id = ?")
+      .run(body.slice(0, MAX_OUTPUT), `Sent via ${sentVia.join(' and ')}.`, runId, node.id);
+  }
+
+  /** Resume delay steps whose pause duration has elapsed. */
+  private async checkDelays(): Promise<void> {
+    const rows = this.db.prepare(`SELECT n.run_id, n.node_id, n.started_at, r.definition
+      FROM agent_flow_run_nodes n JOIN agent_flow_runs r ON r.id = n.run_id
+      WHERE r.status = 'running' AND n.status = 'running' AND n.task_id IS NULL AND n.note LIKE 'Waiting % before continuing.'`)
+      .all() as Array<{ run_id: string; node_id: string; started_at: string | null; definition: string }>;
+    if (rows.length === 0) return;
+    const now = this.now().getTime();
+    for (const row of rows) {
+      const def = parse<Definition>(row.definition, { name: '', nodes: [], edges: [] });
+      const node = def.nodes.find((item) => item.id === row.node_id);
+      if (node?.kind !== 'delay' || row.started_at === null) continue;
+      const waitMs = (node.waitMinutes ?? DEFAULT_DELAY_MINUTES) * 60_000;
+      if (now - new Date(row.started_at).getTime() >= waitMs) {
+        this.db.prepare("UPDATE agent_flow_run_nodes SET status = 'done', note = ? WHERE run_id = ? AND node_id = ? AND status = 'running'")
+          .run(`Waited ${formatDelayLabel(node.waitMinutes ?? DEFAULT_DELAY_MINUTES)}.`, row.run_id, row.node_id);
+        await this.advance(row.run_id);
+      }
+    }
+  }
+
   /** After a restart: settle steps whose task ended meanwhile, fail ones that never got a task. */
   async reconcile(): Promise<void> {
     this.db.prepare(`UPDATE agent_flow_run_nodes SET status = 'failed', note = 'The app closed before this step started.'
-      WHERE status = 'running' AND task_id IS NULL AND note NOT LIKE 'Waiting for your reply%' AND note <> 'Analyzing reviewer feedback.' AND run_id IN (SELECT id FROM agent_flow_runs WHERE status = 'running')`).run();
+      WHERE status = 'running' AND task_id IS NULL AND note NOT LIKE 'Waiting for your reply%' AND note NOT LIKE 'Waiting % before continuing.' AND note <> 'Analyzing reviewer feedback.' AND run_id IN (SELECT id FROM agent_flow_runs WHERE status = 'running')`).run();
+    await this.checkDelays();
     const pending = this.db.prepare("SELECT run_id, node_id FROM agent_flow_run_nodes WHERE status = 'running' AND note = 'Analyzing reviewer feedback.' AND pending_input IS NOT NULL").all() as Array<{ run_id: string; node_id: string }>;
     for (const item of pending) await this.routeFeedback(item.run_id, item.node_id);
     const rows = this.db.prepare(`SELECT n.task_id AS id, t.state FROM agent_flow_run_nodes n JOIN tasks t ON t.id = n.task_id WHERE n.status = 'running'`).all() as Array<{ id: string; state: string }>;

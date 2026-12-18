@@ -98,11 +98,41 @@ it('shows casual history only in Chat, and project navigation only in Work', () 
   expect(chat).toContain('New chat');
   expect(chat).toContain('No chats yet.');
   expect(chat).not.toContain('Add project');
-  expect(chat).not.toContain('Workflows');
+  expect(chat).not.toContain('New thread');
   const work = sidebar('/work');
   expect(work).toContain('New thread');
   expect(work).toContain('Add project');
   expect(work).not.toContain('No chats yet.');
+});
+
+it('opens Workflows and Mini Apps from the view switcher and keeps work threads out of both', () => {
+  for (const route of ['/workflows', '/apps']) {
+    const html = renderToStaticMarkup(createElement(MemoryRouter, { initialEntries: [route] }, createElement(Sidebar)));
+    const switcher = html.split('role="group" aria-label="Switch view"')[1]?.split('</div>')[0];
+    expect(switcher).toContain('Mini Apps');
+    expect(switcher).toContain('Workflows');
+    expect(switcher).toContain('aria-current="page"');
+    expect(html).not.toContain('New thread');
+    expect(html).toContain('aria-label="Workspace"');
+  }
+});
+
+it('keeps workspace tools in one menu and exposes direct links on workspace screens', () => {
+  const sidebar = (route: string): string => renderToStaticMarkup(createElement(MemoryRouter, { initialEntries: [route] }, createElement(Sidebar)));
+  const chat = sidebar('/home');
+  const projects = sidebar('/projects');
+  expect(chat).toContain('aria-label="Workspace"');
+  expect(chat).toContain('aria-label="Switch view"');
+  expect(chat.match(/>New chat</g)).toHaveLength(1);
+  for (const route of ['/workflows', '/apps', '/projects', '/active-tasks', '/memory', '/skills', '/connected-apps', '/usage', '/learning']) {
+    expect(chat).toContain(`href="${route}"`);
+    expect(projects).toContain(`href="${route}"`);
+  }
+  expect(projects).not.toContain('aria-label="Workspace"');
+  expect(projects).toContain('aria-label="Switch view"');
+  expect(projects).not.toContain('New thread');
+  expect(projects).toContain('Control on phone');
+  expect(projects).toContain('href="/settings"');
 });
 
 it('offers a delete action for populated Chat history', () => {

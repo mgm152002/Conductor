@@ -66,6 +66,8 @@ export interface Task {
   acceptanceCriteria: string[];
   state: TaskState;
   contextRefs: string[];
+  /** Last assigned step's agent, falling back to the planner or composer choice. */
+  lastAdapterId?: string;
   recommendedNextAction?: string;
   lastVerifiedCheckpointId?: string;
   /**

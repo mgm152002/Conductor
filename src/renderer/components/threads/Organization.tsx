@@ -86,24 +86,27 @@ export function OrganizationBar({threads}:{threads:ThreadView[]}){
   </>;
 }
 /** Per-thread "Never auto-settle" toggle; shown only while an auto-settle rule is on unless `always`. */
-export function AutoSettleToggle({id,always=false}:{id:string;always?:boolean}){
+export function AutoSettleToggle({id,always=false,showLabel=false}:{id:string;always?:boolean;showLabel?:boolean}){
   const t=useT();
   const never=usePreferences(s=>s.neverSettle);
   const enabled=usePreferences(s=>s.autoSettleDays>0||s.autoSettlePr);
   if(!enabled&&!always)return null;
   const excluded=never.includes(id);
-  return <Tool icon={excluded?Timer:TimerOff} active={excluded} label={excluded?t('thread.allowAutoSettle'):t('thread.neverAutoSettle')} click={()=>usePreferences.setState({neverSettle:toggleId(never,id)})}/>;
+  const label=excluded?t('thread.allowAutoSettle'):t('thread.neverAutoSettle');
+  return <Tool icon={excluded?Timer:TimerOff} active={excluded} label={label} click={()=>usePreferences.setState({neverSettle:toggleId(never,id)})}>{showLabel ? label : null}</Tool>;
 }
-export function ThreadTools({id}:{id:string}){
+export function ThreadTools({id,showLabel=false}:{id:string;showLabel?:boolean}){
   const {pinned,archived}=useOrganization();
   const filter=(list:string[])=>list.includes(id)?list.filter(k=>k!==id):[id,...list];
+  const pinLabel=pinned.includes(id)?'Unpin':'Pin';
+  const archiveLabel=archived.includes(id)?'Restore':'Archive';
   return <>
-    <AutoSettleToggle id={id}/>
-    <Tool icon={pinned.includes(id)?PinOff:Pin} label={pinned.includes(id)?'Unpin':'Pin'} click={()=>change({pinned:filter(pinned)})}/>
-    <Tool icon={archived.includes(id)?ArchiveRestore:Archive} label={archived.includes(id)?'Restore':'Archive'} click={()=>change({archived:filter(archived)})}/>
+    <AutoSettleToggle id={id} showLabel={showLabel}/>
+    <Tool icon={pinned.includes(id)?PinOff:Pin} label={pinLabel} click={()=>change({pinned:filter(pinned)})}>{showLabel ? pinLabel : null}</Tool>
+    <Tool icon={archived.includes(id)?ArchiveRestore:Archive} label={archiveLabel} click={()=>change({archived:filter(archived)})}>{showLabel ? archiveLabel : null}</Tool>
   </>;
 }
-export function ThreadPreview({thread}:{thread:ThreadView}){
+export function ThreadPreview({thread, status}:{thread:ThreadView; status:string}){
   const ref=useRef<HTMLSpanElement>(null);
   const [top,setTop]=useState<number|null>(null);
   const enabled=usePreferences(s=>s.previews);
@@ -118,6 +121,6 @@ export function ThreadPreview({thread}:{thread:ThreadView}){
   },[enabled]);
   return <span ref={ref}>{top!==null&&enabled&&createPortal(<div className="pointer-events-none fixed z-50 w-80 rounded-xl border border-border bg-surface-raised p-3 text-xs shadow-lg" style={{top,left:(ref.current?.parentElement?.getBoundingClientRect().right??0)+10}}>
     <strong className="block truncate">{threadTitle(thread.root)}</strong><p className="my-2 line-clamp-5 break-words">{thread.latest.objective}</p>
-    <span className="text-muted-foreground">{thread.tasks.length} turns · {thread.latest.state} · {formatDateTime(thread.latest.updatedAt)}</span>
+    <span className="text-muted-foreground">{thread.tasks.length} {thread.tasks.length === 1 ? 'turn' : 'turns'} · {status} · {formatDateTime(thread.latest.updatedAt)}</span>
   </div>,document.body)}</span>;
 }

@@ -1,3 +1,5 @@
+import { baseAdapterId } from '@shared/agent-accounts';
+
 // Provider and model brand marks, vendored from the open-source
 // Lobe Icons set (https://github.com/lobehub/lobe-icons, MIT License,
 // (c) LobeHub). The SVGs are inlined so nothing is fetched at runtime --
@@ -86,7 +88,8 @@ const PROVIDER_BRANDS: Record<string, BrandKey> = {
 export function agentBrand(agentId: string | undefined): BrandKey | null {
   if (agentId === undefined || agentId === '') return null;
   if (agentId.startsWith('remote:')) return 'openai';
-  return AGENT_BRANDS[agentId] ?? null;
+  const base = baseAdapterId(agentId);
+  return Object.hasOwn(AGENT_BRANDS, base) ? AGENT_BRANDS[base]! : null;
 }
 
 /** Brand key for a model id: the provider prefix (`anthropic/...`), or a

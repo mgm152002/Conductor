@@ -9,8 +9,9 @@ import {fromRepo,useProjectActions,useRepoConfig} from './repo-actions';
 
 const hint=(i:number,hotkey?:string)=>hotkey?' · '+hotkey.replace(/Mod\+/g,'⌘').replace(/Shift\+/g,'⇧').replace(/Alt\+/g,'⌥').replace(/Ctrl\+/g,'⌃').replace(/Meta\+/g,'⌘'):i<9?' · ⌘⇧'+(i+1):'';
 
-export function ProjectActions({project,launch}:{project:string;launch:(action:ProjectAction)=>void}){
+export function ProjectActions({project,inline=false}:{project:string;inline?:boolean}){
  const actions=useProjectActions(project);
+ const launch=(index:number)=>document.dispatchEvent(new CustomEvent('conductor:action',{detail:index}));
  const repo=useRepoConfig(project);
  const local=usePreferences(s=>s.actions[project])??[];
  const [rows,edit]=useState<ProjectAction[]|null>(null);
@@ -22,19 +23,32 @@ export function ProjectActions({project,launch}:{project:string;launch:(action:P
  const valid=rows?.every(a=>a.name.trim()&&a.command.trim()&&!/[\r\n\0]/.test(a.command)&&(!a.port||(/^\d+$/.test(a.port)&&Number(a.port)>0&&Number(a.port)<65536)));
  const overridden=new Set((rows??[]).map(r=>r.name.trim().toLowerCase()));
  return <>
- <MenuSelect
+ {inline ? <>
+   <hr className="my-1 border-border" />
+   {actions.map((action, index) => (
+     <Tool key={index} label={action.name + hint(index,action.hotkey)} icon={Play} click={() => launch(index)}>
+       <span className="truncate">{action.name}</span>
+     </Tool>
+   ))}
+   <Tool icon={Plus} label="Configure project actions" click={() => edit(local)}>Configure scripts…</Tool>
+ </> : !actions.length ? (
+   <Tool icon={Plus} label="Add project script" className="h-8 w-full justify-start gap-2.5 px-2.5 text-[13px] font-normal text-foreground/85" click={() => edit([{name:'',command:'',port:'',preview:''}])}>
+     Add project script
+   </Tool>
+ ) : <MenuSelect
    label="Project actions"
+   className="h-8 w-full justify-start rounded-lg px-2.5 text-[13px] text-foreground/80 [&>span:nth-child(2)]:flex-1 [&>span:nth-child(2)]:text-left"
    value=""
    onChange={v=>{
      if(v==='edit')edit(local);
-     else if(v)launch(actions[Number(v)]!);
+     else if(v)launch(Number(v));
    }}
    options={[
-     {value:'',label:'Run',mark:<Play size={12}/>,disabled:true},
+     {value:'',label:'Run project script',mark:<Play size={15}/>,disabled:true},
      ...actions.map((a,i)=>{const h=hint(i,a.hotkey).replace(/^ · /,'');return {value:String(i),label:`${a.name}${a.repo?' (repo)':a.overridden?' (local override)':''}`,...(h?{hint:h}:{})};}),
      {value:'edit',label:'Configure actions…'},
    ]}
- />
+ />}
  {rows&&<Dialog open title="Project actions" width="max-w-2xl" description="Commands run in a new terminal in this thread’s checkout. A preview opens when the command starts listening on the specified port." onClose={()=>edit(null)} footer={<>
    <Button variant="ghost" onClick={()=>edit(null)}>Cancel</Button><Button disabled={!valid} onClick={save}>Save actions</Button>
  </>}>

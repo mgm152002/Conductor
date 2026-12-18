@@ -516,22 +516,22 @@ const components: Components = {
     );
   },
   table: ({ node: _node, children, className, ...props }) => (
-    <div className="my-1 max-w-full overflow-x-auto rounded-xl border border-border">
-      <div className="flex justify-end px-2 py-1 text-xs text-muted-foreground"><select aria-label="Copy table" value="" onChange={e=>{
+    <div className="group/table relative my-1 max-w-full overflow-x-auto">
+      <div className="absolute top-0 right-0 flex justify-end rounded-md border border-border bg-popover px-2 py-1 text-xs text-muted-foreground opacity-0 transition-opacity group-hover/table:opacity-100 focus-within:opacity-100"><select aria-label="Copy table" value="" onChange={e=>{
         const table=e.currentTarget.parentElement?.nextElementSibling as HTMLTableElement;
         const rows=Array.from(table.rows,r=>Array.from(r.cells,c=>c.innerText));
         const format=e.target.value;
         const result=format==='HTML'?table.outerHTML:format==='CSV'?rows.map(row=>row.map(cell=>'"'+cell.replaceAll('"','""')+'"').join(',')).join('\n'):format==='Markdown'?rows.flatMap((row,i)=>['| '+row.map(c=>c.replaceAll('|','\\|')).join(' | ')+' |',...(i===0?['| '+'--- | '.repeat(row.length)]:[])]).join('\n'):table.innerText;
         void navigator.clipboard.writeText(result);
       }}><option disabled value="">Copy table</option>{['CSV','Markdown','HTML','Text'].map(f=><option key={f}>{f}</option>)}</select></div>
-      <table className={cn('w-full border-collapse text-left text-xs', className)} {...props}>
+      <table className={cn('w-full border-collapse text-left text-sm', className)} {...props}>
         {children}
       </table>
     </div>
   ),
   thead: ({ node: _node, children, className, ...props }) => (
     <thead
-      className={cn('border-b border-border bg-muted/50 font-medium text-muted-foreground', className)}
+      className={cn('border-b border-border font-medium text-foreground', className)}
       {...props}
     >
       {children}
@@ -548,12 +548,12 @@ const components: Components = {
     </tr>
   ),
   th: ({ node: _node, children, className, ...props }) => (
-    <th className={cn('px-3 py-2 text-left font-medium text-foreground', className)} {...props}>
+    <th className={cn('px-2 py-2 text-left font-semibold text-foreground first:pl-1 last:pr-1', className)} {...props}>
       {children}
     </th>
   ),
   td: ({ node: _node, children, className, ...props }) => (
-    <td className={cn('px-3 py-2 text-foreground align-top', className)} {...props}>
+    <td className={cn('px-2 py-2 text-foreground align-top first:pl-1 last:pr-1', className)} {...props}>
       {children}
     </td>
   ),

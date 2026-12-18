@@ -1,6 +1,5 @@
 import { WorkspacePreferences } from './WorkspacePreferences';
-import type { CSSProperties } from 'react';
-import { MoonIcon, SunIcon } from 'lucide-react';
+import { CheckIcon } from 'lucide-react';
 import { BUILT_IN_THEMES, GRAPHITE_DARK_THEME_COLORS, GRAPHITE_LIGHT_THEME_COLORS, getThemeColorsForAppearance, type ThemeAppearance, type ThemeColors } from '@shared/theme-palettes';
 import { cn } from '../../lib/cn';
 import { THEMES, useThemeStore, type ColorScheme, type ThemeId } from '../../stores/theme-store';
@@ -8,7 +7,7 @@ import { SettingsSection } from './SettingsLayout';
 
 // Settings > Appearance (design adapted under MIT; see third-party-licenses):
 // a colour scheme picked from three
-// small window previews, then a theme picked from its light and dark orbs.
+// small window previews, then a theme with light and dark samples.
 
 function colorsOf(themeId: ThemeId, mode: ThemeAppearance): ThemeColors {
   const palette = BUILT_IN_THEMES.find((theme) => theme.id === themeId);
@@ -16,47 +15,18 @@ function colorsOf(themeId: ThemeId, mode: ThemeAppearance): ThemeColors {
   return getThemeColorsForAppearance(palette, mode) ?? palette.colors;
 }
 
-// Each orb: a tinted base with the accent and action colours as soft glows.
-const SPECS = {
-  light: { base: '#ffffff', accent: '72% 22%', action: '18% 82%', middle: 0.72 },
-  dark: { base: '#09090b', accent: '28% 78%', action: '82% 18%', middle: 0.62 },
-} as const;
-
-function orbStyle(colors: ThemeColors, mode: ThemeAppearance): CSSProperties {
-  const spec = SPECS[mode];
-  return {
-    backgroundColor: `color-mix(in oklab, ${colors.canvas} 80%, ${spec.base})`,
-    backgroundImage: [
-      `radial-gradient(circle at ${spec.accent} in oklab, ${colors.accent} 0%, color-mix(in oklab, ${colors.accent} ${spec.middle * 100}%, transparent) 28%, transparent 58%)`,
-      `radial-gradient(circle at ${spec.action} in oklab, color-mix(in oklab, ${colors.messageAction} 45%, transparent) 0%, transparent 55%)`,
-    ].join(', '),
-    filter: 'blur(3px)',
-    transform: 'scale(1.1)',
-  };
-}
-
-function ThemeOrb({ colors, mode, picked, label, onPick }: { colors: ThemeColors; mode: ThemeAppearance; picked: boolean; label: string; onPick: () => void }): React.JSX.Element {
+function ThemeSample({ colors, mode, picked, label, onPick }: { colors: ThemeColors; mode: ThemeAppearance; picked: boolean; label: string; onPick: () => void }): React.JSX.Element {
   return (
     <button
       type="button"
       aria-pressed={picked}
       aria-label={`Use ${label} ${mode} mode`}
       title={`Use ${label} for ${mode} mode`}
-      onClick={(event) => { event.stopPropagation(); onPick(); }}
-      className={cn('relative flex size-[68px] shrink-0 transform-gpu cursor-pointer items-center justify-center rounded-full p-1.5 outline-none transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:-outline-offset-5 focus-visible:outline-foreground/60', picked && 'hover:scale-100')}
+      onClick={onPick}
+      className={cn('flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border outline-offset-2 transition-colors hover:border-ring focus-visible:outline-2 focus-visible:outline-ring', picked && 'border-ring')}
+      style={{ backgroundColor: colors.canvas }}
     >
-      <span aria-hidden className="relative block size-14 shrink-0 overflow-hidden rounded-full border-2 border-background"
-        style={{ boxShadow: mode === 'dark' ? 'inset 0 0 0 1px rgb(255 255 255 / 0.14), 0 1px 2px rgb(0 0 0 / 0.18)' : 'inset 0 0 0 1px rgb(0 0 0 / 0.10), 0 1px 2px rgb(0 0 0 / 0.08)' }}>
-        <span className="absolute inset-0 rounded-full" style={orbStyle(colors, mode)} />
-      </span>
-      {picked ? (
-        <>
-          <span aria-hidden className="pointer-events-none absolute inset-0 rounded-full" style={{ boxShadow: 'inset 0 0 0 2px var(--ring)' }} />
-          <span aria-hidden className="pointer-events-none absolute right-0.5 bottom-0.5 flex size-5 items-center justify-center rounded-full border border-border/70 bg-background text-foreground shadow-sm">
-            {mode === 'light' ? <SunIcon className="size-3" /> : <MoonIcon className="size-3" />}
-          </span>
-        </>
-      ) : null}
+      <span aria-hidden className="size-3 rounded-full" style={{ backgroundColor: colors.messageAction }} />
     </button>
   );
 }
@@ -91,9 +61,9 @@ function SchemeCard({ scheme, themeId, active, onPick }: { scheme: ColorScheme; 
   const label = scheme === 'system' ? 'System' : scheme === 'light' ? 'Light' : 'Dark';
   return (
     <button type="button" role="radio" aria-checked={active} onClick={onPick}
-      className={cn('flex cursor-pointer flex-col gap-2 rounded-xl border bg-card/40 p-2 pb-2.5 text-sm font-medium text-foreground transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
-        active ? 'border-transparent ring-2 ring-ring' : 'border-border/60 hover:bg-accent/50')}>
-      <span className="relative block aspect-[16/9] w-full overflow-hidden rounded-lg">
+      className={cn('flex cursor-pointer flex-col gap-2 rounded-xl border bg-card p-2 pb-2.5 text-[13px] font-medium text-foreground transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+        active ? 'border-ring ring-1 ring-ring' : 'border-border hover:bg-accent/50')}>
+      <span className="relative block aspect-[2/1] w-full overflow-hidden rounded-lg">
         {scheme === 'system' ? (
           <>
             <span className="absolute inset-0"><WindowSketch colors={colorsOf(themeId, 'light')} /></span>
@@ -101,7 +71,9 @@ function SchemeCard({ scheme, themeId, active, onPick }: { scheme: ColorScheme; 
           </>
         ) : <WindowSketch colors={colorsOf(themeId, scheme)} />}
       </span>
-      <span>{label}</span>
+      <span className="flex w-full items-center justify-between px-1">
+        {label}{active ? <CheckIcon size={14} className="text-primary" /> : null}
+      </span>
     </button>
   );
 }
@@ -122,22 +94,23 @@ export function AppearanceSettings(): React.JSX.Element {
         </div>
       </SettingsSection>
       <SettingsSection title="Themes">
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="grid grid-cols-1 gap-2 @min-[28rem]/settings:grid-cols-2 @min-[40rem]/settings:grid-cols-3">
           {THEMES.map((theme) => {
             const active = themeId === theme.id;
             return (
-              <div key={theme.id} role="button" tabIndex={0} aria-pressed={active}
-                onClick={() => { setTheme(theme.id); }}
-                onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setTheme(theme.id); } }}
-                className={cn('flex cursor-pointer flex-col rounded-xl border bg-card/40 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring', active ? 'border-border' : 'border-border/60 hover:bg-accent/40')}>
-                <div className="flex min-h-16 items-center justify-center gap-2.5 px-3 pt-3">
+              <div key={theme.id}
+                className={cn('flex items-center gap-2 rounded-lg border pr-3 transition-colors', active ? 'border-ring/60 bg-primary/5' : 'border-border bg-card hover:bg-accent/50')}>
+                <button type="button" aria-pressed={active} onClick={() => { setTheme(theme.id); }}
+                  className="min-w-0 flex-1 cursor-pointer truncate rounded-md px-3 py-3.5 text-left text-[13px] font-medium focus-visible:outline-2 focus-visible:outline-ring">
+                  {theme.label}
+                </button>
+                <div className="flex items-center gap-1">
                   {(['light', 'dark'] as const).map((mode) => (
-                    <ThemeOrb key={mode} mode={mode} label={theme.label} colors={colorsOf(theme.id, mode)}
+                    <ThemeSample key={mode} mode={mode} label={theme.label} colors={colorsOf(theme.id, mode)}
                       picked={active && (scheme === 'system' || appearance === mode)}
                       onPick={() => { setTheme(theme.id); if (scheme !== 'system') setScheme(mode); }} />
                   ))}
                 </div>
-                <div className="flex items-center px-4 pt-2 pb-3.5"><span className="text-sm font-medium text-foreground">{theme.label}</span></div>
               </div>
             );
           })}

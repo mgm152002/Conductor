@@ -22,6 +22,7 @@ import { isValidIconDataUrl } from '@shared/icon-contract';
 import { ARTIFACT_OUTPUT_INSTRUCTION } from '@shared/generated-artifacts';
 import { buildVisualOutputInstruction } from '@shared/visual-output';
 import { VISUAL_TEMPLATES_SETTING_KEY, resolveVisualTemplates } from '@shared/visual';
+import { MINI_APPS_MCP_KEY, miniAppsGuidance } from '@shared/mini-apps';
 import type { MemoryEngine } from './memory-engine';
 import type { SettingsService } from './settings-service';
 import { NO_VALUE } from './settings-service';
@@ -518,7 +519,11 @@ export class ChatService {
         const contextData = [...recalled, ...this.spaceContext(threadId, effectiveSpaceId)];
         const savedTemplates = this.settings?.resolve(VISUAL_TEMPLATES_SETTING_KEY);
         const visualTemplates = resolveVisualTemplates(savedTemplates === NO_VALUE ? undefined : savedTemplates);
-        const instruction = CHAT_BASE_INSTRUCTION + buildVisualOutputInstruction(visualTemplates) + ARTIFACT_OUTPUT_INSTRUCTION;
+        const hasMiniApps = mcpServers.some((s) => s.key === MINI_APPS_MCP_KEY);
+        const instruction = CHAT_BASE_INSTRUCTION
+          + buildVisualOutputInstruction(visualTemplates)
+          + ARTIFACT_OUTPUT_INSTRUCTION
+          + (hasMiniApps ? '\n\n' + miniAppsGuidance() : '');
         await this.runWithFallback(threadId, pending, order, {
           objective: input.content, description: instruction, guidance: instruction,
           taskId: threadId, stepId: assistantId,

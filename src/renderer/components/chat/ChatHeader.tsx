@@ -1,4 +1,7 @@
 import { useEffect, useState } from 'react';
+import { AppWindow, Copy, PanelTopClose, ChevronDown } from 'lucide-react';
+import { ActionPopover } from '../ui/ActionPopover';
+import { useHostContextStore } from '../../stores/host-context-store';
 import { useNavigate } from 'react-router-dom';
 import type { Task, Workspace } from '@shared/domain';
 import { isDelegationActive } from '@shared/delegation';
@@ -16,17 +19,18 @@ import { EntityIcon } from '../ui/EntityIcon';
 import { HostBadge } from '../ui/HostBadge';
 import { DelegateToCloudButton } from '../phone/DelegateToCloudButton';
 import { useThreadSandboxAgent } from '../../stores/sandbox-agent-store';
-import { AgentAvatar } from '../ui/AgentAvatar';
 import { AutoSettleToggle } from '../threads/Organization';
 import { useDelegations } from '../../hooks/useDelegations';
 import { useThreadNavigation } from '../../hooks/useThreadNavigation';
 import { useT } from '../../lib/i18n';
 
-// The thread header: project / thread breadcrumb, a status pill, the
+// The thread header: project and thread menus, live status, the
 // recovery actions that apply to the current state, and the details toggle.
 
-export function ChatHeader({ project, task, title }: { project: Workspace | undefined; task: Task | null; title?: Task }): React.JSX.Element {
+export function ChatHeader({ project, task, title, tools, panels }: { tools: React.ReactNode; panels: React.ReactNode; project: Workspace | undefined; task: Task | null; title?: Task }): React.JSX.Element {
   const t = useT();
+  const local = useHostContextStore((s) => s.active === null);
+  const detached = typeof window !== 'undefined' && window.conductor?.desk?.detached;
   const { openThread } = useThreadNavigation();
   const { lineage } = useDelegations(task !== null ? (task.threadId ?? task.id) : undefined);
   const pending = useApprovalStore((s) => s.pending);
@@ -106,14 +110,16 @@ export function ChatHeader({ project, task, title }: { project: Workspace | unde
   }
 
   return (
-    <header className="window-header flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border px-4 py-1.5">
+    <header className="window-header group/header flex shrink-0 items-center gap-1 px-3">
       <div className="flex min-w-0 flex-1 items-center gap-1.5 text-[13px]">
-        {project !== undefined ? (
-          <span className="flex min-w-0 max-w-[40%] items-center gap-1.5 text-muted-foreground" title={project.rootPath}>
-            <EntityIcon icon={project.icon ?? null} name={project.name} kind="project" size={16} active />
-            <span className="max-w-40 truncate">{project.name}</span>
-          </span>
-        ) : null}
+        <div className="min-w-0 max-w-[30%] [&>button]:max-w-full [&>button]:gap-1.5 [&>button]:text-[13px] [&>button]:font-normal">
+          <ActionPopover label="Workspace tools" trigger={<>
+            <EntityIcon icon={project?.icon ?? null} name={project?.name ?? 'General'} kind="project" size={14} active />
+            <span className="max-w-40 truncate" title={project?.rootPath}>{project?.name ?? 'General'}</span>
+          </>}>
+            {tools}
+          </ActionPopover>
+        </div>
         <HostBadge />
         {project !== undefined || task !== null ? (
           <DelegateToCloudButton
@@ -128,108 +134,117 @@ export function ChatHeader({ project, task, title }: { project: Workspace | unde
         {task !== null ? (
           <>
             <span className="text-muted-foreground/50" aria-hidden="true">/</span>
-            <h1 className="min-w-0 truncate font-medium text-foreground" title={(title ?? task).objective}>{threadTitle(title ?? task)}</h1>
+            <h1 className="min-w-0 truncate px-1 text-[13px] font-medium text-foreground" title={(title ?? task).objective}>{threadTitle(title ?? task)}</h1>
+            {tierInfo !== null ? (
+              <ActionPopover label="Thread actions" trigger={<ChevronDown size={12} className="opacity-0 transition-opacity group-hover/header:opacity-100 group-focus-within/header:opacity-100" />}>
+                {sandboxAgent !== undefined ? (
+                  <Button size="sm" variant="ghost" title="Watch the agent’s sandbox desktop and browser live" onClick={() => {
+                    setError(null);
+                    void window.conductor.sandbox.openViewer(sandboxAgent.id).catch((err: unknown) => { setError(err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : 'Could not open the sandbox'); });
+                  }}>
+                    <MonitorIcon size={13} />{t('thread.watch')} {sandboxAgent.name}
+                  </Button>
+                ) : null}
+                {project !== undefined && task.state === 'COMPLETED' && !hasActiveSubagents && (title ?? task)?.prUrl === undefined ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy !== null}
+                    title="Commit this thread's worktree, push its branch, and open a pull request"
+                    onClick={() => {
+                      setBusy('retry'); setError(null);
+                      void window.conductor.github.createPr({ workspaceId: task.workspaceId, threadId: threadKey(title ?? task) })
+                        .then(async (result) => {
+                          if (result.status === 'no-changes') setError('No changes to file a PR for');
+                          await refresh((title ?? task).id);
+                        })
+                        .catch((err: unknown) => { setError(err instanceof Error ? err.message : 'Could not file pull request'); })
+                        .finally(() => { setBusy(null); });
+                    }}
+                  >
+                    <PullRequestIcon size={13} /> {t('thread.filePr')}
+                  </Button>
+                ) : null}
+                {(title ?? task)?.prUrl !== undefined ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    aria-label={`Open pull request ${(title ?? task)!.prNumber !== undefined ? `#${(title ?? task)!.prNumber} ` : ''}in the PR reader`}
+                    title={`Pull request${(title ?? task)!.prState !== undefined ? ` · ${(title ?? task)!.prState}` : ''} — open in the PR reader`}
+                    onClick={() => {
+                      const prNumber = (title ?? task)!.prNumber ?? prNumberFromUrl((title ?? task)!.prUrl);
+                      if (prNumber !== null && task !== null) navigate(prPath(task.workspaceId, prNumber));
+                    }}
+                    className={cn((title ?? task)!.prState === 'merged' ? 'text-violet-500' : (title ?? task)!.prState === 'closed' ? 'text-destructive' : 'text-success')}
+                  >
+                    <PullRequestIcon size={13} />
+                    Open pull request {(title ?? task)!.prNumber !== undefined ? `#${(title ?? task)!.prNumber}` : 'PR'}
+                  </Button>
+                ) : null}
+                <Button variant="ghost" aria-label={`Rename thread: ${threadTitle(title ?? task)}`} onClick={() => { setRenaming(true); }}>
+                  <PencilIcon size={14} /> {t('thread.rename')}
+                </Button>
+                <Button variant="ghost" onClick={() => {
+                  void navigator.clipboard.writeText('conductor://thread/' + threadKey(task))
+                    .then(() => useUiStore.getState().setNotice('Thread reference copied.'))
+                    .catch(() => setError('Could not copy the thread reference.'));
+                }}>
+                  <Copy size={14} /> Copy thread reference
+                </Button>
+                {local ? (
+                  <Button variant="ghost" onClick={() => {
+                    void window.conductor.desk.window(threadKey(task)).catch((e: unknown) => setError(String(e)));
+                  }}>
+                    {detached ? <PanelTopClose size={14} /> : <AppWindow size={14} />}
+                    {detached ? 'Return to main window' : 'Open thread in new window'}
+                  </Button>
+                ) : null}
+                <hr className="my-1 border-border" />
+                {tierInfo.tier !== 'settled' ? (
+                  <Button variant="ghost" aria-label={`Mark thread as settled: ${threadTitle(title ?? task)}`} title={t('thread.markSettled')} onClick={() => { useThreadTierStore.getState().markSettled(threadKey(title ?? task), task.updatedAt); }}>
+                    <CheckIcon size={14} /> {t('thread.markSettled')}
+                  </Button>
+                ) : null}
+                {tierInfo.tier === 'snoozed' || tierInfo.tier === 'settled' ? (
+                  <Button variant="ghost" aria-label={tierInfo.tier === 'snoozed' ? `Wake thread: ${threadTitle(title ?? task)}` : `Move thread back to Needs attention: ${threadTitle(title ?? task)}`} title={tierInfo.tier === 'snoozed' ? t('thread.wake') : t('thread.unsettle')} onClick={() => { useThreadTierStore.getState().clear(threadKey(title ?? task)); }}>
+                    <RotateIcon size={14} /> {tierInfo.tier === 'snoozed' ? t('thread.wake') : t('thread.unsettle')}
+                  </Button>
+                ) : (
+                  <Button variant="ghost" aria-label={`Snooze thread: ${threadTitle(title ?? task)}`} title={t('thread.snooze')} onClick={() => { setSnoozing(true); }}>
+                    <ClockIcon size={14} /> {t('snooze.confirm')}
+                  </Button>
+                )}
+                <AutoSettleToggle id={threadKey(title ?? task)} always showLabel />
+              </ActionPopover>
+            ) : null}
+            {status !== null && ((tierInfo?.tier === 'needs-attention' && tierInfo.attentionReason !== 'completed') || tierInfo?.tier === 'snoozed' || status.active) ? (
+                <span className={cn('ml-1.5 flex h-5 shrink-0 items-center gap-1.5 text-xs font-medium', status.colorClass)}>
+                  <span className={cn('size-1.5 rounded-full', status.dotClass, status.pulse && tierInfo?.tier !== 'snoozed' && 'animate-status-pulse')} />
+                  {tierInfo?.tier === 'needs-attention' ? tierInfo.attentionLabel : tierInfo?.tier === 'snoozed' ? (snoozeCountdown !== null ? t('thread.snoozedWakes', { when: snoozeCountdown }) : t('tier.snoozed')) : status.label}
+                </span>
+            ) : null}
             {lineage.parent !== undefined ? (
               <button
                 type="button"
                 onClick={() => { void openThread({ id: lineage.parent!.parentThreadKey, workspaceId: task.workspaceId }); }}
-                className="ml-1 inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-muted/50 px-2 py-0.5 text-2xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
+                className="ml-1 inline-flex max-w-[24%] shrink-0 items-center gap-1 rounded-full border border-border bg-muted/50 px-2 py-0.5 text-2xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
                 title={`Delegated ${lineage.parent.role} subagent — click to return to parent thread`}
               >
-                ← {lineage.parent.parentTitle.slice(0, 28)}
+                <span className="truncate">← {lineage.parent.parentTitle.slice(0, 28)}</span>
               </button>
-            ) : null}
-            {sandboxAgent !== undefined ? (
-              <span className="ml-1 flex shrink-0 items-center gap-1.5 rounded-full border border-border py-0.5 pr-2 pl-0.5 text-2xs font-medium text-foreground" title={`Run by ${sandboxAgent.name}, with its own sandbox`}>
-                <AgentAvatar agent={sandboxAgent} size={20} mood={status?.active === true ? (task?.state === 'WAITING_FOR_APPROVAL' || pending.some((request) => request.taskId === task?.id) ? 'waiting' : 'working') : task?.state === 'COMPLETED' ? 'done' : task?.state === 'FAILED' ? 'error' : 'idle'} />{sandboxAgent.name}
-              </span>
             ) : null}
           </>
         ) : (
           <h1 className="sr-only">New thread</h1>
         )}
-        {status !== null ? (
-          <span className={cn('ml-1.5 flex h-5 shrink-0 items-center gap-1.5 rounded-full bg-current/10 px-2 text-2xs font-medium', status.colorClass)}>
-            <span className={cn('size-1.5 rounded-full', status.dotClass, status.pulse && tierInfo?.tier !== 'snoozed' && 'animate-status-pulse')} />
-            {tierInfo?.tier === 'needs-attention' ? tierInfo.attentionLabel : tierInfo?.tier === 'snoozed' ? (snoozeCountdown !== null ? t('thread.snoozedWakes', { when: snoozeCountdown }) : t('tier.snoozed')) : tierInfo?.tier === 'settled' ? t('tier.settled') : status.label}
-          </span>
-        ) : null}
       </div>
-      {error !== null ? <span role="alert" className="max-w-64 truncate text-2xs text-destructive-foreground" title={error}>{error}</span> : null}
-      {sandboxAgent !== undefined && task !== null ? (
-        <Button size="sm" variant="outline" title="Watch the agent’s sandbox desktop and browser live" onClick={() => {
-          setError(null);
-          void window.conductor.sandbox.openViewer(sandboxAgent.id).catch((err: unknown) => { setError(err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : 'Could not open the sandbox'); });
-        }}>
-          <MonitorIcon size={13} />{t('thread.watch')}
-        </Button>
-      ) : null}
-      {task !== null && project !== undefined && task.state === 'COMPLETED' && !hasActiveSubagents && (title ?? task)?.prUrl === undefined ? (
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={busy !== null}
-          title="Commit this thread's worktree, push its branch, and open a pull request"
-          onClick={() => {
-            setBusy('retry'); setError(null);
-            void window.conductor.github.createPr({ workspaceId: task.workspaceId, threadId: threadKey(title ?? task) })
-              .then(async (result) => {
-                if (result.status === 'no-changes') setError('No changes to file a PR for');
-                await refresh((title ?? task).id);
-              })
-              .catch((err: unknown) => { setError(err instanceof Error ? err.message : 'Could not file pull request'); })
-              .finally(() => { setBusy(null); });
-          }}
-        >
-          <PullRequestIcon size={13} /> {t('thread.filePr')}
-        </Button>
-      ) : null}
-      {(title ?? task)?.prUrl !== undefined ? (
-        <Button
-          size="sm"
-          variant="outline"
-          aria-label={`Open pull request ${(title ?? task)!.prNumber !== undefined ? `#${(title ?? task)!.prNumber} ` : ''}in the PR reader`}
-          title={`Pull request${(title ?? task)!.prState !== undefined ? ` · ${(title ?? task)!.prState}` : ''} — open in the PR reader`}
-          onClick={() => {
-            const prNumber = (title ?? task)!.prNumber ?? prNumberFromUrl((title ?? task)!.prUrl);
-            if (prNumber !== null && task !== null) navigate(prPath(task.workspaceId, prNumber));
-          }}
-          className={cn((title ?? task)!.prState === 'merged' ? 'text-violet-500' : (title ?? task)!.prState === 'closed' ? 'text-destructive' : 'text-success')}
-        >
-          <PullRequestIcon size={13} />
-          {(title ?? task)!.prNumber !== undefined ? `#${(title ?? task)!.prNumber}` : 'PR'}
-        </Button>
-      ) : null}
-      {task !== null && tierInfo !== null ? (
-        <>
-          {tierInfo.tier !== 'settled' ? (
-            <Button size="icon" variant="ghost" aria-label={`Mark thread as settled: ${threadTitle(title ?? task)}`} title={t('thread.markSettled')} onClick={() => { useThreadTierStore.getState().markSettled(threadKey(title ?? task), task.updatedAt); }}>
-              <CheckIcon size={14} />
-            </Button>
-          ) : null}
-          {tierInfo.tier === 'snoozed' || tierInfo.tier === 'settled' ? (
-            <Button size="icon" variant="ghost" aria-label={tierInfo.tier === 'snoozed' ? `Wake thread: ${threadTitle(title ?? task)}` : `Move thread back to Needs attention: ${threadTitle(title ?? task)}`} title={tierInfo.tier === 'snoozed' ? t('thread.wake') : t('thread.unsettle')} onClick={() => { useThreadTierStore.getState().clear(threadKey(title ?? task)); }}>
-              <RotateIcon size={14} />
-            </Button>
-          ) : (
-            <Button size="icon" variant="ghost" aria-label={`Snooze thread: ${threadTitle(title ?? task)}`} title={t('thread.snooze')} onClick={() => { setSnoozing(true); }}>
-              <ClockIcon size={14} />
-            </Button>
-          )}
-          <AutoSettleToggle id={threadKey(title ?? task)} always />
-        </>
-      ) : null}
+      {error !== null ? <span role="alert" className="max-w-[25%] truncate text-2xs text-destructive-foreground" title={error}>{error}</span> : null}
       {task !== null && snoozing ? (
         <SnoozePickerDialog
           open
           onClose={() => { setSnoozing(false); }}
           onSnooze={(until) => { useThreadTierStore.getState().snooze(threadKey(title ?? task), task.updatedAt, until); }}
         />
-      ) : null}
-      {task !== null ? (
-        <Button size="icon" variant="ghost" aria-label={`Rename thread: ${threadTitle(title ?? task)}`} title={t('thread.rename')} onClick={() => { setRenaming(true); }}>
-          <PencilIcon size={14} />
-        </Button>
       ) : null}
       {task !== null && renaming ? (
         <RenameThreadDialog
@@ -246,11 +261,14 @@ export function ChatHeader({ project, task, title }: { project: Workspace | unde
       {task !== null && (task.state === 'RECOVERABLE_INTERRUPTION' || task.state === 'BLOCKED') ? (
         <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => { void resume(false); }}><PlayIcon size={12} />{busy === 'resume' ? 'Resuming…' : t('thread.resume')}</Button>
       ) : null}
-      {task !== null ? (
-        <Button size="icon" variant="ghost" aria-label={detailsOpen ? t('thread.hideDetails') : t('thread.showDetails')} aria-pressed={detailsOpen} title="Plan, checks, files and context" onClick={() => { setDetailsOpen(!detailsOpen); }} className={cn(detailsOpen && 'bg-accent text-foreground')}>
-          <PanelRightIcon size={16} />
-        </Button>
-      ) : null}
+      <div role="group" aria-label="Thread panels" className="flex shrink-0 items-center gap-0.5 [&>button[aria-pressed=true]]:bg-accent/50 [&>button]:size-7 [&>button]:px-0 [&>button>svg]:size-[15px]">
+        {panels}
+        {task !== null ? (
+          <Button size="icon" variant="ghost" aria-label={detailsOpen ? t('thread.hideDetails') : t('thread.showDetails')} aria-pressed={detailsOpen} title="Plan, checks, files and context" onClick={() => { setDetailsOpen(!detailsOpen); }} className={cn(detailsOpen && 'bg-accent text-foreground')}>
+            <PanelRightIcon size={16} />
+          </Button>
+        ) : null}
+      </div>
       <Dialog
         open={confirmResume}
         onClose={() => { setConfirmResume(false); }}

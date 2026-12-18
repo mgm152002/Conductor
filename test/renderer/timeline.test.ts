@@ -137,6 +137,7 @@ describe('chat timeline', () => {
       log({ message: 'All fixed.', kind: 'reply', key: 'acp:reply', status: 'neutral', source: 'OpenCode' }),
     ]));
     expect(items.map((i) => i.kind)).toEqual(['user', 'assistant', 'work', 'assistant', 'work', 'assistant']);
+    expect(new Set(items.map((i) => i.id)).size).toBe(items.length);
     const replies = items.filter((i) => i.kind === 'assistant').map((i) => (i as { text: string }).text);
     expect(replies).toEqual(['First I will inspect the code.', 'Found the bug. Fixing it now.', 'All fixed.']);
   });

@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { A2uiBlock } from '../../src/renderer/components/chat/a2ui/A2uiBlock';
 import { ReplyContext, type ReplySender } from '../../src/renderer/lib/reply-context';
 import { splitA2uiActionReply } from '../../src/shared/a2ui';
+import { quizFallback } from '../../src/renderer/lib/quiz';
+import { VISUAL_OUTPUT_INSTRUCTION } from '../../src/shared/visual-output';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -43,6 +45,45 @@ const buttonByText = (el: HTMLElement, text: string): HTMLButtonElement =>
   [...el.querySelectorAll('button')].find((b) => b.textContent?.includes(text)) as HTMLButtonElement;
 
 describe('A2uiBlock', () => {
+  it('renders the quiz example supplied to agents and sends the selected answer', async () => {
+    const reply = vi.fn(async (_text: string) => undefined);
+    const source = VISUAL_OUTPUT_INSTRUCTION.slice(VISUAL_OUTPUT_INSTRUCTION.lastIndexOf('[{"version":"1.0","createSurface"'));
+    const el = await mount(source, reply);
+    const submit = buttonByText(el, 'Submit answer');
+    expect(submit.disabled).toBe(true);
+    await act(async () => { buttonByText(el, 'Mars').click(); });
+    await act(async () => { submit.click(); });
+    expect(splitA2uiActionReply(reply.mock.calls[0]![0])).toMatchObject({
+      display: '1. Mars', action: { name: 'quiz_answer', context: { q1: ['Mars'] } },
+    });
+  });
+
+  it('collects a written quiz answer without requiring a choice list', async () => {
+    const reply = vi.fn(async (_text: string) => undefined);
+    const el = await mount(quizFallback('Question me about planets', 'Name the red planet.')!, reply);
+    const submit = buttonByText(el, 'Submit answer');
+    expect(submit.disabled).toBe(true);
+    const input = el.querySelector('input')!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    await act(async () => { setter.call(input, 'Mars'); input.dispatchEvent(new Event('input', { bubbles: true })); });
+    await act(async () => { submit.click(); });
+    expect(splitA2uiActionReply(reply.mock.calls[0]![0]).action).toMatchObject({
+      name: 'quiz_answer', context: { q1: 'Mars' },
+    });
+  });
+
+  it('keeps separate answer fields for a numbered mix of question types', async () => {
+    const source = quizFallback('Make a quiz', [
+      '1. Which number is even?', 'A. Three', 'B. Four',
+      '2. Name another even number.',
+      '3. True or false: zero is even.',
+    ].join('\n'));
+    const el = await mount(source!, vi.fn(async () => undefined));
+    expect(el.querySelectorAll('[role="radiogroup"]')).toHaveLength(2);
+    expect(el.querySelectorAll('input')).toHaveLength(1);
+    expect(buttonByText(el, 'True')).toBeDefined();
+  });
+
   it('renders the standard basic catalog with Conductor controls', async () => {
     const el = await mount(JSON.stringify(form), vi.fn(async () => undefined));
     expect(el.textContent).toContain('Deploy to which environment?');

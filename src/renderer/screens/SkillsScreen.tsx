@@ -3,9 +3,8 @@ import { CheckIcon, PlusIcon, SparklesIcon } from '../components/ui/icons';
 import { SkillEditorPanel } from '../components/skills/SkillEditorPanel';
 import { SkillAutomationPanel } from '../components/skills/SkillAutomationPanel';
 import { SkillsListPanel } from '../components/skills/SkillsListPanel';
-import { cn } from '../lib/cn';
 import { useSkills, type SkillsController } from '../hooks/useSkills';
-import { ScreenScaffold } from './ScreenScaffold';
+import { ScreenScaffold, ScreenTabs } from './ScreenScaffold';
 
 /**
  * The Skills surface: a searchable list beside a tabbed editor. All state and
@@ -30,34 +29,18 @@ export function SkillsScreenView({ controller }: { controller: SkillsController 
       screen="skills"
       layout="dashboard"
       icon={<SparklesIcon size={16} />}
-      actions={screenTab === 'skills' ? (
-        <Button variant="primary" size="sm" onClick={createNew} disabled={busy}>
-          <PlusIcon size={13} />
-          New skill
-        </Button>
-      ) : undefined}
+      actions={<>
+        <ScreenTabs screen="skills" label="Skills sections" value={screenTab}
+          options={[['skills', 'Skills'], ['automation', 'Automation']]} onChange={setScreenTab} />
+        {screenTab === 'skills' && selected ? (
+          <Button variant="primary" size="sm" onClick={createNew} disabled={busy}>
+            <PlusIcon size={13} />
+            New skill
+          </Button>
+        ) : null}
+      </>}
     >
-      <div className="space-y-4 text-foreground">
-        <div className="flex border-b border-border" role="tablist" aria-label="Skills sections">
-          {(['skills', 'automation'] as const).map((tab) => (
-            <button
-              key={tab}
-              type="button"
-              role="tab"
-              id={`skills-tab-${tab}`}
-              aria-selected={screenTab === tab}
-              aria-controls={`skills-section-${tab}`}
-              onClick={() => setScreenTab(tab)}
-              className={cn(
-                'relative px-3 py-2 text-xs font-medium capitalize text-muted-foreground transition-colors hover:text-foreground',
-                screenTab === tab ? 'text-foreground after:absolute after:inset-x-1 after:bottom-0 after:h-0.5 after:rounded-full after:bg-primary' : '',
-              )}
-            >
-              {tab === 'skills' ? 'Skills' : 'Automation'}
-            </button>
-          ))}
-        </div>
-
+      <div className="@container/skills space-y-4 text-foreground">
         {screenTab === 'skills' && error !== null ? (
           <Alert
             tone="destructive"
@@ -74,7 +57,7 @@ export function SkillsScreenView({ controller }: { controller: SkillsController 
         ) : null}
 
         {screenTab === 'skills' ? (
-          <div id="skills-section-skills" role="tabpanel" aria-labelledby="skills-tab-skills" className="grid items-start gap-5 lg:grid-cols-[19rem_minmax(0,1fr)]">
+          <div id="skills-section-skills" role="tabpanel" aria-labelledby="skills-tab-skills" className={items.length || loading ? 'grid items-start gap-5 @min-[54rem]/skills:grid-cols-[19rem_minmax(0,1fr)]' : 'space-y-4'}>
             <SkillsListPanel
               skills={items}
               visible={visible}

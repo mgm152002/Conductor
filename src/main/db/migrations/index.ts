@@ -1874,6 +1874,28 @@ const migration051: Migration = {
   },
 };
 
+// Conductor Mini Apps: user- and agent-built interactive local web apps
+// (dashboards, job trackers, analytics views) with live synced JSON state.
+const migration052: Migration = {
+  version: 52,
+  name: 'mini_apps',
+  up({ db }: Tx): void {
+    db.exec(`
+      CREATE TABLE mini_apps (
+        id TEXT PRIMARY KEY NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        icon TEXT NOT NULL DEFAULT 'layout-grid',
+        template TEXT NOT NULL DEFAULT 'blank',
+        workspace_id TEXT REFERENCES workspaces(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX idx_mini_apps_updated ON mini_apps (updated_at DESC);
+    `);
+  },
+};
+
 /** All migrations in version order. Must be a gapless 1..N sequence. */
 export const MIGRATIONS: readonly Migration[] = [
   migration001,
@@ -1927,4 +1949,5 @@ export const MIGRATIONS: readonly Migration[] = [
   migration049,
   migration050,
   migration051,
+  migration052,
 ];

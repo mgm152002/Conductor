@@ -107,6 +107,7 @@ import { ThreadTierStore } from './phone/thread-tier-store';
 import { PhoneControl } from './phone/phone-control';
 import { RemoteConductorService } from './remote-conductor/remote-conductor-service';
 import { RemoteDelegationService } from './remote-conductor/remote-delegation';
+import { CloudFetch } from './remote-conductor/cloud-fetch';
 import { SshProvisioner } from './remote-conductor/ssh-provisioner';
 import { RemoteCliAuthManager } from './remote-conductor/remote-cli-auth';
 import { REMOTE_CONDUCTOR_SCHEMAS } from '@shared/remote-conductor';
@@ -137,6 +138,11 @@ import { AgentPrDescriptionGenerator } from './domain/pr-description';
 import { IconService } from './domain/icon-service';
 import { defaultModelKey } from '@shared/model-defaults';
 import { IpcChatEventEmitter, registerChatHandlers } from './ipc/register-chat';
+import { IpcMiniAppEventEmitter, registerMiniAppHandlers } from './ipc/register-mini-apps';
+import { MiniAppService } from './mini-apps/mini-app-service';
+import { ElectronMiniAppRunner } from './mini-apps/mini-app-runner';
+import { MiniAppMcpServer } from './mini-apps/mini-app-mcp';
+import { miniAppsGuidance } from '@shared/mini-apps';
 import { AgentLearningAnalyzer } from './domain/learning-analyzer';
 import { LearningCronService } from './domain/learning-cron';
 
@@ -177,6 +183,9 @@ export interface AppServices {
   threadTitles:ThreadTitleService;
   chat: ChatService;
   chatEvents: IpcChatEventEmitter;
+  miniApps: MiniAppService;
+  miniAppEvents: IpcMiniAppEventEmitter;
+  miniAppMcp: MiniAppMcpServer;
   store: SqliteStore;
   workspaces: WorkspaceService;
   settings: SettingsService;
@@ -255,12 +264,37 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
   const taskEvents = new IpcTaskEventEmitter(router);
   const externalFlowEvents = new IpcExternalFlowEmitter(router);
   const chatEvents = new IpcChatEventEmitter(router);
+  const miniAppEvents = new IpcMiniAppEventEmitter(router);
+  const miniApps = new MiniAppService({ store, dataDir });
+  const miniAppRunner = new ElectronMiniAppRunner();
+  const miniAppMcp = new MiniAppMcpServer({ service: miniApps, runner: miniAppRunner });
+  miniApps.onChange((event) => { miniAppEvents.emit(event); });
+  registerMiniAppHandlers(router, miniApps, miniAppRunner);
+  const miniAppServerReady = miniApps.start().catch((error: unknown) => {
+    console.warn('Mini Apps HTTP server failed to start:', error instanceof Error ? error.message : String(error));
+    return '';
+  });
+  const miniAppMcpReady = miniAppServerReady.then((url) => url ? miniAppMcp.start() : undefined).catch((error: unknown) => {
+    console.warn('Mini Apps MCP server failed to start:', error instanceof Error ? error.message : String(error));
+    return undefined;
+  });
+  const miniAppMcpForAgents = async () => {
+    const config = await miniAppMcpReady;
+    return config !== undefined
+      ? { key: config.key, url: config.url, headers: config.headers, tools: [...config.tools] }
+      : undefined;
+  };
+  host.onBeforeQuit(() => { void miniAppMcp.close(); void miniApps.close(); });
 
   const dataControl = new DataControlService(store, settings, audit, externalFlowEvents);
   const context = new ContextEngine(store);
   const agentMail = new AgentMail({ file: join(dataDir, 'agentmail.json') });
   const slackBot = new SlackBot({ file: join(dataDir, 'slackbot.json') });
-  const mem0 = new Mem0Client({ connectionFile: join(dataDir, 'mem0-connection.json') });
+  // eslint-disable-next-line prefer-const
+  let remoteConductorRef: RemoteConductorService | undefined;
+  const cloud = new CloudFetch(() => remoteConductorRef?.status().profiles ?? []);
+  host.onBeforeQuit(() => cloud.close());
+  const mem0 = new Mem0Client({ fetch: cloud.fetch, connectionFile: join(dataDir, 'mem0-connection.json') });
   const memory = new MemoryEngine(store, Date.now, mem0);
   const persistentContext = new PersistentContextProvider(store, Date.now, memory);
   // Do not prevent relational/workflow startup during a Mem0 outage. Every
@@ -534,8 +568,6 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
     },
     isRemote: (task) => remoteDelegationRef?.resolveHost([`thread:${task.threadId ?? task.id}`]) !== undefined,
   });
-  // eslint-disable-next-line prefer-const
-  let remoteConductorRef: RemoteConductorService | undefined;
 
   const chat = new ChatService(
     store, registry, join(dataDir, 'chat-sandbox'),
@@ -543,7 +575,10 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
     {
       memory, catalogs: modelCatalogs, settings, attachments,
       contextWindow: (model, adapterId) => modelPricing.contextWindowFor(model, adapterId),
-      mcpServers: () => mcp.forAgents(),
+      mcpServers: async () => {
+        const [userServers, appsServer] = await Promise.all([mcp.forAgents(), miniAppMcpForAgents()]);
+        return appsServer !== undefined ? [...userServers, appsServer] : userServers;
+      },
       generateTitle: (firstMessage, pin) => threadTitles.generateTitle(firstMessage, pin),
       workingStyle: {
         enabled: () => workingStyle.getConfig().proactiveMode,
@@ -739,9 +774,12 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
         const subagentGuide = subagentSession !== undefined && subagentsRef !== undefined
           ? orchestrationGuidance(subagentsRef.isChildThread(task.threadId ?? task.id))
           : undefined;
-        const combinedGuidance = [styled.guidance, subagentGuide].filter((part) => part !== undefined && part !== '').join('\n\n');
+        const appsServer = base['mode'] !== 'read_only' ? await miniAppMcpForAgents() : undefined;
+        const appsGuide = appsServer !== undefined ? miniAppsGuidance() : undefined;
+        const combinedGuidance = [styled.guidance, subagentGuide, appsGuide].filter((part) => part !== undefined && part !== '').join('\n\n');
         const stepMcpServers = [
           ...(base['mode'] !== 'read_only' ? await mcp.forAgents() : []),
+          ...(appsServer !== undefined ? [appsServer] : []),
           ...(sandboxRun !== undefined ? [sandboxRun.server] : []),
           ...(subagentSession !== undefined ? [{ key: subagentSession.key, url: subagentSession.url, tools: [...subagentSession.tools] }] : []),
         ];
@@ -975,13 +1013,6 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
     },
     questions: {
       answer: (questionId, answers) => agentQuestions.answer(questionId, answers),
-      resolveAgent: (taskId, fallbackAgent) => {
-        const task = stateMachine.getTask(taskId);
-        const agent = task !== undefined ? sandboxAgents.agentForTask(task) : undefined;
-        if (agent !== undefined) return { kind: 'sandbox', id: agent.id, name: agent.name };
-        const cli = registry.listAdapters().find((a) => a.id === fallbackAgent);
-        return cli !== undefined ? { kind: 'cli', id: cli.id, name: cli.name } : undefined;
-      },
     },
     workflows: {
       list: () => {
@@ -1287,7 +1318,7 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
   host.onBeforeQuit(() => { void phone.stop(); });
   // Controlling a remote headless Conductor host from this desktop app.
   // Always registered as localOnly so switching/disconnecting stays local.
-  const remoteConductor = new RemoteConductorService(join(dataDir, 'remote-conductors.json'), router, fetch, {
+  const remoteConductor = new RemoteConductorService(join(dataDir, 'remote-conductors.json'), router, cloud.fetch, {
     openExternal: (url) => host.openExternal(url),
     localMarketplace: (search) => mcp.marketplace(search),
     resolveMarketplaceInstall: (entryId) => mcp.resolveMarketplaceEndpoint(entryId),
@@ -1296,7 +1327,12 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
   const sshProvisioner = new SshProvisioner({
     ...(globalThis.conductorRuntime ? { appRoot: globalThis.conductorRuntime.baseDir } : {}),
     onReady: async (payload) => {
-      remoteConductor.saveProvisioned(payload);
+      const previous = remoteConductor.status().profiles.find((p) => p.sshHost === payload.sshHost);
+      const oldToken = previous && remoteConductor.getCredentials(previous.id).token;
+      const saved = remoteConductor.saveProvisioned(payload);
+      if (previous && oldToken && previous.id === saved.id) {
+        mem0.rotateSharedConnection(previous.url, oldToken, saved.url, payload.token);
+      }
     },
   });
   const remoteCliAuth = new RemoteCliAuthManager({
@@ -1476,6 +1512,9 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
     screenshots,localProfiles,threadTitles,agentAccounts,policy,dataDir,
     chat,
     chatEvents,
+    miniApps,
+    miniAppEvents,
+    miniAppMcp,
     store,
     workspaces,
     settings,

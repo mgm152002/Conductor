@@ -1,5 +1,5 @@
 import {useEffect,useState} from 'react';
-import {FolderInput,RotateCcw} from 'lucide-react';
+import {ChevronRight,FolderInput,RotateCcw} from 'lucide-react';
 import type {Task} from '@shared/domain';
 import {isWorkingState} from '../../lib/thread-status';
 import {Button,Dialog} from '../ui/primitives';
@@ -48,7 +48,7 @@ export function ThreadCheckout({task}:{task:Task}){
       <RotateCcw size={16} className="shrink-0"/><span className="min-w-0 flex-1 truncate">Recreate worktree</span>
     </button>}
     {others.length>0&&<button type="button" disabled={busy||working} onClick={()=>setMoving(true)} className={ROW+' cursor-pointer'} title={working?'Stop the running task first':'Move this thread to another project'}>
-      <FolderInput size={16} className="shrink-0 text-muted-foreground"/><span className="min-w-0 flex-1 truncate">Move to project…</span>
+      <FolderInput size={16} className="shrink-0 text-muted-foreground"/><span className="min-w-0 flex-1 truncate">Move to project</span><ChevronRight size={13} className="text-muted-foreground"/>
     </button>}
     {error&&<button type="button" onClick={()=>fail('')} className="px-2.5 text-left text-xs text-destructive-foreground">{error}</button>}
     {moving&&<Dialog open title="Move thread to project" description="Every turn of this thread moves, with its pull request link. Its current checkout stays with the current repository." onClose={()=>setMoving(false)} footer={<>

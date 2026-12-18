@@ -243,6 +243,7 @@ export function buildTimeline(task: Task, details: TaskDetails | null): Timeline
   // instead of rewriting (and relocating) the earlier segment's text.
   type ReplySnapshot = { kind: 'assistant'; id: string; text: string; at: string };
   const replySnapshots: ReplySnapshot[] = [];
+  const segmentsByKey = new Map<string, number>();
   let liveReply: { key: string; snapshot: ReplySnapshot } | null = null;
   // The assistant item a completed reply just sealed. Codex sends one last
   // snapshot of the same message after its completed item; that snapshot
@@ -410,7 +411,13 @@ export function buildTimeline(task: Task, details: TaskDetails | null): Timeline
         if (trimmed.length > sealedReply.text.length) sealedReply.text = trimmed;
       } else {
         sealedReply = null;
-        const snapshot: ReplySnapshot = { kind: 'assistant', id: `reply-live:${event.id}`, text: trimmed, at: event.createdAt };
+        // The rolling event window drops old snapshots as the reply grows.
+        // Keying by the first retained event would remount the message and
+        // restart its text reveal on every update. ACP can reuse a key after
+        // a tool call, so distinguish separate segments of the same stream.
+        const segment = segmentsByKey.get(key) ?? 0;
+        segmentsByKey.set(key, segment + 1);
+        const snapshot: ReplySnapshot = { kind: 'assistant', id: `reply-live:${task.id}:${key}:${segment}`, text: trimmed, at: event.createdAt };
         items.push(snapshot);
         replySnapshots.push(snapshot);
         liveReply = { key, snapshot };

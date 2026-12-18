@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Store } from '../db/types';
 import type { AuditLog } from '../domain/audit-log';
 import type { Checkpoint, Task, TaskEvent, TaskState } from '@shared/domain';
+import { rowToTask, TASK_SELECT, type TaskRow } from './task-rows';
 
 // The task state machine is the single authority on which transitions are
 // legal and the only place a task's state changes durably. It encodes the
@@ -155,54 +156,6 @@ export class TransitionCommitError extends Error {
   }
 }
 
-interface TaskRow {
-  id: string;
-  workspace_id: string;
-  objective: string;
-  acceptance_criteria: string;
-  state: TaskState;
-  context_refs: string;
-  recommended_next_action: string | null;
-  last_verified_checkpoint_id: string | null;
-  thread_id?: string | null;
-  parent_task_id?: string | null;
-  title?: string | null;
-  pr_number?: number | null;
-  pr_url?: string | null;
-  pr_state?: string | null;
-  superseded_by?: string | null;
-  context_boundary?: string | null;
-  created_at: string;
-  updated_at: string;
-}
-
-function rowToTask(row: TaskRow): Task {
-  return {
-    id: row.id,
-    workspaceId: row.workspace_id,
-    objective: row.objective,
-    acceptanceCriteria: JSON.parse(row.acceptance_criteria) as string[],
-    state: row.state,
-    contextRefs: JSON.parse(row.context_refs) as string[],
-    ...(row.recommended_next_action !== null
-      ? { recommendedNextAction: row.recommended_next_action }
-      : {}),
-    ...(row.last_verified_checkpoint_id !== null
-      ? { lastVerifiedCheckpointId: row.last_verified_checkpoint_id }
-      : {}),
-    ...(row.thread_id ? { threadId: row.thread_id } : {}),
-    ...(row.parent_task_id ? { parentTaskId: row.parent_task_id } : {}),
-    ...(row.title ? { title: row.title } : {}),
-    ...(row.pr_number ? { prNumber: row.pr_number } : {}),
-    ...(row.pr_url ? { prUrl: row.pr_url } : {}),
-    ...(row.pr_state === 'open' || row.pr_state === 'closed' || row.pr_state === 'merged' ? { prState: row.pr_state } : {}),
-    ...(typeof row.superseded_by === 'string' && row.superseded_by !== '' ? { supersededBy: row.superseded_by } : {}),
-    ...(row.context_boundary === 'clear' || row.context_boundary === 'compact' ? { contextBoundary: row.context_boundary } : {}),
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-  };
-}
-
 /** Input to {@link TaskStateMachine.transition}. */
 export interface TransitionInput {
   taskId: string;
@@ -233,13 +186,7 @@ export class TaskStateMachine {
   /** Load a task by id, or `undefined` when it does not exist. */
   getTask(taskId: string): Task | undefined {
     const row = this.store.db
-      .prepare(
-        `SELECT id, workspace_id, objective, acceptance_criteria, state,
-                context_refs, recommended_next_action,
-                last_verified_checkpoint_id, thread_id, parent_task_id, title, pr_number, pr_url, pr_state, created_at, updated_at,
-                json_extract(run_options, '$.supersededBy') AS superseded_by, json_extract(run_options, '$.contextBoundary') AS context_boundary
-         FROM tasks WHERE id = ?`,
-      )
+      .prepare(`${TASK_SELECT} WHERE id = ?`)
       .get(taskId) as TaskRow | undefined;
     return row === undefined ? undefined : rowToTask(row);
   }

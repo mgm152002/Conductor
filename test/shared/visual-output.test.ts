@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { VISUAL_OUTPUT_INSTRUCTION } from '../../src/shared/visual-output';
+import { buildVisualOutputInstruction, VISUAL_OUTPUT_INSTRUCTION } from '../../src/shared/visual-output';
 import { A2UI_BASIC_CATALOG_ID, formatA2uiActionReply, parseA2uiSource, splitA2uiActionReply } from '../../src/shared/a2ui';
 import { promptParts } from '../../src/main/adapters/gated-agent-adapter';
 
@@ -17,6 +17,17 @@ describe('VISUAL_OUTPUT_INSTRUCTION', () => {
   it('reaches agent prompts', () => {
     const { header } = promptParts({ objective: 'x', acceptanceCriteria: [] } as never);
     expect(header).toContain(VISUAL_OUTPUT_INSTRUCTION);
+  });
+
+  it('requires interactive quizzes and grading in chat and both task modes', () => {
+    const tasks = (['read_only', 'assisted_execution'] as const).map((mode) =>
+      promptParts({ objective: 'Make a quiz and question me', mode, rootPath: '/tmp', acceptanceCriteria: [] }).header);
+    for (const prompt of [buildVisualOutputInstruction([]), ...tasks]) {
+      expect(prompt).toMatch(/quiz me.{0,250}must.{0,80}a2ui/i);
+      expect(prompt).toMatch(/quiz_answer.{0,180}grade/i);
+      expect(prompt).not.toContain('and only then');
+      expect(prompt).not.toContain('practice questions, and summaries directly in chat as Markdown');
+    }
   });
 });
 

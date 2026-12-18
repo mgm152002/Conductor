@@ -163,7 +163,6 @@ export interface SlackAgentBridgeDeps {
   /** Optional mid-run agent questions (`AgentQuestionBroker`) so users can answer directly in Slack. */
   questions?: {
     answer(questionId: string, answers: AgentQuestionAnswers): boolean;
-    resolveAgent?(taskId: string, fallbackAgent: string): { kind: 'sandbox' | 'cli'; id: string; name: string } | undefined;
   };
   /** Optional flows & DAG workflows that can be listed and triggered directly from Slack. */
   workflows?: {
@@ -596,36 +595,16 @@ export class SlackAgentBridge {
     if (!this.deps.slack.status().configured) return;
 
     const pendingTask = this.pending.get(request.taskId);
-    const existingBinding = pendingTask !== undefined
-      ? this.state.threads[pendingTask.slackThreadTs]
-      : Object.values(this.state.threads).find((b) => b.lastTaskId === request.taskId);
-    const targetThreadTs = pendingTask?.slackThreadTs ?? existingBinding?.slackThreadTs;
-    const resolvedAgent = this.deps.questions?.resolveAgent?.(request.taskId, request.agent);
-    const agentName = pendingTask?.agentName ?? existingBinding?.agentName ?? resolvedAgent?.name ?? request.agent;
-
+    // Desktop tasks can have persisted notification threads too. Only active
+    // Slack runs should share their questions with the originating thread.
+    if (!pendingTask?.slackThreadTs) return;
+    const { slackThreadTs: threadTs, agentName } = pendingTask;
     const promptText = formatSlackQuestionPrompt(agentName, request);
-    const sent = await this.deps.slack.send(
-      promptText,
-      request.taskId,
-      targetThreadTs !== undefined ? { threadTs: targetThreadTs } : undefined,
-    ).catch(() => undefined);
-    const threadTs = sent?.threadTs || targetThreadTs || '';
-    if (threadTs === '') return;
+    const sent = await this.deps.slack.send(promptText, request.taskId, { threadTs }).catch(() => undefined);
+    if (!sent) return;
 
     this.pendingQuestionsByThread.set(threadTs, { request, agentName });
     this.questionThreadsById.set(request.id, threadTs);
-
-    if (this.state.threads[threadTs] === undefined) {
-      this.state.threads[threadTs] = {
-        slackThreadTs: threadTs,
-        lastTaskId: request.taskId,
-        agentKind: resolvedAgent?.kind ?? 'cli',
-        agentId: resolvedAgent?.id ?? request.agent,
-        agentName,
-        updatedAt: new Date().toISOString(),
-      };
-      this.persist();
-    }
   }
 
   private persist(): void {

@@ -1,3 +1,4 @@
+import { ActionPopover } from '../ui/ActionPopover';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Task } from '@shared/domain';
 import type { RunChoice } from '@shared/agent-models';
@@ -16,7 +17,7 @@ import { useHostContextStore } from '../../stores/host-context-store';
 import { MenuSelect } from '../ui/MenuSelect';
 import { AttachButton, AttachmentTray, useAttachmentDraft } from '../attachments';
 import { Alert, Button } from '../ui/primitives';
-import { ArrowUpIcon, CheckIcon, ClockIcon, FolderIcon, ForkIcon, GlobeIcon, HistoryIcon, PencilIcon, Spinner, SquarePenIcon, StopIcon, TrashIcon, XIcon } from '../ui/icons';
+import { ArrowUpIcon, CheckIcon, ClockIcon, FolderIcon, ForkIcon, GlobeIcon, HistoryIcon, MoreIcon, PencilIcon, Spinner, SquarePenIcon, StopIcon, TrashIcon, UsersIcon, XIcon } from '../ui/icons';
 import { AgentReply } from './AgentReply';
 import { AgentMark } from '../chat/AgentMark';
 import { ModelEffortPicker } from '../chat/ModelEffortPicker';
@@ -524,9 +525,11 @@ export function AgentChat({ agent, onEdit, onDelete, sandboxRunning }: {
             void window.conductor.sandbox.openViewer(agent.id).catch(() => undefined);
           }}><GlobeIcon size={13} />Watch</Button>
         ) : null}
-        <Button size="icon" variant="ghost" aria-label="New chat" title="New chat" onClick={() => { setFresh(true); }}><SquarePenIcon size={15} /></Button>
-        <Button size="icon" variant="ghost" aria-label={`Edit ${agent.name}`} title="Edit" onClick={onEdit}><PencilIcon size={14} /></Button>
-        <Button size="icon" variant="ghost" aria-label={`Delete ${agent.name}`} title="Delete" onClick={onDelete} className="hover:text-destructive-foreground"><TrashIcon size={14} /></Button>
+        <Button variant="ghost" onClick={() => { setFresh(true); }}><SquarePenIcon size={15} />New chat</Button>
+        <ActionPopover label="Agent actions" trigger={<MoreIcon size={16} />}>
+          <Button variant="ghost" aria-label={`Edit ${agent.name}`} onClick={onEdit}><PencilIcon size={14} />Edit agent</Button>
+          <Button variant="ghost" aria-label={`Delete ${agent.name}`} onClick={onDelete} className="hover:text-destructive-foreground"><TrashIcon size={14} />Delete agent</Button>
+        </ActionPopover>
       </header>
       <div className="relative flex min-h-0 flex-1 flex-col">
       <div ref={scroll.ref} onScroll={scroll.onScroll} className="min-h-0 flex-1 overflow-y-auto">
@@ -838,18 +841,56 @@ function GroupPlanCard({ plan, agents }: { plan: AgentGroupPlan; agents: Sandbox
   );
 }
 
-/** Up to three members' faces, overlapped. */
-export function GroupAvatar({ members, size }: { members: SandboxAgent[]; size: number }): React.JSX.Element {
+/** Up to three members' avatars, cleanly stacked with legible initials. */
+export function GroupAvatar({
+  members,
+  size,
+  ringClassName = 'ring-background',
+}: {
+  members: SandboxAgent[];
+  size: number;
+  ringClassName?: string;
+}): React.JSX.Element {
   const shown = members.slice(0, 3);
-  const each = Math.round(size * (shown.length > 1 ? 0.68 : 1));
+  if (shown.length === 0) {
+    return (
+      <span
+        aria-hidden="true"
+        className="inline-flex shrink-0 items-center justify-center bg-muted text-muted-foreground"
+        style={{ width: size, height: size, borderRadius: Math.max(6, Math.round(size * 0.28)) }}
+      >
+        <UsersIcon size={Math.max(11, Math.round(size * 0.55))} />
+      </span>
+    );
+  }
+  if (shown.length === 1) {
+    return <AgentAvatar agent={shown[0]!} size={size} />;
+  }
+  const each = size >= 40 ? Math.round(size * 0.68) : Math.max(16, size - 2);
+  const overlap = size >= 40 ? Math.round(each * 0.22) : Math.max(3, Math.round(each * 0.18));
+  const radius = Math.max(6, Math.round(each * 0.28));
+  const ringWidth = size >= 40 ? 'ring-2' : 'ring-[1.5px]';
   return (
-    <span aria-hidden="true" className="relative inline-flex shrink-0" style={{ width: size, height: size }}>
+    <span
+      aria-hidden="true"
+      className="inline-flex shrink-0 items-center leading-none"
+      style={{ height: size }}
+    >
       {shown.map((member, index) => (
-        <span key={member.id} className="absolute rounded-full bg-background" style={{
-          width: each, height: each,
-          left: shown.length === 1 ? 0 : index === 0 ? 0 : index === 1 ? size - each : (size - each) / 2,
-          top: shown.length === 1 ? 0 : index === 2 ? size - each : index === 0 ? 0 : (size - each) * 0.35,
-        }}>
+        <span
+          key={member.id}
+          className={cn(
+            'relative inline-flex shrink-0 items-center justify-center leading-none',
+            index > 0 && ringWidth,
+            index > 0 && ringClassName,
+          )}
+          style={{
+            width: each,
+            height: each,
+            borderRadius: radius,
+            marginLeft: index === 0 ? 0 : -overlap,
+          }}
+        >
           <AgentAvatar agent={member} size={each} />
         </span>
       ))}
