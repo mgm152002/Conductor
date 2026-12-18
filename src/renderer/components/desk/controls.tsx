@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { AlertTriangle, X, type LucideIcon } from 'lucide-react';
 import { cn } from '../../lib/cn';
 import type { ContextItem, ContextKind, ContextSource } from '../chat/drafting';
@@ -40,23 +40,85 @@ export function DeskAlert({message,onDismiss,tone='warning'}:{message:string;onD
     {onDismiss&&<button type="button" aria-label="Dismiss message" onClick={onDismiss} className="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"><X size={12}/></button>}
   </div>;
 }
-export function useDimension(name:string,initial:number,min:number,max:number,side:'left'|'right'|'bottom'){
-  const [value,set]=useState(()=>Math.max(min,Math.min(max,Number(localStorage.getItem('conductor.size.'+name))||initial)));
-  const origin=useRef(0);
-  const vertical=side!=='bottom';
-  const sign=side==='left'?1:-1;
-  function change(n:number){
-    const next=Math.max(min,Math.min(max,Math.round(n)));
-    set(next);localStorage.setItem('conductor.size.'+name,String(next));
+
+type PanelSide = 'left' | 'right' | 'bottom';
+
+/** Reserve room for the thread and a usable workspace panel on small windows. */
+export function panelLimit(side: PanelSide, available: number): number {
+  if (side === 'left') return available - 680;
+  if (side === 'right') return Math.min(available * 0.65, available - 370);
+  return Math.min(available * 0.65, available - 310);
+}
+
+export function useDimension(name: string, initial: number, min: number, max: number, side: PanelSide) {
+  const key = 'conductor.size.' + name;
+  const [preferred, setPreferred] = useState(() => Number(localStorage.getItem(key)) || initial);
+  const [available, setAvailable] = useState(Infinity);
+  const vertical = side !== 'bottom';
+  const sign = side === 'left' ? 1 : -1;
+  const limit = Math.max(min, Math.min(max, Math.floor(panelLimit(side, available))));
+  const clamp = (size: number) => Math.max(min, Math.min(limit, Math.round(size)));
+  const value = clamp(preferred);
+  const drag = useRef<{ origin: number; start: number; size: number; frame?: number } | null>(null);
+
+  // Resize the visible pane without overwriting the user's wider-window preference.
+  const observe = useCallback((handle: HTMLDivElement | null) => {
+    const parent = handle?.parentElement;
+    if (!parent || typeof ResizeObserver === 'undefined') return;
+    const measure = () => setAvailable(vertical ? parent.clientWidth : parent.clientHeight);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(parent);
+    return () => observer.disconnect();
+  }, [vertical]);
+
+  useEffect(() => () => {
+    if (drag.current?.frame !== undefined) cancelAnimationFrame(drag.current.frame);
+  }, []);
+
+  function commit(size: number) {
+    setPreferred(size);
+    localStorage.setItem(key, String(size));
   }
-  const handle=<div role="separator" tabIndex={0} aria-label={'Resize '+name} aria-valuenow={value} aria-valuemin={min} aria-valuemax={max}
-    aria-orientation={vertical?'vertical':'horizontal'} title="Drag to resize · Double-click to reset"
-    className={cn('relative z-30 shrink-0 touch-none hover:bg-primary/50 focus-visible:bg-primary/50 [-webkit-app-region:no-drag]',vertical?'w-1 cursor-col-resize -mx-0.5':'h-1 cursor-row-resize -my-0.5')}
-    onDoubleClick={()=>change(initial)}
-    onPointerDown={e=>{e.currentTarget.setPointerCapture(e.pointerId);origin.current=value-sign*(vertical?e.clientX:e.clientY);}}
-    onPointerMove={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId))change(origin.current+sign*(vertical?e.clientX:e.clientY));}}
-    onKeyDown={e=>{if([vertical?'ArrowLeft':'ArrowUp',vertical?'ArrowRight':'ArrowDown'].includes(e.key)){
-      e.preventDefault();change(value+sign*(['ArrowUp','ArrowLeft'].includes(e.key)?-16:16));
-    }}}/>;
-  return {value,handle};
+
+  const handle = <div ref={observe} role="separator" tabIndex={0} aria-label={'Resize ' + name}
+    aria-valuenow={value} aria-valuemin={min} aria-valuemax={limit}
+    aria-orientation={vertical ? 'vertical' : 'horizontal'} title="Drag to resize · Double-click to reset"
+    className={cn('relative z-30 shrink-0 touch-none select-none after:absolute after:bg-transparent hover:after:bg-primary/50 active:after:bg-primary focus-visible:after:bg-primary [-webkit-app-region:no-drag]',
+      vertical ? '-mx-1 w-2 cursor-col-resize after:inset-y-0 after:left-[3px] after:w-0.5' : '-my-1 h-2 cursor-row-resize after:inset-x-0 after:top-[3px] after:h-0.5')}
+    onDoubleClick={() => commit(initial)}
+    onPointerDown={(event) => {
+      if (event.button !== 0 || !event.isPrimary) return;
+      event.currentTarget.setPointerCapture(event.pointerId);
+      drag.current = { origin: value - sign * (vertical ? event.clientX : event.clientY), start: value, size: value };
+    }}
+    onPointerMove={(event) => {
+      const current = drag.current;
+      if (!current || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+      const next = clamp(current.origin + sign * (vertical ? event.clientX : event.clientY));
+      if (next === current.size) return;
+      current.size = next;
+      if (current.frame !== undefined) return;
+      current.frame = requestAnimationFrame(() => {
+        delete current.frame;
+        setPreferred(current.size);
+      });
+    }}
+    onLostPointerCapture={() => {
+      const current = drag.current;
+      drag.current = null;
+      if (!current) return;
+      if (current.frame !== undefined) cancelAnimationFrame(current.frame);
+      if (current.size !== current.start) commit(current.size);
+      else setPreferred(Number(localStorage.getItem(key)) || initial);
+    }}
+    onKeyDown={(event) => {
+      const decrease = vertical ? 'ArrowLeft' : 'ArrowUp';
+      const increase = vertical ? 'ArrowRight' : 'ArrowDown';
+      if (![decrease, increase, 'Home', 'End'].includes(event.key)) return;
+      event.preventDefault();
+      commit(event.key === 'Home' ? min : event.key === 'End' ? limit :
+        clamp(value + sign * (event.key === decrease ? -16 : 16)));
+    }} />;
+  return { value, handle };
 }

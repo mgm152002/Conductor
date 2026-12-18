@@ -1,7 +1,9 @@
 // Browser-only fixture: synthetic IPC data, no access to a real workspace or
 // agents. Run: npx vite --config test/ui/vite.config.ts
 // Open /test/ui/index.html?width=1000&draft=1 to check composer wrapping.
+import { automationFixtures } from './automation-fixtures';
 import { createRoot } from 'react-dom/client';
+import { markOnboardingCompleted } from '../../src/renderer/lib/onboarding';
 import { App } from '../../src/renderer/App';
 import { useTaskStore, useUiStore, useWorkspaceStore } from '../../src/renderer/stores';
 import type { Task, TaskEvent, Workspace } from '../../src/shared/domain';
@@ -10,6 +12,7 @@ import type { ChatConversation, ChatThread } from '../../src/shared/chat-contrac
 import '../../src/renderer/index.css';
 
 const params = new URLSearchParams(location.search);
+if (!params.has('onboarding')) markOnboardingCompleted();
 const width = Number(params.get('width'));
 if (width > 0) document.getElementById('root')!.style.width = `${width}px`;
 const height = Number(params.get('height'));
@@ -20,7 +23,7 @@ const project: Workspace = { id: 'ui-project', name: 'Conductor project with a v
 const task: Task = {
   id: 'ui-task', workspaceId: project.id, objective: 'Build the memory and workflow experience', state: running ? 'RUNNING' : 'COMPLETED',
   acceptanceCriteria: ['Memory is searchable by meaning', 'Plan controls fit in a narrow window'], contextRefs: [], createdAt, updatedAt: createdAt,
-  prNumber: 42, prUrl: 'https://github.com/example/conductor/pull/42', prState: 'open',
+  lastAdapterId: 'claude-code', prNumber: 42, prUrl: 'https://github.com/example/conductor/pull/42', prState: 'open',
 };
 const events: TaskEvent[] = running ? [
   { id: 'event-1', taskId: task.id, kind: 'log', createdAt, payload: { message: 'Read src/renderer/components/chat/PlanDock.tsx', kind: 'read', status: 'completed', source: 'Codex' } },
@@ -52,10 +55,93 @@ const details: TaskDetails = {
     },
   },
 };
-const agents = [{ id: 'codex', name: 'Codex', available: true, remote: false }, { id: 'claude-code', name: 'Claude Code', available: true, remote: false }];
-const projects = params.has('no-projects') ? [] : [project];
+const sampleAgents = {
+  codex: { name: 'Codex', model: 'gpt-5.4' },
+  'claude-code': { name: 'Claude Code', model: 'claude-sonnet-4-6' },
+  kiro: { name: 'Kiro', model: 'auto' },
+  opencode: { name: 'OpenCode', model: 'openai/gpt-5.4' },
+  antigravity: { name: 'Antigravity', model: 'gemini-3-pro' },
+};
+const agents = Object.entries(sampleAgents).map(([id, { name }]) => ({ id, name, available: true, remote: false }));
+const showcase = params.get('showcase') === '1';
+const minutesAgo = (minutes: number): string => new Date(Date.parse(createdAt) - minutes * 60_000).toISOString();
+const showcaseProjects = ['Conductor', 'Conductor Cloud', 'Agent SDK', 'Docs'].map((name, index): Workspace => ({
+  id: `workspace-${index}`, name, rootPath: `/ui-fixture/${name.toLowerCase().replaceAll(' ', '-')}`,
+  createdAt: minutesAgo(30_000), updatedAt: minutesAgo(index * 18),
+}));
+const summary = [
+  'Added **keyboard navigation** to the thread list. You can now move between threads without leaving the keyboard.',
+  '',
+  '- Use **↑** and **↓** to move through visible threads.',
+  '- Press **Enter** to open a thread or **Esc** to return to the composer.',
+  '',
+  'I also made sure typing in Search never moves the selection.',
+  '',
+  '| Test suite | Result |',
+  '| --- | ---: |',
+  '| Thread navigation | 12 passed |',
+  '| Keyboard shortcuts | 8 passed |',
+  '| Composer focus | 5 passed |',
+].join('\n');
+
+const branches = new Map<string, string>();
+function sampleThread(projectIndex: number, age: number, branch: string, provider: keyof typeof sampleAgents,
+  title: string, objective: string, reply?: string): TaskDetails {
+  const id = branch.split('/').at(-1)!;
+  branches.set(id, branch);
+  const startedAt = minutesAgo(age + 2);
+  const updatedAt = minutesAgo(age);
+  const task: Task = {
+    id, workspaceId: showcaseProjects[projectIndex]!.id, title, objective,
+    state: reply ? 'COMPLETED' : 'RUNNING', acceptanceCriteria: [], contextRefs: [],
+    createdAt: startedAt, updatedAt, lastAdapterId: provider,
+  };
+  const stepId = `${id}-step`;
+  return {
+    task, artifacts: [], attachments: [], approvals: [], verification: null, plan: null,
+    steps: [{
+      taskId: id, id: stepId, startedAt, ...(reply ? { endedAt: updatedAt } : {}),
+      ordinal: 0, description: title, dependsOn: [], status: reply ? 'succeeded' : 'running',
+      assignedAdapterId: provider,
+      run: { model: sampleAgents[provider].model, effort: 'high', source: 'composer' },
+    }],
+    events: reply ? [{
+      id: `${id}-reply`, taskId: id, stepId, kind: 'log', createdAt: updatedAt,
+      payload: { kind: 'reply', message: reply, status: 'completed', source: sampleAgents[provider].name },
+    }] : [],
+  };
+}
+
+const examples = showcase ? [
+  sampleThread(0, 3, 'feat/thread-navigation', 'codex', 'Keyboard navigation',
+    'Add keyboard navigation to the thread list and run the related tests.', summary),
+  sampleThread(1, 12, 'fix/host-reconnect', 'claude-code', 'Reconnect remote hosts',
+    'Retry the connection when a cloud host wakes from sleep.', 'Added capped retries and a reconnect action for offline hosts.'),
+  sampleThread(0, 35, 'feat/draft-recovery', 'kiro', 'Restore unsent drafts',
+    'Keep unsent drafts when switching projects.', 'Drafts are now saved per project and restored when you switch back.'),
+  sampleThread(2, 64, 'feat/tool-events', 'opencode', 'Stream tool events',
+    'Expose tool progress to SDK clients.', 'The SDK now reports tool start, progress and completion events.'),
+  sampleThread(3, 125, 'docs/cloud-setup', 'antigravity', 'Cloud setup guide',
+    'Write a quickstart for cloud delegation.', 'Added a setup guide with a sample project and connection checks.'),
+  sampleThread(0, 217, 'fix/diff-scroll', 'codex', 'Keep diff scroll position',
+    'Remember the scroll position when reopening a file diff.', 'Each file diff now remembers its scroll position.'),
+  sampleThread(1, 360, 'feat/usage-export', 'kiro', 'Export usage by project',
+    'Add a CSV export to the usage report.', 'The new export includes each project’s token counts and cost.'),
+  sampleThread(0, 0, 'test/worktree-cleanup', 'claude-code', 'Check worktree cleanup',
+    'Run the worktree cleanup tests against a temporary repository.'),
+] : [];
+
+const projects = params.has('no-projects') ? [] : showcase ? showcaseProjects : [project];
+const records = showcase ? examples : [details];
+const tasks = projects.length ? records.map((record) => record.task) : [];
+const recordFor = (id: string) => records.find((record) => record.task.id === id) ?? records[0]!;
+
 const listeners = new Map<string, Set<(payload: unknown) => void>>();
-const chats: Record<string, ChatConversation> = JSON.parse(localStorage.getItem('ui-casual-chats') ?? '{}');
+const rawChats = JSON.parse(localStorage.getItem('ui-casual-chats') ?? '{}') as Record<string, ChatConversation>;
+const chats: Record<string, ChatConversation> = Object.fromEntries(Object.entries(rawChats).map(([id, chat]) => [
+  id,
+  { ...chat, messages: chat.messages.map((message) => ({ ...message, attachments: message.attachments ?? [] })) },
+]));
 const publish = (snapshot: ChatConversation): void => {
   localStorage.setItem('ui-casual-chats', JSON.stringify(chats));
   for (const listener of listeners.get('chat.updated') ?? []) listener(structuredClone(snapshot));
@@ -72,6 +158,7 @@ const withFallback = <T extends object>(target: T, path: string): T => new Proxy
   },
 });
 window.conductor = withFallback({
+  ...automationFixtures(showcase, createdAt),
   on: (event: string, listener: (payload: unknown) => void) => {
     const group = listeners.get(event) ?? new Set(); group.add(listener); listeners.set(event, group);
     return () => { group.delete(listener); };
@@ -85,8 +172,8 @@ window.conductor = withFallback({
       const chat = chats[id] ?? { thread: { id, title: input.content.slice(0, 60), agentId: input.agentId ?? 'codex', createdAt: now, updatedAt: now, spaceId: input.spaceId ?? null }, messages: [] };
       chats[id] = chat;
       chat.thread.updatedAt = now;
-      chat.messages.push({ id: crypto.randomUUID(), threadId: id, role: 'user', content: input.content, status: 'complete', createdAt: now });
-      const reply = { id: crypto.randomUUID(), threadId: id, role: 'assistant' as const, content: '', status: 'streaming' as 'streaming' | 'complete', createdAt: now };
+      chat.messages.push({ id: crypto.randomUUID(), threadId: id, role: 'user', content: input.content, status: 'complete', createdAt: now, attachments: [] });
+      const reply = { id: crypto.randomUUID(), threadId: id, role: 'assistant' as const, content: '', status: 'streaming' as 'streaming' | 'complete', createdAt: now, attachments: [] };
       chat.messages.push(reply);
       publish(chat);
       setTimeout(() => {
@@ -121,18 +208,31 @@ window.conductor = withFallback({
     disconnect: async () => ({ workspaceId: project.id, repo: { owner: 'example', name: 'conductor', fullName: 'example/conductor' }, connected: false, autoPr: false }),
     setAutoPr: async () => ({ workspaceId: project.id, repo: { owner: 'example', name: 'conductor', fullName: 'example/conductor' }, connected: true, login: 'fixture-user', autoPr: true }),
     setBaseBranch: async () => ({ workspaceId: project.id, repo: { owner: 'example', name: 'conductor', fullName: 'example/conductor' }, connected: true, login: 'fixture-user', autoPr: true }),
-    listPrs: async () => [{ id: 'pr-1', workspaceId: project.id, threadKey: task.id, number: 42, url: task.prUrl!, title: task.objective, branch: 'conductor/ui-task', state: 'open' as const, threadTitle: task.objective, createdAt, updatedAt: createdAt }],
-    refreshPrs: async () => [{ id: 'pr-1', workspaceId: project.id, threadKey: task.id, number: 42, url: task.prUrl!, title: task.objective, branch: 'conductor/ui-task', state: 'open' as const, threadTitle: task.objective, createdAt, updatedAt: createdAt }],
+    listPrs: async () => showcase ? [] : [{ id: 'pr-1', workspaceId: project.id, threadKey: task.id, number: 42, url: task.prUrl!, title: task.objective, branch: 'conductor/ui-task', state: 'open' as const, threadTitle: task.objective, createdAt, updatedAt: createdAt }],
+    refreshPrs: async () => showcase ? [] : [{ id: 'pr-1', workspaceId: project.id, threadKey: task.id, number: 42, url: task.prUrl!, title: task.objective, branch: 'conductor/ui-task', state: 'open' as const, threadTitle: task.objective, createdAt, updatedAt: createdAt }],
     createPr: async () => ({ status: 'no-changes' as const, branch: 'conductor/ui-task' }),
     openPr: async () => {},
   },
   settings: { get: async () => undefined, set: async () => {} },
+  memory: { search: async () => [] },
+  resume: { snapshot: async () => ({ generatedAt: createdAt, items: [] }) },
+  connectors: { list: async () => [] },
+  remote: { list: async () => [] },
+  cliCatalog: { list: async () => [], rescan: async () => [] },
+  desk: { servers: async () => [] },
   theme: { get: async () => 'light' },
   workspace: {
     list: async () => projects,
     active: async () => projects[0]?.id ?? null,
     select: async () => {},
-    changes: async () => ({
+    changes: async (workspaceId: string, taskId?: string) => showcase ? {
+      isRepository: true, worktree: true, baseBranch: 'main',
+      branch: branches.get(taskId ?? tasks.find((item) => item.workspaceId === workspaceId)?.id ?? '') ?? 'main',
+      files: taskId === tasks[0]?.id ? [
+        { path: 'src/renderer/components/Sidebar.tsx', status: 'modified', additions: 38, deletions: 11 },
+        { path: 'test/renderer/keyboard-navigation.test.tsx', status: 'added', additions: 64, deletions: 0 },
+      ] : [],
+    } : ({
       isRepository: true,
       files: [
         { path: 'src/renderer/components/chat/PlanDock.tsx', status: 'added' as const, additions: 132, deletions: 0 },
@@ -143,12 +243,19 @@ window.conductor = withFallback({
     fileDiff: async ({ path }: { path: string }) => ({
       path,
       truncated: false,
-      patch: `diff --git a/${path} b/${path}\nindex 1111111..2222222 100644\n--- a/${path}\n+++ b/${path}\n@@ -1,3 +1,4 @@\n import { createRoot } from 'react-dom/client';\n-import { App } from '../../src/renderer/App';\n+import { App } from '../../src/renderer/App';\n+import { FilesRegion } from '../../src/renderer/components/workspace/FilesRegion';\n`,
+      patch: `diff --git a/${path} b/${path}\nindex 1111111..2222222 100644\n--- a/${path}\n+++ b/${path}\n@@ -1,3 +1,4 @@\n import { createRoot } from 'react-dom/client';\n-import { markOnboardingCompleted } from '../../src/renderer/lib/onboarding';
+import { App } from '../../src/renderer/App';\n+import { markOnboardingCompleted } from '../../src/renderer/lib/onboarding';
+import { App } from '../../src/renderer/App';\n+import { FilesRegion } from '../../src/renderer/components/workspace/FilesRegion';\n`,
     }),
   },
   task: {
-    list: async () => [task], listActive: async () => [], get: async () => task, details: async () => details, thread: async () => [task],
-    renameThread: async (_threadId: string, title: string) => ({ ...task, title }),
+    list: async ({ workspaceId }: { workspaceId?: string } = {}) => showcase
+      ? tasks.filter((item) => !workspaceId || item.workspaceId === workspaceId) : [task],
+    listActive: async () => showcase ? tasks.filter((item) => item.state === 'RUNNING') : [],
+    get: async (id: string) => recordFor(id).task,
+    details: async (id: string) => recordFor(id),
+    thread: async (id: string) => [recordFor(id).task],
+    renameThread: async (id: string, title: string) => ({ ...recordFor(id).task, title }),
     queueList: async () => [], queueCancel: async () => {},
   },
   approval: { list: async () => [], resolve: async () => {} },
@@ -159,7 +266,20 @@ window.conductor = withFallback({
   },
   permissions: { getProfile: async () => 'assisted_execution' },
   dataControl: { listConsents: async () => agents.map((agent) => ({ provider: agent.id })) },
-  suggestions: { list: async () => [] },
+  suggestions: { list: async () => [], rules: async () => [] },
+  learning: {
+    stats: async () => [], proposals: async () => [],
+    status: async () => ({ running: false, config: { mode: 'manual', enabled: false } }),
+  },
+  skills: { list: async () => [], listBindings: async () => [], listUsages: async () => [] },
+  registry: { listAdapters: async () => [] },
+  workingStyle: { config: async () => ({ proactiveMode: false }), proposals: async () => [], skills: async () => [] },
+  usage: {
+    summary: async ({ range }: { range: string }) => ({
+      range, clients: [], byAgent: [], byProject: [], byModel: [], daily: [],
+      totals: { key: 'total', label: 'Total', sessions: 0, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, reasoningTokens: 0, totalTokens: 0 },
+    }),
+  },
   sandboxAgents: (() => {
     const agents = params.has('no-agents') ? [] : [
       { id: 'agent-1', name: 'Web researcher', description: 'Researches a topic on the web and writes up what it found, with sources.', instructions: 'Cite sources.', clis: ['claude-code', 'codex', 'opencode'], tools: ['browser', 'documents', 'files'], approval: 'risky', color: '#4a6fe8', createdAt, updatedAt: createdAt },
@@ -168,8 +288,8 @@ window.conductor = withFallback({
     const groups = params.has('no-agents') ? [] : [{ id: 'group-1', name: 'Launch crew', agentIds: ['agent-1', 'agent-2'], createdAt, updatedAt: createdAt }];
     return {
       list: async () => agents,
-      threads: async () => ({ [task.id]: 'agent-1' }),
-      groups: async () => ({ groups, groupThreadIds: [] }),
+      threads: async () => showcase ? {} : ({ [task.id]: 'agent-1' }),
+      groups: async () => ({ groups, groupThreads: {} }),
       groupMessages: async () => [{ id: 'm1', text: 'What should we check before launch?', createdAt, replies: { 'agent-1': task.id } }],
       createGroup: async (input: object) => ({ ...input, id: 'group-new', createdAt, updatedAt: createdAt }),
       removeGroup: async () => {}, sendGroup: async () => ({ id: 'm2', text: 'x', createdAt, replies: {} }),
@@ -208,6 +328,6 @@ window.conductor = withFallback({
   },
 }, 'conductor') as unknown as typeof window.conductor;
 useWorkspaceStore.setState({ workspaces: projects, activeWorkspaceId: projects[0]?.id ?? null });
-useTaskStore.setState({ tasks: projects.length ? { [task.id]: task } : {}, focusedTaskId: projects.length ? task.id : null });
+useTaskStore.setState({ tasks: Object.fromEntries(tasks.map((item) => [item.id, item])), focusedTaskId: tasks[0]?.id ?? null });
 useUiStore.setState({ draft: params.has('draft') });
 createRoot(document.getElementById('root')!).render(<App />);

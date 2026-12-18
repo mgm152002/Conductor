@@ -10,6 +10,7 @@ import { useSandboxAgentStore } from '../stores/sandbox-agent-store';
 import { threadKey } from '../lib/threads';
 import { relativeTime } from '../lib/time';
 import { cn } from '../lib/cn';
+import { ActionPopover } from '../components/ui/ActionPopover';
 import { AgentAvatar } from '../components/ui/AgentAvatar';
 import { Alert, Button, Dialog, inputClassName } from '../components/ui/primitives';
 import { CheckIcon, ClockIcon, DownloadIcon, PlusIcon, SearchIcon, Spinner, UsersIcon, WorkflowIcon } from '../components/ui/icons';
@@ -23,7 +24,7 @@ import type { AgentFlow } from '@shared/agent-flows';
 // Agents: your agents, groups and flows listed in the app sidebar, the open
 // conversation (or flow) filling the screen.
 
-const rowClass = (selected: boolean): string => cn('nav-row h-8 gap-2 px-2', selected && 'text-sidebar-foreground');
+const rowClass = (selected: boolean): string => cn('group/row nav-row h-8 gap-2 px-2', selected && 'text-sidebar-foreground');
 
 function AgentRow({ agent, selected, onSelect, lastAt }: {
   agent: SandboxAgent; selected: boolean; onSelect: () => void; lastAt?: string | undefined;
@@ -47,7 +48,7 @@ function GroupRow({ group, agents, selected, onSelect }: { group: AgentGroup; ag
   return (
     <li>
       <button type="button" onClick={onSelect} aria-current={selected ? 'page' : undefined} title={members.map((member) => member.name).join(', ')} className={rowClass(selected)}>
-        <GroupAvatar members={members} size={20} />
+        <GroupAvatar members={members} size={20} ringClassName={selected ? 'ring-sidebar-row-active' : 'ring-sidebar group-hover/row:ring-sidebar-row-hover'} />
         <span className="min-w-0 flex-1 truncate">{group.name}</span>
         <span className="shrink-0 text-xs text-sidebar-muted-foreground tabular-nums">{relativeTime(group.updatedAt)}</span>
       </button>
@@ -290,25 +291,33 @@ export function AgentsScreen(): React.JSX.Element {
 
   const list = (
     <div aria-label="Conversations" className="flex min-h-0 flex-1 flex-col">
-      <div className="side-label mt-1.5 px-2">
-        <span className="flex-1 pl-2">Agents</span>
-        <button type="button" className="side-icon" aria-label="New flow" title="New flow" onClick={() => { select({ kind: 'flow', id: 'new' }); }}><WorkflowIcon size={14} /></button>
-        <button type="button" className="side-icon disabled:opacity-40" aria-label="New group" title={agents.length < 2 ? 'Create two agents to start a group' : 'New group'} disabled={agents.length < 2} onClick={() => { setCreatingGroup(true); }}><UsersIcon size={14} /></button>
-        <button type="button" className="side-icon mr-1" aria-label="New agent" title="New agent" onClick={() => { setEditing({ id: null, input: blank() }); }}><PlusIcon size={14} /></button>
+      <div className="flex shrink-0 items-center gap-2 px-2 py-2">
+        <button type="button" onClick={() => { select({ kind: 'history', id: 'all' }); }} aria-current={selection?.kind === 'history' ? 'page' : undefined} className={cn(rowClass(selection?.kind === 'history'), 'min-w-0 flex-1')}>
+          <ClockIcon size={15} /><span className="flex-1">Run history</span>
+        </button>
+        <ActionPopover label="Create an agent, group or flow" trigger={<><PlusIcon size={13} />New</>}>
+          <Button variant="ghost" onClick={() => { setEditing({ id: null, input: blank() }); }}>
+            <PlusIcon size={14} />New agent
+          </Button>
+          <Button variant="ghost" disabled={agents.length < 2} onClick={() => { setCreatingGroup(true); }}>
+            <UsersIcon size={14} />
+            <span>New group{agents.length < 2 ? <span className="block text-xs text-muted-foreground">Requires two agents</span> : null}</span>
+          </Button>
+          <Button variant="ghost" onClick={() => { select({ kind: 'flow', id: 'new' }); }}>
+            <WorkflowIcon size={14} />New flow
+          </Button>
+        </ActionPopover>
       </div>
-      {agents.length + groups.length + flows.length > 8 ? (
+      {query !== '' || agents.length + groups.length + flows.length > 8 ? (
         <div className="px-2 pb-1">
           <label className="flex h-7 items-center gap-2 rounded-md bg-sidebar-row-hover px-2 text-sidebar-muted-foreground focus-within:text-sidebar-foreground">
             <SearchIcon size={12} />
             <span className="sr-only">Search</span>
-            <input value={query} onChange={(event) => { setQuery(event.target.value); }} placeholder="Search" className="min-w-0 flex-1 bg-transparent text-xs text-sidebar-foreground outline-none placeholder:text-sidebar-muted-foreground" />
+            <input value={query} onChange={(event) => { setQuery(event.target.value); }} placeholder="Search conversations" className="min-w-0 flex-1 bg-transparent text-xs text-sidebar-foreground outline-none placeholder:text-sidebar-muted-foreground" />
           </label>
         </div>
       ) : null}
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
-        <button type="button" onClick={() => { select({ kind: 'history', id: 'all' }); }} aria-current={selection?.kind === 'history' ? 'page' : undefined} className={rowClass(selection?.kind === 'history')}>
-          <ClockIcon size={15} /><span className="flex-1">Run history</span>
-        </button>
         {shownFlows.length > 0 ? (
           <>
             <h2 className="side-label">Flows</h2>

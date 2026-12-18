@@ -143,10 +143,10 @@ export const useMiniAppsStore = create<MiniAppsState>((set, get) => ({
 
   selectApp: async (id: string | null): Promise<MiniAppDetail | null> => {
     if (id === null) {
-      set({ selectedId: null, detail: null, error: null });
+      set({ selectedId: null, detail: null, error: null, loading: false });
       return null;
     }
-    set({ selectedId: id, loading: true, error: null });
+    set({ selectedId: id, detail: null, loading: true, error: null });
     try {
       const detail = await getMiniAppsBridge().get({ id });
       // Ignore stale responses if the user switched selection while loading.
@@ -262,8 +262,8 @@ export const useMiniAppsStore = create<MiniAppsState>((set, get) => ({
     }
 
     if (event.kind === 'files_updated') {
-      set((current) => ({ reloadNonce: current.reloadNonce + 1 }));
       if (state.selectedId === id) {
+        set((current) => ({ reloadNonce: current.reloadNonce + 1 }));
         void getMiniAppsBridge()
           .get({ id })
           .then((detail) => {

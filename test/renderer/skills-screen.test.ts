@@ -138,6 +138,9 @@ describe('Skills screen states', () => {
   it('offers a clear next action when there are no skills', () => {
     const html = render({ loading: false, items: [], visible: [] });
     expect(html).toContain('No skills yet');
+    expect(html).not.toContain('Unsaved changes');
+    expect(html).not.toContain('Search skills');
+    expect(render({ form: blankSkillForm({ name: 'Draft' }) })).toContain('Unsaved changes');
     expect(html).toContain('Create skill');
     expect(html).not.toContain('No matching skills');
   });

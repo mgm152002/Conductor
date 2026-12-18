@@ -30,7 +30,7 @@ import { usePromptLinks } from '../hooks/usePromptLinks';
 // mounted across every screen (Requirement 22.1, 22.2).
 export function AppLayout(): React.JSX.Element {
   useSystemAppearance();
-  const sidebar=useDimension('sidebar',256,240,500,'left');
+  const sidebar=useDimension('sidebar',244,220,500,'left');
   const keepAwake=usePreferences(s=>s.keepAwake);
   const working=useTaskStore(s=>Object.values(s.tasks).some(t=>isWorkingState(t.state)));
   useEffect(()=>{
@@ -87,10 +87,11 @@ export function AppLayout(): React.JSX.Element {
     };
     document.addEventListener('focusin',remember);
     const onKey = (event: KeyboardEvent): void => {
-      if(event.defaultPrevented||event.isComposing)return;
-      const key=shortcut(event);
+      if (event.defaultPrevented || event.isComposing) return;
+      const key = shortcut(event);
+      if (!key || (event.repeat && key !== 'focus')) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
       if(key==='focus'){
-        if(document.querySelector('[aria-modal="true"]'))return;
         const regions=Array.from(document.querySelectorAll<HTMLElement>('nav[aria-label="Primary"], [data-area]')).filter(el=>el.offsetWidth>0);
         const current=regions.findIndex(el=>el.contains(document.activeElement));
         const region=regions[(current+(event.shiftKey?-1:1)+regions.length)%regions.length];
@@ -144,13 +145,15 @@ export function AppLayout(): React.JSX.Element {
             </div>
           ) : null}
           {errors.length > 0 || notice !== null ? (
-            <div className="absolute top-3 right-4 left-4 z-30 mx-auto flex max-w-(--chat-max) flex-col gap-2">
-              {notice !== null ? <Alert tone="warning" action={<Button size="xs" variant="ghost" onClick={() => { setNotice(null); }}>Dismiss</Button>}>{notice}</Alert> : null}
-              {errors.length > 0 ? (
-              <Alert action={<Button size="xs" variant="ghost" onClick={retry}>Retry loading</Button>}>
-                <ul>{errors.map((error) => <li key={error}>{error}</li>)}</ul>
-              </Alert>
-              ) : null}
+            <div className="pointer-events-none fixed inset-x-0 top-[calc(var(--header-height)+2.5rem)] z-40 flex justify-end px-4 sm:px-6">
+              <div className="pointer-events-auto flex w-full max-w-md flex-col gap-2">
+                {notice !== null ? <Alert tone="warning" className="bg-surface-raised shadow-pop backdrop-blur-sm" action={<Button size="xs" variant="ghost" onClick={() => { setNotice(null); }}>Dismiss</Button>}>{notice}</Alert> : null}
+                {errors.length > 0 ? (
+                <Alert className="bg-surface-raised shadow-pop backdrop-blur-sm" action={<Button size="xs" variant="ghost" onClick={retry}>Retry loading</Button>}>
+                  <ul>{errors.map((error) => <li key={error}>{error}</li>)}</ul>
+                </Alert>
+                ) : null}
+              </div>
             </div>
           ) : null}
           <div className="min-h-0 flex-1">

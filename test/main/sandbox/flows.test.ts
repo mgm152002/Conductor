@@ -197,4 +197,62 @@ describe('AgentFlowService', () => {
     expect(started).toHaveLength(1);
     expect(new Date(service.get(flow.id)!.nextRunAt!)).toEqual(new Date(2026, 10, 18, 11, 0));
   });
+
+  it('branches cleanly on condition steps and skips the unmatched path', async () => {
+    const { service, started, A, B } = await setup();
+    service.setReplyReader(() => 'Build is READY to ship');
+    const flow = service.save({
+      name: 'Branching',
+      input: '',
+      nodes: [
+        { id: 'check', agentId: A, prompt: 'check', x: 0, y: 0 },
+        { id: 'cond', kind: 'condition', agentId: '', condition: 'READY', prompt: '', x: 200, y: 0 },
+        { id: 'yes', agentId: B, prompt: 'deploy', x: 400, y: 0 },
+        { id: 'no', agentId: B, prompt: 'skip', x: 400, y: 120 },
+      ],
+      edges: [
+        { from: 'check', to: 'cond' },
+        { from: 'cond', to: 'yes', when: { label: 'match' } },
+        { from: 'cond', to: 'no', when: { label: 'else' } },
+      ],
+      schedule: null,
+    });
+    await service.run(flow.id, 'manual');
+    await service.taskSettled({ id: started[0]!.id, state: 'COMPLETED' });
+    expect(started).toHaveLength(2);
+    expect(started[1]!.objective).toContain('deploy');
+    const [run] = service.runs(flow.id);
+    expect(Object.fromEntries(run!.nodes.map((n) => [n.nodeId, n.status]))).toEqual({
+      check: 'done',
+      cond: 'done',
+      yes: 'running',
+      no: 'skipped',
+    });
+  });
+
+  it('pauses on delay steps and resumes on tick once duration elapses', async () => {
+    const { service, started, A, B, setClock } = await setup();
+    setClock(new Date(2026, 10, 18, 9, 0, 0));
+    const flow = service.save({
+      name: 'Delayed',
+      input: '',
+      nodes: [
+        { id: 'a', agentId: A, prompt: 'first', x: 0, y: 0 },
+        { id: 'wait', kind: 'delay', agentId: '', waitMinutes: 10, prompt: '', x: 200, y: 0 },
+        { id: 'b', agentId: B, prompt: 'after wait', x: 400, y: 0 },
+      ],
+      edges: [{ from: 'a', to: 'wait' }, { from: 'wait', to: 'b' }],
+      schedule: null,
+    });
+    await service.run(flow.id, 'manual');
+    await service.taskSettled({ id: started[0]!.id, state: 'COMPLETED' });
+    expect(started).toHaveLength(1);
+    setClock(new Date(2026, 10, 18, 9, 5, 0));
+    await service.tick();
+    expect(started).toHaveLength(1);
+    setClock(new Date(2026, 10, 18, 9, 10, 1));
+    await service.tick();
+    expect(started).toHaveLength(2);
+    expect(started[1]!.objective).toContain('after wait');
+  });
 });

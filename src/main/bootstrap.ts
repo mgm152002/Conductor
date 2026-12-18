@@ -274,7 +274,7 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
     console.warn('Mini Apps HTTP server failed to start:', error instanceof Error ? error.message : String(error));
     return '';
   });
-  const miniAppMcpReady = miniAppServerReady.then(() => miniAppMcp.start()).catch((error: unknown) => {
+  const miniAppMcpReady = miniAppServerReady.then((url) => url ? miniAppMcp.start() : undefined).catch((error: unknown) => {
     console.warn('Mini Apps MCP server failed to start:', error instanceof Error ? error.message : String(error));
     return undefined;
   });
@@ -1013,13 +1013,6 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
     },
     questions: {
       answer: (questionId, answers) => agentQuestions.answer(questionId, answers),
-      resolveAgent: (taskId, fallbackAgent) => {
-        const task = stateMachine.getTask(taskId);
-        const agent = task !== undefined ? sandboxAgents.agentForTask(task) : undefined;
-        if (agent !== undefined) return { kind: 'sandbox', id: agent.id, name: agent.name };
-        const cli = registry.listAdapters().find((a) => a.id === fallbackAgent);
-        return cli !== undefined ? { kind: 'cli', id: cli.id, name: cli.name } : undefined;
-      },
     },
     workflows: {
       list: () => {

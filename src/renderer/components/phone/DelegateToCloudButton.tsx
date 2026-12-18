@@ -28,7 +28,7 @@ function entityKey(target: DelegateTarget): string | null {
   }
 }
 
-export function DelegateToCloudButton({ target, align = 'left' }: { target: DelegateTarget; align?: 'left' | 'right' }): React.JSX.Element | null {
+export function DelegateToCloudButton({ target, align = 'right' }: { target: DelegateTarget; align?: 'left' | 'right' }): React.JSX.Element | null {
   const activeRemote = useHostContextStore((s) => s.active);
   const profiles = useHostContextStore((s) => s.profiles);
   const delegations = useHostContextStore((s) => s.delegations);
@@ -118,7 +118,7 @@ export function DelegateToCloudButton({ target, align = 'left' }: { target: Dele
         <div
           role="menu"
           className={cn(
-            'animate-pop-in absolute top-7 z-50 w-60 rounded-xl border border-border bg-surface-raised p-1.5 text-left shadow-pop',
+            'animate-pop-in absolute top-7 z-50 w-60 max-w-[calc(100vw-16px)] rounded-xl border border-border bg-surface-raised p-1.5 text-left shadow-pop',
             align === 'right' ? 'right-0' : 'left-0',
           )}
         >

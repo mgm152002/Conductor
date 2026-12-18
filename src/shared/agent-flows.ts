@@ -7,9 +7,11 @@ import { z } from 'zod';
 export const FLOW_MAX_NODES = 24;
 /** Review steps: feedback rounds after which the flow proceeds anyway. */
 export const DEFAULT_MAX_ROUNDS = 3;
+/** Default pause duration for delay steps (in minutes). */
+export const DEFAULT_DELAY_MINUTES = 15;
 /** The two verdicts a review step's reply settles on. */
 export type ReviewVerdict = 'approve' | 'revise';
-export type FlowNodeKind = 'agent' | 'reply' | 'review';
+export type FlowNodeKind = 'agent' | 'reply' | 'review' | 'condition' | 'delay' | 'notify';
 /** Which channel a reply or review step listens on ('auto' uses whichever of email/Slack was used). */
 export type FlowWaitChannel = 'auto' | 'email' | 'slack';
 
@@ -29,6 +31,12 @@ export interface FlowNode {
   effort?: string;
   /** Reply and review steps: how long to wait for the answer before giving up. */
   waitHours?: number;
+  /** Delay steps: how many minutes to pause before continuing. */
+  waitMinutes?: number;
+  /** Condition steps: regex or keyword pattern matched against previous output (blank = non-empty check). */
+  condition?: string;
+  /** Notify steps: optional email subject or notification heading. */
+  subject?: string;
   /** Review steps: send the feedback back to this step (a direct predecessor) for another pass. */
   loopTo?: string;
   /** Review steps: feedback rounds before the flow proceeds anyway (default 3). */
@@ -102,11 +110,12 @@ export const FlowInputSchema = z.object({
   name: z.string().trim().min(1).max(80),
   input: z.string().max(10_000).default(''),
   nodes: z.array(z.object({
-    id, kind: z.enum(['agent', 'reply', 'review']).optional(), channel: z.enum(['auto', 'email', 'slack']).optional(), agentId: z.string().max(64), waitHours: z.number().int().min(1).max(24 * 14).optional(),
+    id, kind: z.enum(['agent', 'reply', 'review', 'condition', 'delay', 'notify']).optional(), channel: z.enum(['auto', 'email', 'slack']).optional(), agentId: z.string().max(64), waitHours: z.number().int().min(1).max(24 * 14).optional(),
+    waitMinutes: z.number().int().min(1).max(60 * 24 * 7).optional(), condition: z.string().max(500).optional(), subject: z.string().max(200).optional(),
     cli: z.string().regex(/^[\w:.-]{1,200}$/).optional(), model: z.string().regex(/^[\w./:@-]{1,100}$/).optional(), effort: z.string().regex(/^[a-z]{2,12}$/).optional(),
     loopTo: id.optional(), maxRounds: z.number().int().min(1).max(10).optional(), onTimeout: z.enum(['fail', 'approve']).optional(),
     prompt: z.string().max(10_000), x: z.number().finite(), y: z.number().finite(),
-  }).refine((node) => node.kind === 'reply' || node.kind === 'review' || z.string().uuid().safeParse(node.agentId).success, { message: 'A step needs an agent.' })
+  }).refine((node) => node.kind === 'reply' || node.kind === 'review' || node.kind === 'condition' || node.kind === 'delay' || node.kind === 'notify' || z.string().uuid().safeParse(node.agentId).success, { message: 'A step needs an agent.' })
     .refine((node) => node.kind === 'review' || (node.loopTo === undefined && node.maxRounds === undefined && node.onTimeout === undefined), { message: 'Only a review step can send work back.' })).min(1).max(FLOW_MAX_NODES),
   edges: z.array(z.object({ from: id, to: id, when: branch.optional() })).max(FLOW_MAX_NODES * FLOW_MAX_NODES),
   schedule: z.object({ cron: z.string().trim().min(1).max(100), enabled: z.boolean() }).nullable().default(null),
@@ -133,12 +142,12 @@ export function flowProblem(
     if (edge.from === edge.to) return 'A step cannot wait for itself.';
     if (edge.when !== undefined) {
       const source = nodes.find((node) => node.id === edge.from);
-      if (source?.kind !== 'reply' && source?.kind !== 'review') return 'Only a reply or review step can branch on what came back.';
+      if (source?.kind !== 'reply' && source?.kind !== 'review' && source?.kind !== 'condition') return 'Only a reply or review step, or a condition step, can branch.';
       if (edge.when.label.trim() === '') return 'A branch needs a name.';
       const match = edge.when.match?.trim();
       if (match !== undefined && match !== '') {
         try { new RegExp(match, 'i'); } catch { return 'A branch condition is not a valid pattern.'; }
-      } else if (source.kind !== 'review') {
+      } else if (source.kind !== 'review' && source.kind !== 'condition') {
         return 'A reply step’s branch needs a pattern to match what came back.';
       }
       if (source.kind === 'review' && edge.when.label !== 'approve' && edge.when.label !== 'revise') return 'A review step’s arrows are labelled “approve” or “revise”.';

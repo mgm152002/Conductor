@@ -46,7 +46,7 @@ const UserMessage = memo(function UserMessage({ item, onEdit, editor }: { item: 
   if (editor !== undefined && editor !== null) return <div className="flex flex-col items-end">{editor}</div>;
   const checks = item.criteria.filter((criterion) => criterion !== 'response: nonempty');
   return (
-    <div className="group/msg flex flex-col items-end gap-1">
+    <div className="group/msg flex flex-col items-end gap-1 [@media(max-height:700px)]:gap-0">
       <div className="relative max-w-[80%] min-w-0 rounded-2xl bg-message px-4 py-2.5 text-message-foreground">
         {item.attachments.length > 0 ? (
           <div className="mb-2">
@@ -264,7 +264,9 @@ export const MessagesTimeline = memo(function MessagesTimeline({ items, live, ta
   requestText?: string | undefined;
   /** Edit the user's prompt (Work threads, while idle). */ onEdit?: (() => void) | undefined;
   /** Shown in place of the user's prompt while it is being edited. */ editor?: ReactNode }): React.JSX.Element {
-  const {activity,stream,announcements}=usePreferences();
+  const activity = usePreferences((s) => s.activity);
+  const stream = usePreferences((s) => s.stream);
+  const announcements = usePreferences((s) => s.announcements);
   const final=items.findLast(item=>item.kind==='assistant');
   const quiz = !live && requestText && final ? quizFallback(requestText, final.text) : null;
   const galleries=new Map(items.flatMap(item=>item.kind==='work'?[[item.id,workImages(item.entries)] as const]:[]));
@@ -281,11 +283,11 @@ export const MessagesTimeline = memo(function MessagesTimeline({ items, live, ta
     }
     return [item];
   });
-  const lastWorkIndex = items.map((i) => i.kind).lastIndexOf('work');
+  const lastWorkIndex = items.findLastIndex((item) => item.kind === 'work');
   return (
     <ol className="flex flex-col gap-5" aria-live={announcements?"polite":"off"} aria-relevant="additions text" aria-label="Conversation">
       {items.map((item, index) => (
-        <li key={item.id}>
+        <li key={item.id} className={item.kind === 'user' && index < items.length - 1 ? '[@media(max-height:700px)]:-mb-4' : undefined}>
           {item.kind === 'user' ? (item.id.startsWith('steer:')
             ? <UserMessage item={item} />
             : <UserMessage item={item} onEdit={onEdit} editor={editor} />) : null}

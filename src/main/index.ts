@@ -152,8 +152,6 @@ app.whenReady().then(async () => {
   services.learningCron.start();
   app.on('before-quit', () => {
     void services.chat.stop();
-    void services.miniAppMcp.close();
-    void services.miniApps.close();
     services.connectorRuntime.stop();
     services.learningCron.stop();
     services.quotaPolling.stop();

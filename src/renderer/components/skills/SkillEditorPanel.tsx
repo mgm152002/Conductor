@@ -5,13 +5,15 @@ import { Badge, Button, Dialog, EmptyState, Alert, inputClassName, textareaClass
 import { FileTextIcon, RotateIcon, Spinner } from '../ui/icons';
 import { cn } from '../../lib/cn';
 import {
-  changedSkillFields, formToBody, type SkillDetailTab, type SkillsController,
+  blankSkillForm, changedSkillFields, formToBody, type SkillDetailTab, type SkillsController,
 } from '../../hooks/useSkills';
 import { ExampleRows, IoFieldRows, StepRows, StringRows } from './SkillStructuredFields';
 
 export interface SkillEditorPanelProps {
   controller: SkillsController;
 }
+
+const emptyBody = formToBody(blankSkillForm());
 
 const TABS: Array<{ id: SkillDetailTab; label: string }> = [
   { id: 'overview', label: 'Overview' },
@@ -421,7 +423,8 @@ function PendingDiffDialog({ controller }: SkillEditorPanelProps): React.JSX.Ele
 export function SkillEditorPanel({ controller }: SkillEditorPanelProps): React.JSX.Element {
   const { selected, form, activeTab, busy, viewing, pending, setActiveTab, save } = controller;
   const draft = formToBody(form);
-  const dirty = selected ? changedSkillFields(selected.body, draft).length > 0 : true;
+  const dirty = changedSkillFields(selected?.body ?? emptyBody, draft).length > 0 ||
+    (!selected && (form.name.trim() !== '' || form.scope !== 'global' || form.scopeRef !== ''));
   const fromOlderVersion = !!selected && !!viewing && viewing.version !== selected.currentVersion;
 
   return (
@@ -443,7 +446,7 @@ export function SkillEditorPanel({ controller }: SkillEditorPanelProps): React.J
 
         <div className="overflow-x-auto border-b border-border px-2" role="tablist" aria-label="Skill details">
           <div className="flex min-w-max">
-            {TABS.map((tab) => {
+            {TABS.map((tab, index) => {
               const active = activeTab === tab.id;
               const requiresSkill = (tab.id === 'versions' || tab.id === 'export') && !selected;
               return (
@@ -453,6 +456,16 @@ export function SkillEditorPanel({ controller }: SkillEditorPanelProps): React.J
                   role="tab"
                   id={`skill-tab-${tab.id}`}
                   aria-selected={active}
+                  tabIndex={active ? 0 : -1}
+                  onKeyDown={(event) => {
+                    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+                    event.preventDefault();
+                    const next = event.key === 'Home' ? 0 : event.key === 'End' ? TABS.length - 1 :
+                      (index + (event.key === 'ArrowLeft' ? -1 : 1) + TABS.length) % TABS.length;
+                    const target = event.currentTarget.parentElement?.querySelectorAll('button')[next];
+                    target?.focus();
+                    target?.click();
+                  }}
                   aria-controls={`skill-panel-${tab.id}`}
                   onClick={() => setActiveTab(tab.id)}
                   className={cn(

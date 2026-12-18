@@ -106,7 +106,10 @@ export function UsageScreenView({
         </Alert>
       ) : null}
 
-      {summary !== null ? (
+      {summary !== null && !loading && !error && view !== 'limits' && summary.clients.length === 0 &&
+        summary.totals.sessions === 0 && summary.totals.totalTokens === 0 && !summary.totals.costUsd ? (
+        <EmptyState title="No usage in this period" description="Choose a different date range or run a task to see usage here." />
+      ) : summary !== null ? (
         <ActiveView view={view} summary={summary} loading={loading} error={error} range={range} />
       ) : loading ? (
         <p role="status" aria-live="polite" className="text-xs text-muted-foreground">

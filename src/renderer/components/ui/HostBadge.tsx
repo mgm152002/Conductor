@@ -49,10 +49,11 @@ export function HostBadge({ compact = false }: { compact?: boolean }): React.JSX
     <button
       type="button"
       onClick={openDialog}
+      data-local-host
       title="Running Locally on this machine — click to connect a Cloud VM or remote Mac"
-      className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border/70 bg-card/50 px-2 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:border-border hover:text-foreground [-webkit-app-region:no-drag]"
+      className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground [-webkit-app-region:no-drag]"
     >
-      <span className="size-1.5 shrink-0 rounded-full bg-muted-foreground/60" />
+      <ServerIcon size={13} />
       <span>Local</span>
     </button>
   );

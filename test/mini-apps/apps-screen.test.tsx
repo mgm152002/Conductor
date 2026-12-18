@@ -213,8 +213,14 @@ describe('AppsScreen', () => {
   });
 
   it('bumps reloadNonce when files_updated arrives over mini-apps.changed', async () => {
-    await mountScreen();
+    const el = await mountScreen();
+    await act(async () => { buttonByText(el, 'Job Tracker').click(); });
     const initialNonce = useMiniAppsStore.getState().reloadNonce;
+
+    await act(async () => {
+      for (const listener of eventListeners) listener({ kind: 'files_updated', appId: 'another-app' });
+    });
+    expect(useMiniAppsStore.getState().reloadNonce).toBe(initialNonce);
 
     await act(async () => {
       const event: MiniAppChangedEvent = { kind: 'files_updated', appId: 'app-job-1' };

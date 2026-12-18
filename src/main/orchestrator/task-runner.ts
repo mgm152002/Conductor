@@ -119,10 +119,10 @@ export class TaskRunner {
     if (plan === true) {
       this.deps.planMode!.request(task.id, agentId!);
       this.drive(task.id);
-      return task;
+    } else {
+      this.drive(task.id, agentId !== undefined ? this.pinnedPlan(task, agentId) : this.followUpPlan(task));
     }
-    this.drive(task.id, agentId !== undefined ? this.pinnedPlan(task, agentId) : this.followUpPlan(task));
-    return task;
+    return mainAgentId ? { ...task, lastAdapterId: mainAgentId } : task;
   }
 
   private attachmentDirectory(task: Task): string {

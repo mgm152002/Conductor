@@ -30,4 +30,4 @@ export const NAV_ENTRIES = [
 export type NavEntryId = (typeof NAV_ENTRIES)[number]['id'];
 
 /** Path the app redirects to by default. */
-export const DEFAULT_PATH = '/home';
+export const DEFAULT_PATH = '/work';

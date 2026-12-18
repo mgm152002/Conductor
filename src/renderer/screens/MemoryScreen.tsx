@@ -2,7 +2,7 @@ import { Children, isValidElement, useCallback, useEffect, useRef, useState } fr
 import { MenuSelect } from '../components/ui/MenuSelect';
 import type { ContextItem, ContextScope, MemoryLayer, MemoryRecord, Provenance, Veracity } from '@shared/domain';
 import type { KnowledgeBridge, KnowledgeRequest, MemoryInspection } from '@shared/knowledge-contract';
-import { ScreenScaffold } from './ScreenScaffold';
+import { ScreenScaffold, ScreenTabs } from './ScreenScaffold';
 import { reportMemoryCleanup } from '../lib/memory-cleanup';
 import { Badge, Button, EmptyState, inputClassName, textareaClassName } from '../components/ui/primitives';
 import {
@@ -334,16 +334,13 @@ export function MemoryScreen(): React.JSX.Element {
   );
 
   return (
-    <ScreenScaffold title="Memory" actions={<><div className="seg-control" role="tablist" aria-label="Knowledge category">
-      {(['memory', 'context'] as const).map((value) => (
-        <button key={value} type="button" role="tab" aria-selected={view === value} data-active={view === value} disabled={busy}
-          onClick={() => switchView(value)} className="seg-item focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50">
-          {value === 'memory' ? 'Memories' : 'Context'}
-        </button>
-      ))}
-    </div>{headerActions}</>} screen="memory" layout="dashboard" icon={<BrainIcon size={16} />}>
-      <div className="min-w-0 max-w-full space-y-4 text-foreground">
-
+    <ScreenScaffold title="Memory" screen="memory" layout="dashboard" icon={<BrainIcon size={16} />}
+      actions={<>
+        <ScreenTabs screen="memory" label="Knowledge category" value={view} disabled={busy}
+          options={[['memory', 'Memories'], ['context', 'Context']]} onChange={switchView} />
+        {headerActions}
+      </>}>
+      <div id={`memory-section-${view}`} role="tabpanel" aria-labelledby={`memory-tab-${view}`} className="min-w-0 max-w-full space-y-4 text-foreground">
         {/* Search bar + filter toggle */}
         <form onSubmit={(e) => { e.preventDefault(); setFilters({ ...draft }); setSelected(null); }} className="space-y-3">
           <div className="flex items-center gap-2">
@@ -356,9 +353,9 @@ export function MemoryScreen(): React.JSX.Element {
                 onChange={(e) => setDraft({ ...draft, text: e.target.value })}
               />
             </div>
-            <Button variant="default" size="md" type="submit" disabled={loading || busy}><SearchIcon size={14} />Search</Button>
+            <Button variant="outline" size="md" type="submit" disabled={loading || busy}>Search</Button>
             <Button variant="ghost" size="md" onClick={() => setShowFilters((v) => !v)} aria-expanded={showFilters} className={cn(activeFilterCount > 0 && 'text-foreground')}>
-              <LayersIcon size={14} />Filters{activeFilterCount > 0 ? <Badge tone="primary">{activeFilterCount}</Badge> : null}
+              Filters{activeFilterCount > 0 ? <Badge tone="primary">{activeFilterCount}</Badge> : null}
               <ChevronDownIcon size={13} className={cn('transition-transform', showFilters && 'rotate-180')} />
             </Button>
           </div>
@@ -391,21 +388,19 @@ export function MemoryScreen(): React.JSX.Element {
         {status ? <p role="status" className="flex items-center gap-1.5 text-sm text-success"><CheckDot />{status}</p> : null}
 
         {/* Results + inspector */}
-        <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] items-start gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(20rem,24rem)]">
+        <div className={cn('grid min-w-0 grid-cols-[minmax(0,1fr)] items-start gap-5', selected && 'xl:grid-cols-[minmax(0,1fr)_minmax(20rem,24rem)]')}>
           <section className="min-w-0 space-y-3" aria-label="Search results" aria-busy={loading}>
-            <p className="text-xs text-muted-foreground">
-              Newest first · 100 max
-            </p>
+            {entries.length > 0 && <p className="text-xs text-muted-foreground">Newest first · 100 max</p>}
             {loading ? (
               <div className="flex items-center justify-center gap-2 rounded-xl border border-dashed border-border py-12 text-sm text-muted-foreground"><Spinner size={15} />Loading {view === 'memory' ? 'memories' : 'context'}…</div>
             ) : !error && entries.length === 0 ? (
               <EmptyState
                 icon={view === 'memory' ? <BrainIcon size={26} /> : <DatabaseIcon size={26} />}
                 title={activeFilterCount > 0 || filters.text.trim() ? 'No matches' : `No ${view === 'memory' ? 'memories' : 'context items'} yet`}
-                description={activeFilterCount > 0 || filters.text.trim() ? 'Adjust your filters.' : undefined}
-              >
-                <Button variant="primary" size="sm" onClick={() => setCreating(true)}><PlusIcon size={13} />Add {view === 'memory' ? 'memory' : 'context'}</Button>
-              </EmptyState>
+                description={activeFilterCount > 0 || filters.text.trim()
+                  ? 'Try a different search or clear your filters.'
+                  : view === 'memory' ? 'Add a memory to save a preference or decision for future threads.' : 'Add context to give agents background for their work.'}
+              />
             ) : (
               <ul className="space-y-2.5">
                 {entries.map((entry) => <li key={entry.id} className="row-in"><ResultCard entry={entry} active={selected?.id === entry.id} disabled={busy || loading} onClick={() => void inspect(entry.id)} /></li>)}
@@ -414,11 +409,7 @@ export function MemoryScreen(): React.JSX.Element {
           </section>
           {selected ? (
             <Inspector key={selected.id + selected.content} entry={selected} inspection={inspection} busy={busy} onCorrect={correct} onDelete={remove} onClose={() => { setSelected(null); setInspection(null); }} />
-          ) : (
-            <div className="hidden items-center justify-center rounded-xl border border-dashed border-border p-6 text-center text-sm text-muted-foreground xl:flex">
-              <p>Select an item to inspect it.</p>
-            </div>
-          )}
+          ) : null}
         </div>
       </div>
 

@@ -29,6 +29,17 @@ export function SkillsListPanel({
   skills, visible, selectedId, loading, busy, query, scopeFilter,
   onQueryChange, onScopeFilterChange, onSelect, onCreate, onRefresh, onClearFilters,
 }: SkillsListPanelProps): React.JSX.Element {
+  if (!loading && skills.length === 0) {
+    return (
+      <aside className="flex min-h-40 flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border bg-card/60 p-6 text-center" aria-label="Saved skills">
+        <EmptyState title="No skills yet" description="Create your first reusable procedure.">
+          <Button variant="primary" size="sm" onClick={onCreate} disabled={busy}>
+            <PlusIcon size={12} /> Create skill
+          </Button>
+        </EmptyState>
+      </aside>
+    );
+  }
   const filtered = query.trim().length > 0 || scopeFilter !== 'all';
   return (
     <aside className="flex max-h-[calc(100vh-12rem)] min-h-72 flex-col overflow-hidden rounded-xl border border-border bg-card" aria-label="Saved skills">
@@ -37,10 +48,6 @@ export function SkillsListPanel({
           <h2 className="text-sm font-semibold text-foreground">Skills</h2>
           <Badge>{loading ? '…' : `${visible.length}/${skills.length}`}</Badge>
         </div>
-        <Button variant="primary" size="xs" onClick={onCreate} disabled={busy}>
-          <PlusIcon size={12} />
-          New
-        </Button>
       </header>
 
       <div className="space-y-2 border-b border-border px-3 py-3">
@@ -78,16 +85,6 @@ export function SkillsListPanel({
             <Spinner size={16} />
             <p>Loading skills…</p>
           </div>
-        ) : skills.length === 0 ? (
-          <EmptyState
-            title="No skills yet"
-            description="Create your first reusable procedure. Conductor can also learn one from a vendor invoice."
-          >
-            <Button variant="primary" size="sm" onClick={onCreate}>
-              <PlusIcon size={12} />
-              Create skill
-            </Button>
-          </EmptyState>
         ) : visible.length === 0 ? (
           <EmptyState
             title="No matching skills"

@@ -58,9 +58,12 @@ function AppRoutes(): React.JSX.Element {
   const navigate = useNavigate();
   const lastPage = useRef<Location | null>(null);
   const modal = isModalPath(location.pathname);
-  if (!modal) lastPage.current = location;
+  if (!modal && location.pathname !== '/secrets') lastPage.current = location;
   const behind: Location = modal ? (lastPage.current ?? { ...location, pathname: DEFAULT_PATH, search: '', hash: '' }) : location;
-  const close = (): void => { void navigate(`${behind.pathname}${behind.search}`); };
+  const close = (): void => {
+    if (lastPage.current) void navigate(-1);
+    else void navigate(DEFAULT_PATH, { replace: true });
+  };
   return (
     <>
       <AutoSettle />

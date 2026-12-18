@@ -49,12 +49,14 @@ interface ThemeState {
 
 const initialScheme = load<ColorScheme>(SCHEME_KEY, ['system', 'light', 'dark'], 'system');
 
+// Match the system on the first frame, before the native theme IPC resolves.
+const initialAppearance = typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+
 export const useThemeStore = create<ThemeState>((set, get) => ({
-  // Dark until macOS answers, matching the window's first paint.
-  system: 'dark',
+  system: initialAppearance,
   scheme: initialScheme,
   themeId: load<ThemeId>(THEME_KEY, THEMES.map((theme) => theme.id), 'graphite'),
-  appearance: resolve(initialScheme, 'dark'),
+  appearance: resolve(initialScheme, initialAppearance),
   setAppearance: (system): void => { set({ system, appearance: resolve(get().scheme, system) }); },
   setScheme: (scheme): void => { save(SCHEME_KEY, scheme); set({ scheme, appearance: resolve(scheme, get().system) }); },
   setTheme: (themeId): void => { save(THEME_KEY, themeId); set({ themeId }); },

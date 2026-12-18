@@ -1,3 +1,5 @@
+import { ComposerAction, ComposerAttachments, composerStyles } from './ComposerControls';
+import { ActionPopover } from '../ui/ActionPopover';
 import {EditQueuedMessage} from './EditQueuedMessage';
 import {Capture} from '../desk/Capture';
 import { Archive,History,Eye,EyeOff } from 'lucide-react';
@@ -15,7 +17,7 @@ import { LIVE_MARKDOWN_TEXTAREA_STYLE, LiveMarkdownLayer } from './LiveMarkdownL
 import { PromptSuggestion, dismissedSuggestion, dismissSuggestion } from './PromptSuggestion';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
+import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import type { ReplySender } from '../../lib/reply-context';
 import { GENERAL_WORKSPACE_ID, type Task } from '@shared/domain';
 import { useComposerStore, useTaskStore, useUiStore, useWorkspaceStore } from '../../stores';
@@ -23,7 +25,7 @@ import { useHostContextStore } from '../../stores/host-context-store';
 import { isWorkingState } from '../../lib/thread-status';
 import { useThreadNavigation } from '../../hooks/useThreadNavigation';
 import { cn } from '../../lib/cn';
-import { ArrowUpIcon, ClockIcon, FolderIcon, LayersIcon, MonitorIcon, SparklesIcon, Spinner, StopIcon, XIcon } from '../ui/icons';
+import { FolderIcon, LayersIcon, MonitorIcon, MoreIcon, SparklesIcon, XIcon } from '../ui/icons';
 import { SANDBOX_AGENT_PREFIX, sandboxAgentIdFrom, useSandboxAgentStore } from '../../stores/sandbox-agent-store';
 import type { QueuedMessage, QueuedMessageMode } from '@shared/message-queue';
 import { ProviderAvatar, agentBrand } from '../ui/BrandMarks';
@@ -33,10 +35,10 @@ import { useAgents } from '../../hooks/useAgents';
 import type { RunOptions } from '@shared/agent-models';
 import { preferredAgent } from '@shared/agent-preference';
 import { ModelEffortPicker } from './ModelEffortPicker';
-import { PermissionModePicker } from './PermissionModePicker';
+import { usePermissionModePicker } from './PermissionModePicker';
 import { ComposerContextMeter } from './ContextMeter';
 import { NEW_THREAD, usePermissionModeStore } from '../../stores/permission-mode-store';
-import { AttachButton, AttachmentTray, useAttachmentDraft } from '../attachments';
+import { AttachButton, useAttachmentDraft } from '../attachments';
 import { useMentions, type MentionCommand } from '../mentions/useMentions';
 import { markdownDraftFile } from '../../lib/mentions';
 import { LEARN_COMMAND, runLearnCommand } from '../../lib/learn-command';
@@ -79,7 +81,8 @@ export function Composer({ task, autoFocus = false, variant = 'docked', currentA
   const [objective,setObjective]=useState(initial.text);
   const [stash,setStash]=useState(()=>readLocal<SavedDraft[]>(scope+'.saved',[]));
   const [preview,setPreview]=useState(false);
-  const history=useRef(readLocal<string[]>(scope+'.sent',[]));
+  const [initialHistory] = useState(() => readLocal<string[]>(scope + '.sent', []));
+  const history = useRef(initialHistory);
   const recall=useRef(-1);
   const pending=useRef('');
   const [editing,edit]=useState<QueuedMessage|null>(null);
@@ -336,8 +339,7 @@ export function Composer({ task, autoFocus = false, variant = 'docked', currentA
   }, [threadId]);
   // Stop only applies while work is in flight; blocked or interrupted tasks
   // are handled with Retry / Resume in the header.
-  const running = task !== null && (isWorkingState(task.state) || task.state === 'WAITING_FOR_APPROVAL');
-  const showStop = running && trimmed.length === 0;
+  const showStop = busy && outgoing.length === 0 && !submitting;
   // Whether a steer reaches the running agent mid-turn (Codex, Claude Code)
   // or has to interrupt it and send a follow-up (every other agent).
   const [steerInPlace, setSteerInPlace] = useState(false);
@@ -364,14 +366,6 @@ export function Composer({ task, autoFocus = false, variant = 'docked', currentA
     return () => { alive = false; };
   }, [idleTaskId]);
   const shownSuggestion = suggestion !== null && suggestion.taskId === idleTaskId && objective.trim() === '' && !submitting ? suggestion : null;
-
-
-  useLayoutEffect(() => {
-    const element = textarea.current;
-    if (element === null) return;
-    element.style.height = '0px';
-    element.style.height = `${Math.min(element.scrollHeight, 240)}px`;
-  }, [objective]);
 
   useEffect(() => {
     if (autoFocus) textarea.current?.focus();
@@ -433,7 +427,7 @@ export function Composer({ task, autoFocus = false, variant = 'docked', currentA
           ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
         });
         setQueued((current) => [...current.filter((item) => item.id !== entry.id), entry]);
-        if (fromDraft) { remember(trimmed||message);setObjective('');setContext([]); attachmentDraft.reset(); }
+        if (fromDraft) { remember(trimmed || message); setContext([]); attachmentDraft.reset(); }
         return;
       }
       const created = await window.conductor.task.create({
@@ -466,7 +460,7 @@ export function Composer({ task, autoFocus = false, variant = 'docked', currentA
         usePermissionModeStore.getState().set(created.threadId ?? created.id, permissionMode);
         usePermissionModeStore.getState().set(NEW_THREAD, undefined);
       }
-      if (fromDraft) { remember(trimmed||message);setObjective('');setContext([]); attachmentDraft.reset(); }
+      if (fromDraft) { remember(trimmed || message); setContext([]); attachmentDraft.reset(); }
     } catch (err) {
       if (fromDraft) setObjective((current) => (current === '' ? sentText : current));
       setError(err instanceof Error ? err.message : 'Could not start the task');
@@ -500,9 +494,14 @@ export function Composer({ task, autoFocus = false, variant = 'docked', currentA
     }
   }
 
+  const deliveryLabel = deliveryMode === 'queue' ? 'Queue message' : steerInPlace ? 'Steer agent' : 'Interrupt and send';
+  const sendTitle = (busy ? deliveryLabel : t('composer.send'))
+    + (modifiedEnter ? ' (⌘ / Ctrl + Enter)' : ' (Enter)')
+    + (newThreadDraft && !modifiedEnter ? ' · ⌘ / Ctrl + Enter to send in background' : '');
+  const permission = usePermissionModePicker(permissionKey);
   const placeholder = fork !== undefined ? t('composer.fork')
     : task !== null && variant === 'docked'
-      ? busy ? t('composer.steer') : t('composer.reply')
+      ? busy ? t('composer.steer') : t('composer.placeholder')
       : planMode ? t('composer.plan') : t('composer.placeholder');
 
   return (
@@ -544,7 +543,7 @@ export function Composer({ task, autoFocus = false, variant = 'docked', currentA
           onDismiss={() => { dismissSuggestion(shownSuggestion.taskId); setSuggestion(null); }} />
       ) : null}
       {mentions.menu}
-      <div ref={box} className="composer-glass relative rounded-2xl border border-input shadow-composer transition-[border-color,box-shadow] focus-within:border-ring/60">
+      <div ref={box} className={composerStyles.box}>
         {planMode && subAgentsOpen ? (
           <div className="border-b border-border px-4 pt-3 pb-2.5">
             <div className="flex items-center justify-between gap-2">
@@ -562,8 +561,8 @@ export function Composer({ task, autoFocus = false, variant = 'docked', currentA
             <p className="mt-0.5 text-3xs text-muted-foreground">Auto matches model and effort to each task.</p>
             <ul className="mt-2 flex flex-col gap-1.5">
               {availableAgents.map((agent) => (
-                <li key={agent.id} className="flex min-w-0 flex-wrap items-center gap-2">
-                  <span className="w-28 shrink-0 truncate text-xs text-foreground">{agent.name}</span>
+                <li key={agent.id} className="@container flex min-w-0 flex-wrap items-center gap-2">
+                  <span className="w-full truncate text-xs text-foreground @min-[26rem]:w-28" title={agent.name}>{agent.name}</span>
                   <ModelEffortPicker variant="box" agentId={agent.id} label={agent.name} value={agentChoices[agent.id] ?? {}}
                     onChange={(choice) => { setAgentChoice(agent.id, choice); }} />
                 </li>
@@ -571,92 +570,180 @@ export function Composer({ task, autoFocus = false, variant = 'docked', currentA
             </ul>
           </div>
         ) : null}
-        {attachmentDraft.attachments.length > 0 || attachmentDraft.busy || attachmentDraft.errors.length > 0 ? (
-          <div className="px-3 pt-3">
-          <AttachmentTray
-            attachments={attachmentDraft.attachments}
-            onMarkup={file=>void attachmentDraft.addFiles([file])}
-            onRemove={(id) => { void attachmentDraft.remove(id); }}
-            onPick={() => { void attachmentDraft.pick(); }}
-            picker={false}
-            busy={attachmentDraft.busy}
-            disabled={submitting}
-            progress={attachmentDraft.progress}
-            errors={attachmentDraft.errors}
-            onClearErrors={attachmentDraft.clearErrors}
-          />
-        </div>
-        ) : null}
+        <ComposerAttachments draft={attachmentDraft} disabled={submitting} />
         {shared&&<div className="truncate px-4 pt-2 text-xs text-warning" title={shared.path}>Shared files · The agent will edit {shared.path} directly.</div>}
         <ContextChips items={context} disabled={submitting} onRemove={(id) => { setContext((items) => items.filter((item) => item.id !== id)); }} />
         <label htmlFor="task-objective" className="sr-only">What would you like Conductor to do?</label>
-        {preview&&<div className="max-h-52 overflow-auto p-4"><ReactMarkdown skipHtml remarkPlugins={[remarkGfm]}>{objective}</ReactMarkdown></div>}
+        {preview&&<div className="max-h-52 overflow-auto p-4 [overflow-wrap:anywhere]"><ReactMarkdown skipHtml remarkPlugins={[remarkGfm]}>{objective}</ReactMarkdown></div>}
         <div className={cn('relative', preview && 'hidden')}>
-        {liveMarkdown&&!preview?<LiveMarkdownLayer text={objective} textarea={textarea}/>:null}
-        <textarea
-          hidden={preview}
-          style={liveMarkdown&&!preview?LIVE_MARKDOWN_TEXTAREA_STYLE:undefined}
-          id="task-objective"
-          ref={textarea}
-          rows={1}
-          value={objective}
-          maxLength={MAX_OBJECTIVE}
-          placeholder={placeholder}
-          onChange={(event) => { recall.current=-1;setObjective(event.target.value); }}
-          onPaste={e=>{const text=e.clipboardData.getData('text/plain');if(text.length>6000){e.preventDefault();void attachmentDraft.addFiles([markdownDraftFile('paste.md',text)]);}else attachmentDraft.onPaste(e);}}
-          {...mentions.textareaProps}
-          onKeyDown={(event) => {
-            if (mentions.onKeyDown(event)) return;
-            if(event.nativeEvent.isComposing)return;
-            const {selectionStart:start,selectionEnd:end}=event.currentTarget;
-            const mod=event.metaKey||event.ctrlKey;
-            const key=event.key;
-            if(!event.shiftKey&&start===end&&((key==='ArrowUp'&&start===0&&history.current.length)||(key==='ArrowDown'&&end===objective.length&&recall.current>=0))){
-              event.preventDefault();
-              if(recall.current===-1)pending.current=objective;
-              recall.current=Math.min(history.current.length-1,Math.max(-1,recall.current+(key==='ArrowUp'?1:-1)));
-              const value=history.current[recall.current]??pending.current;
-              setObjective(value);
-              const pos=key==='ArrowUp'?0:value.length;
-              requestAnimationFrame(()=>textarea.current?.setSelectionRange(pos,pos));return;
-            }
-            if(key==='Enter'&&!event.shiftKey&&(!modifiedEnter||mod)){
-              event.preventDefault();void submit(undefined,event.altKey,mod&&!modifiedEnter&&newThreadDraft);return;
-            }
-            const change=editMarkdown(objective,start,end,key,mod,event.shiftKey);
-            if(change&&change.text.length<=MAX_OBJECTIVE){
-              event.preventDefault();setObjective(change.text);requestAnimationFrame(()=>textarea.current?.setSelectionRange(change.start,change.end));
-            }
-          }}
-          className={cn(
-            preview?'hidden':'block',
-            'w-full resize-none bg-transparent px-4 pt-3.5 pb-1 text-[15px] leading-relaxed text-foreground outline-none placeholder:text-muted-foreground/60 disabled:cursor-not-allowed',
-            variant === 'hero' ? 'min-h-16' : 'min-h-10',
-          )}
-        />
+          {liveMarkdown && !preview ? <LiveMarkdownLayer text={objective} textarea={textarea} /> : null}
+          <textarea
+            hidden={preview}
+            style={liveMarkdown && !preview ? LIVE_MARKDOWN_TEXTAREA_STYLE : undefined}
+            id="task-objective"
+            ref={textarea}
+            rows={1}
+            value={objective}
+            maxLength={MAX_OBJECTIVE}
+            placeholder={placeholder}
+            onChange={(event) => { recall.current = -1; setObjective(event.target.value); }}
+            onPaste={(event) => {
+              const pasted = event.clipboardData.getData('text/plain');
+              if (pasted.length > 6000) {
+                event.preventDefault();
+                void attachmentDraft.addFiles([markdownDraftFile('paste.md', pasted)]);
+              } else attachmentDraft.onPaste(event);
+            }}
+            {...mentions.textareaProps}
+            onKeyDown={(event) => {
+              if (event.defaultPrevented || event.nativeEvent.isComposing || mentions.onKeyDown(event)) return;
+              const { selectionStart: start, selectionEnd: end } = event.currentTarget;
+              const mod = event.metaKey || event.ctrlKey;
+              const key = event.key;
+              const previous = key === 'ArrowUp' && start === 0 && history.current.length > 0;
+              const next = key === 'ArrowDown' && end === objective.length && recall.current >= 0;
+              if (!mod && !event.altKey && !event.shiftKey && start === end && (previous || next)) {
+                event.preventDefault();
+                if (recall.current === -1) pending.current = objective;
+                recall.current = Math.min(history.current.length - 1, Math.max(-1, recall.current + (previous ? 1 : -1)));
+                const value = history.current[recall.current] ?? pending.current;
+                setObjective(value);
+                const pos = previous ? 0 : value.length;
+                requestAnimationFrame(() => textarea.current?.setSelectionRange(pos, pos));
+                return;
+              }
+              if (key === 'Enter' && !event.shiftKey && (!modifiedEnter || mod)) {
+                event.preventDefault();
+                if (!event.repeat && !submitting) void submit(undefined, event.altKey, mod && !modifiedEnter && newThreadDraft);
+                return;
+              }
+              const change = editMarkdown(objective, start, end, key, mod, event.shiftKey);
+              if (change && change.text.length <= MAX_OBJECTIVE) {
+                event.preventDefault();
+                setObjective(change.text);
+                requestAnimationFrame(() => textarea.current?.setSelectionRange(change.start, change.end));
+              }
+            }}
+            className={cn(composerStyles.input, preview ? 'hidden' : 'block')}
+          />
         </div>
-
-
-        <div className="flex items-end gap-2 px-2.5 pt-1 pb-2.5">
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1" aria-label="Task options">
-          <Tool icon={Archive} label="Stash draft" disabled={submitting||attachmentDraft.busy||(!objective&&!attachmentDraft.attachments.length)} click={()=>swapDraft()}/>
-          {!!stash.length&&<MenuSelect label="Restore saved draft" className="max-w-32" value="" disabled={submitting||attachmentDraft.busy} onChange={v=>{if(v)swapDraft(Number(v));}} options={[{value:'',label:`Drafts (${stash.length})`,mark:<History size={12}/>,disabled:true},...stash.map((d,i)=>({value:String(i),label:d.text.slice(0,70)||d.files[0]?.name||'Saved draft'}))]}/>}
-          {(objective||preview)&&<Tool icon={preview?EyeOff:Eye} label={preview?'Edit prompt':'Preview Markdown'} active={preview} click={()=>setPreview(!preview)}/>}
-          {!shared&&newThreadDraft&&projectId&&!fork&&!planMode&&!sandboxAgent&&!attachmentDraft.attachments.length&&!attachmentDraft.busy&&<CompareModels startCommit={startCommit} agents={availableAgents} projectId={projectId} objective={trimmed} done={()=>{remember(trimmed);setObjective('');}}/>}
-          {trees.length>0&&<MenuSelect disabled={submitting} label="Thread checkout" title={shared?.path??'Create an isolated worktree'} className="max-w-40" value={checkoutId} onChange={selectTree} options={[{value:'',label:'New worktree'},...trees.map(t=>({value:t.id,label:`${t.primary?'Project folder':'Reuse'} · ${t.branch}`,hint:t.path}))]}/>}
-          {!shared&&refs.length>0&&<MenuSelect label="Branch from" title="Start an isolated worktree from this branch" searchable={refs.length>8} className="max-w-36" value={base} onChange={setBase} options={[{value:'',label:'From HEAD'},...refs.map(r=>({value:r.name,label:r.name}))]}/>}
-          {host===null&&<Capture/>}
-          <AttachButton onPick={() => { void attachmentDraft.pick(); }} count={attachmentDraft.attachments.length} disabled={attachmentDraft.busy || submitting} />
-          {host === null ? <DictationButton onText={dictate} onError={setError} disabled={submitting} /> : null}
-          {trimmed !== '' && fork === undefined ? <Tool icon={Link2} label="Copy prompt link" click={copyPromptLink} /> : null}
+        <div className={composerStyles.toolbar}>
+          <div className={composerStyles.options} role="group" aria-label="Task options">
+            <AttachButton onPick={() => { void attachmentDraft.pick(); }} count={attachmentDraft.attachments.length} disabled={attachmentDraft.busy || submitting} />
+            <div className="min-w-0 max-w-full">
+              <MenuSelect
+                label={t('composer.agent')}
+                value={sandboxAgent !== undefined ? `${SANDBOX_AGENT_PREFIX}${sandboxAgent.id}` : chosenAgent?.id ?? ''}
+                onChange={(next) => { setAgentId(next); }}
+                title={planMode ? 'Planner' : task !== null && variant === 'docked' ? 'Agent for the next message' : 'Auto agent'}
+                className="max-w-[min(100%,11rem)]"
+                options={[
+                  ...(planMode
+                    ? (chosenAgent === undefined ? [{ value: '', label: 'No agent available', mark: <SparklesIcon size={13} /> }] : [])
+                    : [{
+                        value: '',
+                        label: task !== null && variant === 'docked' ? 'Same agent' : 'Auto',
+                        mark: task !== null && variant === 'docked' && currentAgentId !== undefined
+                          ? <ProviderAvatar brand={agentBrand(currentAgentId)} label={currentAgentId} size={13} />
+                          : <SparklesIcon size={13} />,
+                      }]),
+                  ...agents.map((agent) => ({
+                    value: agent.id,
+                    label: agent.name,
+                    disabled: !agent.available,
+                    ...(agent.available ? {} : { hint: 'Unavailable' }),
+                    mark: <ProviderAvatar brand={agentBrand(agent.id)} label={agent.name} size={13} />,
+                  })),
+                  ...(newThreadDraft && !planModeSetting ? sandboxAgents.map((agent) => ({
+                    value: `${SANDBOX_AGENT_PREFIX}${agent.id}`,
+                    label: agent.name,
+                    hint: 'Agent with a sandbox',
+                    // The agent's own icon, the same one the Agents list and its chat show.
+                    mark: <AgentAvatar agent={agent} size={16} />,
+                  })) : []),
+                ]}
+              />
+            </div>
+            {sandboxAgent !== undefined ? (
+              <span className="flex h-7 items-center gap-1.5 rounded-full bg-primary/10 px-2.5 text-2xs font-medium text-primary" title={`Runs on ${sandboxAgent.clis.join(' → ')} with its own sandbox`}>
+                <MonitorIcon size={12} />Sandbox
+              </span>
+            ) : null}
+            {sandboxAgent === undefined && effectiveAgent !== undefined ? <ModelEffortPicker agentId={effectiveAgent.id} value={mainChoice} onChange={(choice) => { setAgentChoice(effectiveAgent.id, choice); }} {...(planMode ? { label: 'Planner' } : {})} /> : null}
+            {sandboxAgent === undefined && permission.showInline ? permission.picker : null}
+            {sandboxAgent === undefined && !fork ? <button
+              type="button"
+              onClick={() => { setPlanMode(!planMode); }}
+              aria-pressed={planMode}
+              title="Plan first, then run tasks in parallel"
+              className={cn('flex h-7 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none',
+                planMode ? 'bg-primary/12 text-primary hover:bg-primary/18' : 'text-muted-foreground hover:bg-accent hover:text-foreground')}
+            >
+              <LayersIcon size={13} />
+              Plan
+            </button> : null}
+            {planMode ? (
+              <button
+                type="button"
+                onClick={() => { setSubAgentsOpen((v) => !v); }}
+                aria-expanded={subAgentsOpen}
+                title="Sub-agent models"
+                className={cn('flex h-7 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-xs transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none', subAgentsOpen || customSubAgents > 0 ? 'text-foreground' : 'text-muted-foreground')}
+              >
+                Sub-agents{customSubAgents > 0 ? <span className="rounded-full bg-primary/15 px-1.5 text-3xs font-medium text-primary tabular-nums">{customSubAgents} custom</span> : <span className="text-3xs text-muted-foreground">Auto</span>}
+              </button>
+            ) : null}
+            {preview && <Tool icon={EyeOff} label="Edit prompt" active click={() => { setPreview(false); requestAnimationFrame(() => textarea.current?.focus()); }}>Edit</Tool>}
+            {busy ? (
+              <div role="group" aria-label="How to send while the agent is working" className="mr-1 flex items-center rounded-full border border-border p-0.5">
+                <button type="button" aria-pressed={deliveryMode === 'steer'} title={steerInPlace ? 'Send this into the running turn; the agent adjusts without restarting' : 'Interrupt the current task and run this message next'}
+                  onClick={() => { setDeliveryMode('steer'); }}
+                  className={cn('flex h-6 cursor-pointer items-center gap-1 rounded-full px-2 text-2xs transition-colors focus-visible:outline-2 focus-visible:outline-ring', deliveryMode === 'steer' ? 'bg-warning/20 text-foreground' : 'text-muted-foreground hover:text-foreground')}>
+                  {steerInPlace ? 'Steer' : 'Interrupt'}
+                </button>
+                <button type="button" aria-pressed={deliveryMode === 'queue'} title="Let the current task finish, then run this message"
+                  onClick={() => { setDeliveryMode('queue'); }}
+                  className={cn('flex h-6 cursor-pointer items-center gap-1 rounded-full px-2 text-2xs transition-colors focus-visible:outline-2 focus-visible:outline-ring', deliveryMode === 'queue' ? 'bg-primary/15 text-foreground' : 'text-muted-foreground hover:text-foreground')}>
+                  Queue
+                </button>
+              </div>
+            ) : null}
+            {task !== null && variant === 'docked' ? <ComposerContextMeter task={task} /> : null}
+            {trimmed.length > MAX_OBJECTIVE * 0.9 ? <span className="mr-1 text-3xs text-muted-foreground tabular-nums">{trimmed.length.toLocaleString()} / {MAX_OBJECTIVE.toLocaleString()}</span> : null}
+          </div>
+          <div className={composerStyles.actions}>
+            <ActionPopover label="More prompt options" trigger={<MoreIcon size={15} />}>
+              {sandboxAgent === undefined && !permission.showInline ? <div className="px-1 py-1">{permission.picker}</div> : null}
+              {host===null&&<Capture/>}
+              <Tool icon={Archive} label="Stash draft" disabled={submitting||attachmentDraft.busy||(!objective&&!attachmentDraft.attachments.length)} click={()=>swapDraft()}>Stash</Tool>
+              {!!stash.length&&<MenuSelect label="Restore saved draft" className="w-full" value="" disabled={submitting||attachmentDraft.busy} onChange={v=>{if(v)swapDraft(Number(v));}} options={[{value:'',label:`Drafts (${stash.length})`,mark:<History size={12}/>,disabled:true},...stash.map((d,i)=>({value:String(i),label:d.text.slice(0,70)||d.files[0]?.name||'Saved draft'}))]}/>}
+              {objective && !preview && <Tool icon={Eye} label="Preview Markdown" click={() => { setPreview(true); }}>Preview</Tool>}
+              {!shared&&newThreadDraft&&projectId&&!fork&&!planMode&&!sandboxAgent&&!attachmentDraft.attachments.length&&!attachmentDraft.busy&&<CompareModels startCommit={startCommit} agents={availableAgents} projectId={projectId} objective={trimmed} done={()=>{remember(trimmed);setObjective('');}}/>}
+              {trimmed !== '' && fork === undefined ? <Tool icon={Link2} label="Copy prompt link" click={copyPromptLink}>Copy link</Tool> : null}
+            </ActionPopover>
+            {host === null ? <DictationButton onText={dictate} onError={setError} disabled={submitting} /> : null}
+            {showStop ? (
+              <ComposerAction label="Stop task" title={t('composer.stop')} pending={stopping} onStop={() => { void stop(); }} />
+            ) : (
+              <ComposerAction
+                label={submitting ? 'Sending…' : busy ? deliveryLabel : 'Start task'}
+                title={sendTitle}
+                disabled={!canSubmit}
+                pending={submitting}
+              />
+            )}
+          </div>
+        </div>
+      </div>
+      {task === null && fork === undefined ? (
+        <div className="mt-2 flex min-w-0 flex-wrap items-center gap-1">
           <div className="min-w-0 max-w-full">
             <MenuSelect
               label={t('project.label')}
               value={noProject ? GENERAL_WORKSPACE_ID : project.id}
-              disabled={(task !== null && variant === 'docked') || fork !== undefined}
               onChange={(next) => { if (next) void selectProject(next).catch((err: unknown) => { setError(err instanceof Error ? err.message : 'Could not switch project'); }); }}
               title={project?.rootPath}
-              className="max-w-full sm:max-w-48"
+              className="max-w-[min(100%,12rem)]"
               options={[
                 { value: GENERAL_WORKSPACE_ID, label: t('project.noProject'), mark: <FolderIcon size={13} /> },
                 // The current project stays listed even when archived, so the select can show it.
@@ -664,101 +751,12 @@ export function Composer({ task, autoFocus = false, variant = 'docked', currentA
               ]}
             />
           </div>
-          <div className="min-w-0 max-w-full">
-            <MenuSelect
-              label={t('composer.agent')}
-              value={sandboxAgent !== undefined ? `${SANDBOX_AGENT_PREFIX}${sandboxAgent.id}` : chosenAgent?.id ?? ''}
-              onChange={(next) => { setAgentId(next); }}
-              title={planMode ? 'Planner' : task !== null && variant === 'docked' ? 'Agent for the next message' : 'Auto agent'}
-              className="max-w-full sm:max-w-44"
-              options={[
-                ...(planMode
-                  ? (chosenAgent === undefined ? [{ value: '', label: 'No agent available', mark: <SparklesIcon size={13} /> }] : [])
-                  : [{
-                      value: '',
-                      label: task !== null && variant === 'docked' ? 'Same agent' : 'Auto',
-                      mark: task !== null && variant === 'docked' && currentAgentId !== undefined
-                        ? <ProviderAvatar brand={agentBrand(currentAgentId)} label={currentAgentId} size={13} />
-                        : <SparklesIcon size={13} />,
-                    }]),
-                ...agents.map((agent) => ({
-                  value: agent.id,
-                  label: agent.name,
-                  disabled: !agent.available,
-                  ...(agent.available ? {} : { hint: 'Unavailable' }),
-                  mark: <ProviderAvatar brand={agentBrand(agent.id)} label={agent.name} size={13} />,
-                })),
-                ...(newThreadDraft && !planModeSetting ? sandboxAgents.map((agent) => ({
-                  value: `${SANDBOX_AGENT_PREFIX}${agent.id}`,
-                  label: agent.name,
-                  hint: 'Agent with a sandbox',
-                  // The agent's own icon, the same one the Agents list and its chat show.
-                  mark: <AgentAvatar agent={agent} size={16} />,
-                })) : []),
-              ]}
-            />
-          </div>
-          {sandboxAgent !== undefined ? (
-            <span className="flex h-7 items-center gap-1.5 rounded-full bg-primary/10 px-2.5 text-2xs font-medium text-primary" title={`Runs on ${sandboxAgent.clis.join(' → ')} with its own sandbox`}>
-              <MonitorIcon size={12} />Sandbox
-            </span>
-          ) : null}
-          {sandboxAgent === undefined && effectiveAgent !== undefined ? <ModelEffortPicker agentId={effectiveAgent.id} value={mainChoice} onChange={(choice) => { setAgentChoice(effectiveAgent.id, choice); }} {...(planMode ? { label: 'Planner' } : {})} /> : null}
-          {sandboxAgent === undefined ? <PermissionModePicker threadKey={permissionKey} /> : null}
-          {sandboxAgent === undefined ? <button
-            type="button"
-            onClick={() => { setPlanMode(!planMode); }}
-            aria-pressed={planMode}
-            title="Plan first, then run tasks in parallel"
-            className={cn('flex h-7 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none',
-              planMode ? 'bg-primary/12 text-primary hover:bg-primary/18' : 'text-muted-foreground hover:bg-accent hover:text-foreground')}
-          >
-            <LayersIcon size={13} />
-            Plan
-          </button> : null}
-          {planMode ? (
-            <button
-              type="button"
-              onClick={() => { setSubAgentsOpen((v) => !v); }}
-              aria-expanded={subAgentsOpen}
-              title="Sub-agent models"
-              className={cn('flex h-7 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-xs transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none', subAgentsOpen || customSubAgents > 0 ? 'text-foreground' : 'text-muted-foreground')}
-            >
-              Sub-agents{customSubAgents > 0 ? <span className="rounded-full bg-primary/15 px-1.5 text-3xs font-medium text-primary tabular-nums">{customSubAgents} custom</span> : <span className="text-3xs text-muted-foreground">Auto</span>}
-            </button>
-          ) : null}
-          </div>
-          <div className="flex shrink-0 items-center gap-1">
-          {busy ? (
-            <div role="group" aria-label="How to send while the agent is working" className="mr-1 flex items-center rounded-full border border-border p-0.5">
-              <button type="button" aria-pressed={deliveryMode === 'steer'} title={steerInPlace ? 'Send this into the running turn; the agent adjusts without restarting' : 'Interrupt the current task and run this message next'}
-                onClick={() => { setDeliveryMode('steer'); }}
-                className={cn('flex h-6 cursor-pointer items-center gap-1 rounded-full px-2 text-2xs transition-colors focus-visible:outline-2 focus-visible:outline-ring', deliveryMode === 'steer' ? 'bg-warning/20 text-foreground' : 'text-muted-foreground hover:text-foreground')}>
-                <ArrowUpIcon size={11} /> {steerInPlace ? 'Steer' : 'Interrupt'}
-              </button>
-              <button type="button" aria-pressed={deliveryMode === 'queue'} title="Let the current task finish, then run this message"
-                onClick={() => { setDeliveryMode('queue'); }}
-                className={cn('flex h-6 cursor-pointer items-center gap-1 rounded-full px-2 text-2xs transition-colors focus-visible:outline-2 focus-visible:outline-ring', deliveryMode === 'queue' ? 'bg-primary/15 text-foreground' : 'text-muted-foreground hover:text-foreground')}>
-                <ClockIcon size={11} /> Queue
-              </button>
-            </div>
-          ) : null}
-          {task !== null && variant === 'docked' ? <ComposerContextMeter task={task} /> : null}
-          {trimmed.length > MAX_OBJECTIVE * 0.9 ? <span className="mr-1 text-3xs text-muted-foreground tabular-nums">{trimmed.length.toLocaleString()} / {MAX_OBJECTIVE.toLocaleString()}</span> : null}
-          {showStop ? (
-            <button type="button" onClick={() => { void stop(); }} disabled={stopping} aria-label="Stop task" title={t('composer.stop')} className="flex size-8 cursor-pointer items-center justify-center rounded-full bg-foreground text-background transition-opacity hover:opacity-85 disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
-              {stopping ? <Spinner size={14} /> : <StopIcon size={14} />}
-            </button>
-          ) : (
-            <button type="submit" disabled={!canSubmit} aria-label={submitting ? 'Sending…' : busy ? (deliveryMode === 'steer' ? (steerInPlace ? 'Steer agent' : 'Interrupt and send') : 'Queue message') : 'Start task'} title={(busy?(deliveryMode==='steer'?(steerInPlace?'Steer':'Interrupt and send'):'Queue'):t('composer.send'))+(modifiedEnter?' (⌘ / Ctrl + Enter)':' (Enter)')+(newThreadDraft&&!modifiedEnter?' · ⌘ / Ctrl + Enter to send in background':'')} className="flex size-8 cursor-pointer items-center justify-center rounded-full bg-primary text-primary-foreground transition-[filter,transform,background-color] duration-150 hover:brightness-110 active:scale-90 disabled:cursor-not-allowed disabled:bg-muted disabled:text-muted-foreground/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
-              <ArrowUpIcon size={16} />
-            </button>
-          )}
-          </div>
+          {trees.length>0&&<MenuSelect disabled={submitting} label="Thread checkout" title={shared?.path??'Create an isolated worktree'} className="max-w-40" value={checkoutId} onChange={selectTree} options={[{value:'',label:'New worktree'},...trees.map(t=>({value:t.id,label:`${t.primary?'Project folder':'Reuse'} · ${t.branch}`,hint:t.path}))]}/>}
+          {!shared&&refs.length>0&&<MenuSelect label="Branch from" title="Start an isolated worktree from this branch" searchable={refs.length>8} className="max-w-36" value={base} onChange={setBase} options={[{value:'',label:'From HEAD'},...refs.map(r=>({value:r.name,label:r.name}))]}/>}
         </div>
-      </div>
-      {notice !== null ? <p role="status" className="composer-glass mt-2 w-fit rounded-lg px-2.5 py-1 text-xs text-muted-foreground">{notice}</p> : null}
-      {error !== null ? <p role="alert" className="composer-glass mt-2 w-fit rounded-lg px-2.5 py-1 text-xs text-destructive-foreground">{error}</p> : null}
+      ) : null}
+      {notice !== null ? <p role="status" className="composer-glass mt-2 w-fit max-w-full rounded-lg [overflow-wrap:anywhere] px-2.5 py-1 text-xs text-muted-foreground">{notice}</p> : null}
+      {error !== null ? <p role="alert" className="composer-glass mt-2 w-fit max-w-full rounded-lg [overflow-wrap:anywhere] px-2.5 py-1 text-xs text-destructive-foreground">{error}</p> : null}
     </form>
   );
 }

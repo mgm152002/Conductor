@@ -2,7 +2,7 @@ import {ProjectActions} from './ProjectActions';
 import type {ProjectAction} from '../../stores/preferences';
 import {useRef} from 'react';
 import { lazy,Suspense,useEffect,useState,type ReactNode } from 'react';
-import { AppWindow,PanelTopClose,Files,GitPullRequest,GitBranch,Globe,MessagesSquare,Minimize2,Maximize2,SquareTerminal,Network,X,Search,Info,TextQuote,ChevronUp,ChevronDown,Copy } from 'lucide-react';
+import { Files,GitPullRequest,GitBranch,Globe,MessagesSquare,Minimize2,Maximize2,PanelBottom,SquareMenu,SquareTerminal,Users,X,Search,TextQuote,ChevronUp,ChevronDown } from 'lucide-react';
 import type { Task } from '@shared/domain';
 import { useHostContextStore } from '../../stores/host-context-store';
 import { useUiStore } from '../../stores';
@@ -30,10 +30,9 @@ const Terminal=lazy(()=>import('./Terminal'));
 const Browser=lazy(()=>import('./Browser'));
 const Reviews=lazy(()=>import('./Reviews'));
 const SubagentsPanel=lazy(()=>import('./SubagentsPanel'));
-const tabs={subagents:[Network,'Subagents'],reviews:[GitPullRequest,'Reviews'],files:[Files,'Files'],git:[GitBranch,'Git'],browser:[Globe,'Browser'],side:[MessagesSquare,'Threads']} as const;
+const tabs={subagents:[Users,'Subagents'],reviews:[GitPullRequest,'Reviews'],files:[Files,'Files'],git:[GitBranch,'Git'],browser:[Globe,'Browser'],side:[MessagesSquare,'Threads']} as const;
 type Tab=keyof typeof tabs;
-export function Desk({task,turns,children,header,details}:{task:Task;turns:Task[];children:ReactNode;header:ReactNode;details:ReactNode}){
-  const detached=window.conductor.desk?.detached;
+export function Desk({task,turns,children,header,details}:{task:Task;turns:Task[];children:ReactNode;header:(tools:ReactNode,panels:ReactNode)=>ReactNode;details:ReactNode}){
   const local=useHostContextStore(s=>s.active===null);
   const [tab,setTab]=useState<Tab|null>(null);
   const [mounted,mount]=useState(new Set<Tab>());
@@ -256,22 +255,34 @@ export function Desk({task,turns,children,header,details}:{task:Task;turns:Task[
   const expand=(which:'right'|'bottom')=><Tool label={max?'Restore size':'Maximize'} icon={max?Minimize2:Maximize2} click={()=>maximize(max?null:which)}/>;
   const panel=tab!==null;
   const TabIcon=tab?tabs[tab][0]:null;
+  const tools = <>
+    {(Object.keys(tabs) as Tab[]).filter(key => local || key === 'side').map(key => (
+      <Tool key={key} icon={tabs[key][0]} label={tabs[key][1]} active={tab === key} click={() => toggle(key)}>
+        {tabs[key][1]}
+        {key === 'subagents' && subagentCount > 0 && (
+          <span className={cn('ml-auto text-xs tabular-nums', subagentAttention ? 'text-warning' : subagentRunning && 'text-info')}>
+            {subagentCount}
+          </span>
+        )}
+      </Tool>
+    ))}
+    <hr className="my-1 border-border" />
+    <Tool icon={Search} label="Find in conversation" active={find} click={()=>showFind(!find)}>Find in conversation</Tool>
+    {local && <ProjectActions project={task.workspaceId} inline />}
+  </>;
+  const panels = <>
+    {quote&&<Tool icon={TextQuote} label="Quote selection" click={()=>{insertContext(quote);setQuote('');}}>Quote</Tool>}
+    <Tool icon={SquareMenu} label="Thread details card" active={showDetails && !changes} click={()=>{
+      if(changes)useUiStore.getState().setDetailsOpen(false);
+      usePreferences.setState({showDetails:changes || !showDetails});
+    }}/>
+    {local&&<Tool icon={PanelBottom} label="Terminal" active={terminal} click={()=>{showTerminal(!terminal);maximize(null);}}/>}
+  </>;
   return <div className="flex h-full min-h-0 flex-col">
-    {header}
-    <div className="desk-bar">
-      <Tool icon={Search} label="Find in conversation" active={find} click={()=>showFind(!find)}/>
-      <Tool icon={Copy} label="Copy thread reference" click={()=>void navigator.clipboard.writeText('conductor://thread/'+taskId)}/>
-      {local&&<Tool icon={detached?PanelTopClose:AppWindow} label={detached?'Return to main window':'Open thread in new window'} click={()=>void window.conductor.desk.window(taskId).catch(e=>useUiStore.getState().setNotice(String(e)))}/>}
+    {header(tools, panels)}
+    {find&&<div className="desk-bar">
       {minimap&&turns.length>1&&<MenuSelect label="Jump to message" className="max-w-36" value="" onChange={v=>{if(v)document.getElementById('turn-'+v)?.scrollIntoView({block:'start'});}} options={[{value:'',label:`${turns.length} turns`,disabled:true},...turns.map((t,i)=>({value:t.id,label:`${i+1}. ${t.objective.slice(0,85)}`}))]}/>}
-      {quote&&<Tool icon={TextQuote} label="Quote selection" click={()=>{insertContext(quote);setQuote('');}}>Quote</Tool>}
-      <span className="flex-1"/>
-      <Tool icon={Info} label="Thread details card" active={showDetails} click={()=>usePreferences.setState({showDetails:!showDetails})}/>
-      {local&&<ProjectActions project={task.workspaceId} launch={action=>void launch(action)}/>}
-      {local&&<Tool icon={SquareTerminal} label="Terminal" active={terminal} click={()=>{showTerminal(!terminal);maximize(null);}}/>}
-      <span className="mx-0.5 h-4 w-px shrink-0 bg-border/80" aria-hidden="true"/>
-      {(Object.keys(tabs) as Tab[]).filter(t=>local||t==='side').map(t=><Tool key={t} label={tabs[t][1]} icon={tabs[t][0]} active={tab===t} click={()=>toggle(t)}>{tabs[t][1]}{t==='subagents'&&subagentCount>0?<span className={cn('ml-0.5 inline-flex items-center gap-1 rounded-full px-1.5 py-px text-[10px] font-semibold leading-tight tabular-nums',subagentAttention>0?'bg-amber-500/15 text-amber-600 dark:text-amber-300':subagentRunning?'bg-sky-500/12 text-sky-600 dark:text-sky-300':'bg-muted text-muted-foreground')}>{subagentRunning&&subagentAttention===0?<span className="size-1.5 animate-pulse rounded-full bg-sky-500 dark:bg-sky-400" aria-hidden="true" />:null}{subagentCount}</span>:null}</Tool>)}
-    </div>
-    {find&&<div className="desk-bar"><input ref={findInputRef} autoFocus className="flex-1" placeholder="Find in thread…" value={query} onChange={e=>search(e.target.value)} onKeyDown={e=>{if(e.key==='Escape')showFind(false);if(e.key==='Enter')step(e.shiftKey?-1:1);}}/>
+      <input ref={findInputRef} autoFocus className="flex-1" placeholder="Find in thread…" value={query} onChange={e=>search(e.target.value)} onKeyDown={e=>{if(e.key==='Escape')showFind(false);if(e.key==='Enter')step(e.shiftKey?-1:1);}}/>
       <span className="px-1 text-[11px] tabular-nums text-muted-foreground">{matches.length?position+1:0} / {matches.length}</span>
       <Tool label="Previous result" icon={ChevronUp} click={()=>step(-1)}/><Tool label="Next result" icon={ChevronDown} click={()=>step(1)}/><Tool label="Close search" icon={X} click={()=>showFind(false)}/></div>}
     <div className="relative flex min-h-0 flex-1">

@@ -18,7 +18,7 @@ export function allowedProfiles(ceiling: PermissionProfile): PermissionProfile[]
   return ORDER.slice(0, ORDER.indexOf(ceiling) + 1);
 }
 
-export function PermissionModePicker({ threadKey }: { threadKey: string }): React.JSX.Element | null {
+export function usePermissionModePicker(threadKey: string) {
   const [ceiling, setCeiling] = useState<PermissionProfile | null>(null);
   const mode = usePermissionModeStore((s) => s.modes[threadKey]);
   const setMode = usePermissionModeStore((s) => s.set);
@@ -29,12 +29,14 @@ export function PermissionModePicker({ threadKey }: { threadKey: string }): Reac
     window.addEventListener('focus', load);
     return () => { alive = false; window.removeEventListener('focus', load); };
   }, []);
-  if (ceiling === null) return null;
+  if (ceiling === null) return { picker: null, showInline: false };
   const allowed = allowedProfiles(ceiling);
   // A choice above a lowered ceiling shows (and runs) as the ceiling.
   const value = mode !== undefined && allowed.includes(mode) ? mode : '';
-  return (
+  const effective = value || ceiling;
+  const picker = (
     <MenuSelect
+      className={effective === 'trusted_automation' ? 'bg-warning/10 text-amber-700 dark:text-amber-300' : undefined}
       label="Permission mode for this thread"
       title="What agents may do in this thread without asking. Settings → Execution sets the most it can be."
       value={value}
@@ -45,4 +47,6 @@ export function PermissionModePicker({ threadKey }: { threadKey: string }): Reac
       ]}
     />
   );
+  // Elevated access must stay visible, even when inherited from Settings.
+  return { picker, showInline: effective !== 'assisted_execution' || value !== '' };
 }

@@ -9,6 +9,7 @@ import {
   type PermissionSubject,
 } from '../domain/permission-service';
 import { Registry } from '../registry/registry';
+import { rowToTask, TASK_SELECT, type TaskRow } from './task-rows';
 import { TaskStateMachine } from './state-machine';
 import type { TaskCanceller, CancelTaskResult } from './cancellation';
 import {
@@ -754,14 +755,7 @@ export class Orchestrator {
   listActive(): Task[] {
     const placeholders = ACTIVE_STATES.map(() => '?').join(', ');
     const rows = this.store.db
-      .prepare(
-        `SELECT id, workspace_id, objective, acceptance_criteria, state,
-                context_refs, recommended_next_action,
-                last_verified_checkpoint_id, thread_id, parent_task_id, title, pr_number, pr_url, pr_state, created_at, updated_at
-         FROM tasks
-         WHERE state IN (${placeholders})
-         ORDER BY created_at DESC, rowid DESC`,
-      )
+      .prepare(`${TASK_SELECT} WHERE state IN (${placeholders}) ORDER BY created_at DESC, rowid DESC`)
       .all(...ACTIVE_STATES) as TaskRow[];
     return rows.map(rowToTask);
   }
@@ -783,50 +777,4 @@ function mergeStepInput(base: unknown, input: unknown): unknown {
   const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
   if (!isObject(input) || !isObject(base)) return input;
   return { ...base, ...input };
-}
-
-// ---- Row mapping (listActive reads tasks directly for the IN (...) filter) ----
-
-interface TaskRow {
-  id: string;
-  workspace_id: string;
-  objective: string;
-  acceptance_criteria: string;
-  state: TaskState;
-  context_refs: string;
-  recommended_next_action: string | null;
-  last_verified_checkpoint_id: string | null;
-  thread_id?: string | null;
-  parent_task_id?: string | null;
-  title?: string | null;
-  pr_number?: number | null;
-  pr_url?: string | null;
-  pr_state?: string | null;
-  created_at: string;
-  updated_at: string;
-}
-
-function rowToTask(row: TaskRow): Task {
-  return {
-    id: row.id,
-    workspaceId: row.workspace_id,
-    objective: row.objective,
-    acceptanceCriteria: JSON.parse(row.acceptance_criteria) as string[],
-    state: row.state,
-    contextRefs: JSON.parse(row.context_refs) as string[],
-    ...(row.recommended_next_action !== null
-      ? { recommendedNextAction: row.recommended_next_action }
-      : {}),
-    ...(row.last_verified_checkpoint_id !== null
-      ? { lastVerifiedCheckpointId: row.last_verified_checkpoint_id }
-      : {}),
-    ...(row.thread_id ? { threadId: row.thread_id } : {}),
-    ...(row.parent_task_id ? { parentTaskId: row.parent_task_id } : {}),
-    ...(row.title ? { title: row.title } : {}),
-    ...(row.pr_number ? { prNumber: row.pr_number } : {}),
-    ...(row.pr_url ? { prUrl: row.pr_url } : {}),
-    ...(row.pr_state === 'open' || row.pr_state === 'closed' || row.pr_state === 'merged' ? { prState: row.pr_state } : {}),
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-  };
 }

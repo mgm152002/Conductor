@@ -1,5 +1,6 @@
-import { forwardRef, useEffect, useId, useRef, type ButtonHTMLAttributes, type ReactNode } from 'react';
+import { forwardRef, useId, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { useModalFocus } from '../../hooks/useModalFocus';
 import { cn } from '../../lib/cn';
 import { XIcon } from './icons';
 
@@ -28,7 +29,7 @@ const VARIANTS: Record<Variant, string> = {
 };
 
 const SIZES: Record<Size, string> = {
-  xs: "h-6 gap-1 px-[calc(--spacing(2)-1px)] text-xs [&_svg:not([class*='size-'])]:size-3.5",
+  xs: "h-6 gap-1.5 px-[calc(--spacing(2)-1px)] text-xs [&_svg:not([class*='size-'])]:size-3.5",
   sm: "h-7 gap-1.5 px-[calc(--spacing(2.5)-1px)] [&_svg:not([class*='size-'])]:size-4",
   md: "h-8 px-[calc(--spacing(3)-1px)] [&_svg:not([class*='size-'])]:size-4",
   icon: "size-8 [&_svg:not([class*='size-'])]:size-4",
@@ -64,14 +65,14 @@ export function Kbd({ children }: { children: ReactNode }): React.JSX.Element {
   return <kbd data-slot="kbd" className="pointer-events-none inline-flex h-5 min-w-5 select-none items-center justify-center gap-1 rounded bg-foreground/[0.07] px-1 font-sans text-xs font-medium text-muted-foreground">{children}</kbd>;
 }
 
-export function Alert({ children, tone = 'destructive', action }: { children: ReactNode; tone?: 'destructive' | 'warning' | 'info'; action?: ReactNode }): React.JSX.Element {
+export function Alert({ children, tone = 'destructive', action, className }: { children: ReactNode; tone?: 'destructive' | 'warning' | 'info'; action?: ReactNode; className?: string }): React.JSX.Element {
   const tones = {
     destructive: 'border-destructive/25 bg-destructive/6 text-destructive-foreground',
     warning: 'border-warning/25 bg-warning/6 text-warning',
     info: 'border-info/25 bg-info/6 text-info',
   } as const;
   return (
-    <div role={tone === 'info' ? 'status' : 'alert'} className={cn('flex items-start justify-between gap-3 rounded-lg border px-3 py-2 text-xs', tones[tone])}>
+    <div role={tone === 'info' ? 'status' : 'alert'} className={cn('flex items-start justify-between gap-3 rounded-lg border px-3 py-2 text-xs', tones[tone], className)}>
       <div className="min-w-0 flex-1 break-words">{children}</div>
       {action}
     </div>
@@ -103,38 +104,10 @@ export function Dialog({ open, onClose, title, description, children, footer, wi
   width?: string;
 }): React.JSX.Element | null {
   const titleId = useId();
-  const panel = useRef<HTMLDivElement>(null);
-  // Callers pass an inline onClose, so its identity changes on every render
-  // (e.g. each keystroke in a dialog field). Keep the latest in a ref: if the
-  // effect below re-ran on those renders, its cleanup would restore focus to
-  // the element focused before the dialog and typing would lose focus after
-  // one character.
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-  useEffect(() => {
-    if (!open) return;
-    const previous = document.activeElement as HTMLElement | null;
-    // Prefer a text field, so dialogs with inputs open ready to type.
-    const focusable = panel.current?.querySelector<HTMLElement>('input:not([type="file"]):not([type="hidden"]), textarea, select')
-      ?? panel.current?.querySelector<HTMLElement>('button:not([data-dialog-close])');
-    (focusable ?? panel.current)?.focus();
-    const onKey = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') { event.preventDefault(); onCloseRef.current(); }
-      if (event.key === 'Tab' && panel.current) {
-        const items = [...panel.current.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])')];
-        if (items.length === 0) return;
-        const first = items[0]!;
-        const last = items[items.length - 1]!;
-        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
-        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
-      }
-    };
-    document.addEventListener('keydown', onKey);
-    return () => { document.removeEventListener('keydown', onKey); previous?.focus?.(); };
-  }, [open ]);
+  const panel = useModalFocus(open, onClose, true);
   if (!open) return null;
   const dialog = (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div className="app-no-drag fixed inset-0 z-50 flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-black/40" onClick={onClose} aria-hidden="true" />
       <div ref={panel} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} className={cn('animate-pop-in relative z-10 flex max-h-[88vh] w-full flex-col rounded-xl border border-border bg-surface-raised p-4 text-foreground shadow-pop outline-none', width)}>
         <div className="mb-3 flex shrink-0 items-start justify-between gap-4">
@@ -145,7 +118,7 @@ export function Dialog({ open, onClose, title, description, children, footer, wi
           <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label="Close" data-dialog-close><XIcon size={14} /></Button>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">{children}</div>
-        {footer !== undefined ? <div className="mt-4 flex shrink-0 justify-end gap-2">{footer}</div> : null}
+        {footer !== undefined ? <div className="mt-4 flex shrink-0 flex-wrap justify-end gap-2">{footer}</div> : null}
       </div>
     </div>
   );
