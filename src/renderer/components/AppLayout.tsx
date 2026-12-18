@@ -145,13 +145,15 @@ export function AppLayout(): React.JSX.Element {
             </div>
           ) : null}
           {errors.length > 0 || notice !== null ? (
-            <div className="absolute top-3 right-4 left-4 z-30 mx-auto flex max-w-(--chat-max) flex-col gap-2">
-              {notice !== null ? <Alert tone="warning" action={<Button size="xs" variant="ghost" onClick={() => { setNotice(null); }}>Dismiss</Button>}>{notice}</Alert> : null}
-              {errors.length > 0 ? (
-              <Alert action={<Button size="xs" variant="ghost" onClick={retry}>Retry loading</Button>}>
-                <ul>{errors.map((error) => <li key={error}>{error}</li>)}</ul>
-              </Alert>
-              ) : null}
+            <div className="pointer-events-none fixed inset-x-0 top-[calc(var(--header-height)+2.5rem)] z-40 flex justify-end px-4 sm:px-6">
+              <div className="pointer-events-auto flex w-full max-w-md flex-col gap-2">
+                {notice !== null ? <Alert tone="warning" className="bg-surface-raised shadow-pop backdrop-blur-sm" action={<Button size="xs" variant="ghost" onClick={() => { setNotice(null); }}>Dismiss</Button>}>{notice}</Alert> : null}
+                {errors.length > 0 ? (
+                <Alert className="bg-surface-raised shadow-pop backdrop-blur-sm" action={<Button size="xs" variant="ghost" onClick={retry}>Retry loading</Button>}>
+                  <ul>{errors.map((error) => <li key={error}>{error}</li>)}</ul>
+                </Alert>
+                ) : null}
+              </div>
             </div>
           ) : null}
           <div className="min-h-0 flex-1">

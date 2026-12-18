@@ -65,14 +65,14 @@ export function Kbd({ children }: { children: ReactNode }): React.JSX.Element {
   return <kbd data-slot="kbd" className="pointer-events-none inline-flex h-5 min-w-5 select-none items-center justify-center gap-1 rounded bg-foreground/[0.07] px-1 font-sans text-xs font-medium text-muted-foreground">{children}</kbd>;
 }
 
-export function Alert({ children, tone = 'destructive', action }: { children: ReactNode; tone?: 'destructive' | 'warning' | 'info'; action?: ReactNode }): React.JSX.Element {
+export function Alert({ children, tone = 'destructive', action, className }: { children: ReactNode; tone?: 'destructive' | 'warning' | 'info'; action?: ReactNode; className?: string }): React.JSX.Element {
   const tones = {
     destructive: 'border-destructive/25 bg-destructive/6 text-destructive-foreground',
     warning: 'border-warning/25 bg-warning/6 text-warning',
     info: 'border-info/25 bg-info/6 text-info',
   } as const;
   return (
-    <div role={tone === 'info' ? 'status' : 'alert'} className={cn('flex items-start justify-between gap-3 rounded-lg border px-3 py-2 text-xs', tones[tone])}>
+    <div role={tone === 'info' ? 'status' : 'alert'} className={cn('flex items-start justify-between gap-3 rounded-lg border px-3 py-2 text-xs', tones[tone], className)}>
       <div className="min-w-0 flex-1 break-words">{children}</div>
       {action}
     </div>
