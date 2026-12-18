@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  applyRawJsonToDraft, buildWorkflowSaveInput, draftFingerprint, draftToPortableJson,
+  applyRawJsonToDraft, buildWorkflowSaveInput, createExampleDraft, draftFingerprint, draftToPortableJson,
 } from '../../src/renderer/components/workflows/workflow-draft';
 
 const release = {
@@ -49,5 +49,15 @@ describe('workflow editor', () => {
     draft.inputSchemaJson = 'null';
     draft.steps[0]!.timeoutMs = '-5';
     expect(() => buildWorkflowSaveInput(draft)).toThrow(/timeout/i);
+  });
+
+  it('creates a complete example pipeline with a dependency and approval gate', () => {
+    const draft = createExampleDraft();
+    expect(draft.name).toBe('Release review');
+    expect(draft.steps.map((step) => step.id)).toEqual(['research', 'review']);
+    expect(draft.steps[1]).toMatchObject({ dependsOn: ['research'], requiresApproval: true });
+    expect(draft.requiredContext).toEqual(['CHANGELOG.md']);
+    expect(draft.validationCriteria).toHaveLength(1);
+    expect(() => buildWorkflowSaveInput(draft)).not.toThrow();
   });
 });

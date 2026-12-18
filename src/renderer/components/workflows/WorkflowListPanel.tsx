@@ -14,6 +14,7 @@ export interface WorkflowListPanelProps {
   onQueryChange: (query: string) => void;
   onSelect: (workflow: DagWorkflow) => void;
   onCreate: () => void;
+  onCreateExample: () => void;
   onRefresh: () => void;
 }
 
@@ -27,6 +28,7 @@ export function WorkflowListPanel({
   onQueryChange,
   onSelect,
   onCreate,
+  onCreateExample,
   onRefresh,
 }: WorkflowListPanelProps): React.JSX.Element {
   return (
@@ -102,10 +104,16 @@ export function WorkflowListPanel({
             title="No workflows yet"
             description="Define reusable multi-step pipelines with dependencies and approval gates."
           >
-            <Button variant="primary" size="xs" onClick={onCreate} disabled={busy}>
-              <PlusIcon size={12} />
-              Create workflow
-            </Button>
+            <div className="flex flex-wrap justify-center gap-2">
+              <Button variant="primary" size="xs" onClick={onCreateExample} disabled={busy}>
+                <WorkflowIcon size={12} />
+                Use example
+              </Button>
+              <Button variant="outline" size="xs" onClick={onCreate} disabled={busy}>
+                <PlusIcon size={12} />
+                Start blank
+              </Button>
+            </div>
           </EmptyState>
         ) : visible.length === 0 ? (
           <div className="flex flex-col items-center gap-2 px-3 py-6 text-center">

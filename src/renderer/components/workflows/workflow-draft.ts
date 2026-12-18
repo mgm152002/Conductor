@@ -147,6 +147,30 @@ export function createStarterDraft(): WorkflowDraft {
   };
 }
 
+/** A complete example that demonstrates dependencies, approval, and validation. */
+export function createExampleDraft(): WorkflowDraft {
+  const research = createEmptyStep(1, 'objective.fulfill', []);
+  research.id = 'research';
+  research.description = 'Collect the latest release notes and summarize the changes.';
+  research.requiresApproval = false;
+  const review = createEmptyStep(2, 'objective.fulfill', ['research']);
+  review.id = 'review';
+  review.description = 'Review the summary, call out risks, and recommend next steps.';
+  review.requiresApproval = true;
+  return {
+    name: 'Release review',
+    steps: [research, review],
+    triggers: [{ uid: nextUid('trigger'), kind: 'manual', configJson: '' }],
+    requiredContext: ['CHANGELOG.md'],
+    validationCriteria: [{ id: 'summary', description: 'The final review includes a concise summary and risks.' }],
+    errorRecoveryKind: 'abort',
+    compensateWith: '',
+    inputSchemaJson: prettyJson({ type: 'object', properties: { release: { type: 'string' } } }),
+    outputSchemaJson: prettyJson({ type: 'object', properties: { summary: { type: 'string' } } }),
+    memoryUpdates: [],
+  };
+}
+
 function stepToDraft(step: WorkflowStep): StepDraft {
   return {
     uid: nextUid('step'),

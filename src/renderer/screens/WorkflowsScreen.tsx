@@ -13,7 +13,7 @@ import { message } from '../components/automation/fields';
 import { DelegateToCloudButton } from '../components/phone/DelegateToCloudButton';
 import { MenuSelect } from '../components/ui/MenuSelect';
 import { Alert, Badge, Button, Dialog } from '../components/ui/primitives';
-import { CheckIcon, ClockIcon, ExternalLinkIcon, HistoryIcon, PlayIcon, PlusIcon, WorkflowIcon } from '../components/ui/icons';
+import { CheckIcon, ClockIcon, ExternalLinkIcon, GitBranchIcon, HistoryIcon, ListChecksIcon, PlayIcon, PlusIcon, WorkflowIcon } from '../components/ui/icons';
 import { FlowEditor } from '../components/agents/FlowEditor';
 import { FlowHistory } from '../components/agents/FlowHistory';
 import { describeCron } from '../lib/flow-schedule';
@@ -24,6 +24,7 @@ import { WorkflowRunHistoryTab } from '../components/workflows/WorkflowRunHistor
 import { WorkflowVersionsTab } from '../components/workflows/WorkflowVersionsTab';
 import {
   buildWorkflowSaveInput,
+  createExampleDraft,
   createStarterDraft,
   draftFingerprint,
   summarizeTriggers,
@@ -36,6 +37,7 @@ type WorkflowsView =
   | { kind: 'flow'; id: string | 'new' }
   | { kind: 'flow-history' }
   | { kind: 'pipeline' };
+type AutomationSection = 'flows' | 'pipelines';
 
 const TABS: ReadonlyArray<{ id: EditorTab; label: string }> = [
   { id: 'steps', label: 'Steps' },
@@ -49,6 +51,7 @@ export function WorkflowsScreen(): React.JSX.Element {
   const [flows, setFlows] = useState<AgentFlow[]>([]);
   const [sandboxAgents, setSandboxAgents] = useState<SandboxAgent[]>([]);
   const [view, setView] = useState<WorkflowsView>({ kind: 'pipeline' });
+  const [section, setSection] = useState<AutomationSection>('pipelines');
   const [deletingFlow, setDeletingFlow] = useState<AgentFlow | null>(null);
   const lastFlowRef = useRef<string | undefined>(undefined);
   const [items, setItems] = useState<DagWorkflow[]>([]);
@@ -84,6 +87,7 @@ export function WorkflowsScreen(): React.JSX.Element {
   const openWorkflow = (workflow: DagWorkflow): void => {
     if (view.kind === 'pipeline' && workflow.workflowId === selected?.workflowId && workflow.version === selected.version) return;
     changeDraft(() => {
+      setSection('pipelines');
       setView({ kind: 'pipeline' });
       void perform(() => loadWorkflow(workflow));
     });
@@ -91,6 +95,7 @@ export function WorkflowsScreen(): React.JSX.Element {
   const openFlow = (id: string | 'new'): void => {
     changeDraft(() => {
       userInteractedRef.current = true;
+      setSection('flows');
       if (id !== 'new') lastFlowRef.current = id;
       setView({ kind: 'flow', id });
     });
@@ -98,6 +103,7 @@ export function WorkflowsScreen(): React.JSX.Element {
   const openFlowHistory = (): void => {
     changeDraft(() => {
       userInteractedRef.current = true;
+      setSection('flows');
       setView({ kind: 'flow-history' });
     });
   };
@@ -169,11 +175,13 @@ export function WorkflowsScreen(): React.JSX.Element {
         if (!userInteractedRef.current) {
           if (flowList.length > 0) {
             lastFlowRef.current = flowList[0]!.id;
+            setSection('flows');
             setView({ kind: 'flow', id: flowList[0]!.id });
           } else if (list[0]) {
             setView({ kind: 'pipeline' });
             await loadWorkflow(list[0]);
           } else {
+            setSection('flows');
             setView({ kind: 'flow', id: 'new' });
           }
         }
@@ -207,6 +215,7 @@ export function WorkflowsScreen(): React.JSX.Element {
   const startNewWorkflow = (): void => {
     userInteractedRef.current = true;
     loadSeqRef.current += 1;
+    setSection('pipelines');
     setView({ kind: 'pipeline' });
     const starter = createStarterDraft();
     setSelected(null);
@@ -217,6 +226,24 @@ export function WorkflowsScreen(): React.JSX.Element {
     setActiveTab('steps');
     setError('');
     setNotice('');
+    setTestReport(null);
+    setTaskId('');
+  };
+
+  const startExampleWorkflow = (): void => {
+    userInteractedRef.current = true;
+    loadSeqRef.current += 1;
+    const example = createExampleDraft();
+    setSection('pipelines');
+    setView({ kind: 'pipeline' });
+    setSelected(null);
+    setVersions([]);
+    setHistory([]);
+    setDraft(example);
+    setBaseline(draftFingerprint(createStarterDraft()));
+    setActiveTab('steps');
+    setError('');
+    setNotice('Example pipeline loaded. Review it, then save to create your first version.');
     setTestReport(null);
     setTaskId('');
   };
@@ -272,6 +299,34 @@ export function WorkflowsScreen(): React.JSX.Element {
   const sidebarContent = (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
       <div className="px-2 pt-2 pb-1">
+        <div role="tablist" aria-label="Automation types" className="seg-control w-full">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={section === 'flows'}
+            tabIndex={section === 'flows' ? 0 : -1}
+            className="seg-item min-w-0 flex-1 text-xs"
+            data-active={section === 'flows'}
+            onClick={() => openFlow(flows[0]?.id ?? 'new')}
+          >
+            <GitBranchIcon size={12} />
+            Flows
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={section === 'pipelines'}
+            tabIndex={section === 'pipelines' ? 0 : -1}
+            className="seg-item min-w-0 flex-1 text-xs"
+            data-active={section === 'pipelines'}
+            onClick={() => { if (items[0]) openWorkflow(items[0]); else startNewWorkflow(); }}
+          >
+            <ListChecksIcon size={12} />
+            Pipelines
+          </button>
+        </div>
+      </div>
+      {section === 'flows' ? <div className="px-2 pb-1">
         <div className="mb-1 flex items-center gap-1">
           <button
             type="button"
@@ -322,9 +377,9 @@ export function WorkflowsScreen(): React.JSX.Element {
             })}
           </ul>
         )}
-      </div>
+      </div> : null}
 
-      <div className="mt-1 flex min-h-0 flex-1 flex-col border-t border-sidebar-border/70">
+      {section === 'pipelines' ? <div className="mt-1 flex min-h-0 flex-1 flex-col border-t border-sidebar-border/70">
         <WorkflowListPanel
           items={items}
           visible={visibleItems}
@@ -338,13 +393,14 @@ export function WorkflowsScreen(): React.JSX.Element {
             openWorkflow(workflow);
           }}
           onCreate={() => changeDraft(startNewWorkflow)}
+          onCreateExample={() => changeDraft(startExampleWorkflow)}
           onRefresh={() => {
             void perform(async () => {
               await refresh();
             });
           }}
         />
-      </div>
+      </div> : null}
     </div>
   );
 
@@ -438,7 +494,7 @@ export function WorkflowsScreen(): React.JSX.Element {
 
   return (
     <ScreenScaffold
-      title="Workflows"
+      title="Pipelines"
       screen="workflows"
       layout="wide"
       icon={<WorkflowIcon size={16} />}
