@@ -16,8 +16,8 @@
 </div>
 
 <p align="center">
-  <img src="site/screenshots/work-cloud-thread.png" alt="Atlas demo. Codex and Claude Code fix duplicate payments in parallel. OpenCode verifies the changes in a second wave." width="100%" />
-  <br><em>Atlas checkout demo in Conductor. The project and test results are simulated.</em>
+  <img src="site/screenshots/work.webp" alt="Work thread showing keyboard navigation changes, passing tests, and Git controls." width="100%" />
+  <br><em>Conductor in light mode. The screenshots use sample projects and data.</em>
 </p>
 
 **Conductor** is an open-source, local-first macOS desktop application with one-click Cloud delegation that orchestrates **Codex CLI**, **Claude Code**, **OpenCode**, **Antigravity CLI**, and **Kiro CLI** from a single interface. Run parallel engineering waves on your Mac, delegate individual threads, browser sandboxes, or scheduled flows to your own Linux/macOS Cloud VMs with shared Mem0 + Qdrant memory, and review every diff before it lands.
@@ -46,27 +46,43 @@
 
 Describe a task once. Conductor breaks it into dependency-aware waves, assigns each step to the right CLI and model inside an isolated Git worktree, and hands off automatically if a provider hits rate limits. Toggle any thread between **Local** and **Cloud** without switching out of your desktop UI — project files sync over SSH and updated diffs pull back automatically on completion.
 
-### Sandboxed Browser Agents & Cloud Fleet Control
+### Mini Apps
+
+Ask an agent to build a local dashboard or tracker. Switch between Preview, Code, and Data to see how changes affect the app.
 
 <p align="center">
-  <img src="site/screenshots/agents-cloud-sandboxes.png" alt="Atlas demo. QA Runner reports 24 simulated browser tests and delivers a PDF with receipts and screenshots." width="100%" />
+  <img src="site/screenshots/mini-apps.webp" alt="Product analytics dashboard showing visitor trends, revenue, acquisition channels, and recent orders." width="100%" />
 </p>
+
+### Sandboxed Browser Agents & Cloud Fleet Control
 
 Give specialized agents their own [AIO Sandbox](https://github.com/agent-infra/sandbox) container with Chromium, shell, and persistent volumes. Monitor running containers and Docker memory across both your Mac and every Cloud host in the sidebar, with one-click **Watch** (live noVNC browser), **Clear logins**, and **Stop** controls. PDFs, resumes, and other generated files mirror directly into local storage so you can preview and download them immediately.
 
 ### Scheduled Flows with Human-in-the-Loop Replies
 
 <p align="center">
-  <img src="site/screenshots/flows-editor.png" alt="Atlas demo. The weekday checkout release flow gathers QA results, release notes, and rollback steps before asking for approval." width="100%" />
+  <img src="site/screenshots/flows.webp" alt="Launch checklist flow showing a web researcher and a QA tester completing connected steps." width="100%" />
 </p>
 
-Chain sandboxed agents into visual DAG pipelines that run on demand or on a schedule. Insert a **Wait for reply** step to email or Slack you a summary and resume automatically when you answer — or delegate the entire flow to a headless Cloud VM so it runs 24/7 while your laptop sleeps.
+Chain sandboxed agents into visual flows that run on demand or on a schedule. Insert a **Wait for reply** step to email or Slack you a summary and resume automatically when you answer — or delegate the entire flow to a headless Cloud VM so it runs 24/7 while your laptop sleeps.
 
-### One-Click SSH Cloud Hosts & Remote CLI Auth
+### Pipelines
+
+Define dependencies between steps, require approval before a release, and revisit saved versions or previous runs.
 
 <p align="center">
-  <img src="site/screenshots/remote-hosts-settings.png" alt="Atlas demo. Conductor is connected to a Linux QA host, with a Mac Studio and separate release and analytics hosts available." width="100%" />
+  <img src="site/screenshots/pipelines.webp" alt="Release review pipeline with three steps, an approval gate, and two saved versions." width="100%" />
 </p>
+
+### Shared MCP Servers
+
+Open **Connections → MCP servers** to see which agent CLIs have each server installed. Sync selected tools manually or enable automatic sync.
+
+<p align="center">
+  <img src="site/screenshots/mcp.webp" alt="GitHub and Atlassian MCP server installation status across five agent CLIs." width="100%" />
+</p>
+
+### One-Click SSH Cloud Hosts & Remote CLI Auth
 
 Open **Settings → Connections → Remote hosts**, enter any Linux or macOS SSH target, and click **Deploy**. Conductor provisions Docker, `bubblewrap` + unprivileged user namespaces, Node 22, Mem0 + Qdrant, ngrok, and your selected agent CLIs automatically. Sign into remote CLIs directly from your local browser via automatic SSH localhost callback forwarding, then click **Link Shared Memory** or **Sync local MCPs** in one click.
 

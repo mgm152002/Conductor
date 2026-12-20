@@ -52,15 +52,15 @@ header, footer { justify-content: space-between; padding-block: 27px; }
 .brand { gap: 9px; font-size: 1.38rem; font-weight: 650; letter-spacing: -.055em; }
 nav { gap: clamp(22px, 2.8vw, 44px); font-size: .92rem; font-weight: 500; }
 .external { width: fit-content; gap: 5px; }
-.external svg, [role=tab] svg {
-  width: 1em;
+.external svg {
+  width: .85em;
   fill: none;
   stroke: currentColor;
   stroke-width: 1.65;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-.external svg { width: .85em; }
+
 
 .intro {
   position: relative;
@@ -125,10 +125,10 @@ h1 { font-size: clamp(4rem, 7.8vw, 8rem); line-height: 1; }
   grid-row: 1;
   position: relative;
   width: 100%;
-  aspect-ratio: 124 / 67;
+  aspect-ratio: 124 / 72;
   border-radius: clamp(9px, 1.25vw, 17px);
   overflow: hidden;
-  background: #0a0a0a;
+  background: white;
   box-shadow: 0 0 0 1px #0c132726, 0 0 0 7px #adbce43b, 0 20px 62px -18px #15244350, 0 6px 14px #13172b14;
   cursor: zoom-in;
 }
@@ -164,7 +164,6 @@ h1 { font-size: clamp(4rem, 7.8vw, 8rem); line-height: 1; }
   font-size: .92rem;
   font-weight: 540;
 }
-[role=tab] svg { width: 18px; }
 [role=tab]:hover { color: var(--blue); }
 [aria-selected=true] {
   background: white;
@@ -195,7 +194,19 @@ dialog button {
   font-size: 1.5rem;
 }
 
-.agents, .setup { padding-block: clamp(80px, 9vw, 148px); }
+.features {
+  display: grid;
+  grid-template-columns: 4fr 6fr;
+  gap: 9%;
+  border-bottom: 1px solid var(--line);
+}
+.features dl { margin: 0; }
+.features dt { font-size: 1.15rem; font-weight: 600; }
+.features dd { margin: 6px 0 0; color: var(--muted); text-wrap: pretty; }
+.features dd + dt { margin-top: 26px; }
+.features code { color: var(--blue); }
+
+.features, .agents, .setup { padding-block: clamp(80px, 9vw, 148px); }
 .agents { text-align: center; }
 .agents p { margin: 18px auto 0; max-width: 490px; text-wrap: balance; }
 .agents ul { list-style: none; justify-content: center; gap: 26px 4vw; flex-wrap: wrap; padding: 0; margin-top: 48px; }
@@ -243,7 +254,7 @@ footer .brand { font-size: 1.12rem; }
   .brand { font-size: 1.18rem; gap: 6px; }
   .brand img { width: 28px; height: 28px; }
   nav { gap: 18px; font-size: .85rem; }
-  header a[href="#product"], header a[href="#agents"] { display: none; }
+  header a[href="#product"], header a[href="#features"], header a[href="#agents"] { display: none; }
   h1 { font-size: clamp(3.9rem, 13vw, 5rem); max-width: 5.2em; margin-inline: auto; line-height: .98; }
   .intro p { max-width: 340px; font-size: 1rem; margin-top: 20px; }
   .actions { gap: 8px; margin-top: 25px; }
@@ -252,16 +263,14 @@ footer .brand { font-size: 1.12rem; }
   #product { margin-top: 88px; }
   #product::before { height: 248px; transform: translateY(-63%); }
   .tour { width: 91%; }
-  /* Frame each active pane on phones. The dialog retains the full window. */
-  .screen { aspect-ratio: 1.55; box-shadow: 0 0 0 4px #adbce43b, 0 12px 38px -12px #15244354; }
-  .screen img { position: absolute; top: -13%; left: 0; height: 152%; object-position: 46% center; }
-  #sandboxes img { height: 136%; object-position: 77% center; }
-  #flows img { height: 158%; object-position: 44% center; }
-  #cloud img { height: 115%; object-position: 86% center; }
+  .screen { aspect-ratio: 1.4; box-shadow: 0 0 0 4px #adbce43b, 0 12px 38px -12px #15244354; }
+  .screen img { position: absolute; inset: 0; object-position: right center; }
+  #flows img { object-position: center; }
   .screen::after { right: 7px; bottom: 7px; width: 28px; height: 28px; }
   .tabs { margin-top: 28px; gap: 0; padding: 4px; }
-  [role=tab] { font-size: .84rem; min-height: 40px; padding-inline: 12px; }
-  [role=tab] svg { display: none; }
+  [role=tab] { font-size: clamp(.7rem, 3.3vw, .84rem); min-height: 40px; padding-inline: 1.8vw; white-space: nowrap; }
+  .features { display: block; }
+  .features h2 { margin-bottom: 28px; }
   [role=tabpanel] p { font-size: .9rem; min-height: 4.65em; }
   .agents { padding-top: 60px; }
   .agents ul { margin-top: 32px; gap: 22px 26px; }
@@ -274,6 +283,6 @@ footer .brand { font-size: 1.12rem; }
   nav { gap: 12px; }
   .intro { padding-inline: 8px; }
   .button { padding-inline: 10px; font-size: .8rem; }
-  [role=tab] { padding-inline: 8px; font-size: .8rem; }
+  [role=tab] { padding-inline: 1.4vw; }
   footer .brand { font-size: 0; }
 }
