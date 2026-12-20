@@ -1,8 +1,10 @@
 import { useMemo } from 'react';
 import {
+  DEFAULT_BATCH_SIZE,
   DEFAULT_DELAY_MINUTES,
   DEFAULT_MAX_ROUNDS,
   DEFAULT_REPLY_HOURS,
+  DEFAULT_WATCH_INTERVAL_MINUTES,
   type FlowEdge,
   type FlowNode,
   type FlowNodeStatus,
@@ -14,7 +16,9 @@ import { AgentAvatar } from '../ui/AgentAvatar';
 import { Button } from '../ui/primitives';
 import {
   ClockIcon,
+  EyeIcon,
   ForkIcon,
+  LayersIcon,
   ListChecksIcon,
   MailIcon,
   MessageIcon,
@@ -30,6 +34,8 @@ export const REVIEW_STEP_ID = '__review__';
 export const CONDITION_STEP_ID = '__condition__';
 export const DELAY_STEP_ID = '__delay__';
 export const NOTIFY_STEP_ID = '__notify__';
+export const WATCH_STEP_ID = '__watch__';
+export const BATCH_STEP_ID = '__batch__';
 export const NODE_W = 244;
 export const NODE_H = 96;
 
@@ -58,6 +64,17 @@ const edgePath = (from: { x: number; y: number }, to: { x: number; y: number }):
   const bend = Math.max(44, Math.abs(to.x - from.x) / 2);
   return `M ${from.x} ${from.y} C ${from.x + bend} ${from.y}, ${to.x - bend} ${to.y}, ${to.x} ${to.y}`;
 };
+
+function shortWatchUrl(url: string): string {
+  let label = url;
+  try {
+    const { host, pathname } = new URL(url);
+    label = host === '' ? url : host + pathname.replace(/\/$/, '');
+  } catch {
+    // Keep the draft visible while the URL is being edited.
+  }
+  return label.length > 34 ? `${label.slice(0, 31)}...` : label;
+}
 
 interface FlowCanvasProps {
   canvasRef: React.RefObject<HTMLDivElement | null>;
@@ -249,12 +266,16 @@ export function FlowCanvas({
               const isCondition = item.kind === 'condition';
               const isDelay = item.kind === 'delay';
               const isNotify = item.kind === 'notify';
-              const isBuiltIn = isReply || isReview || isCondition || isDelay || isNotify;
+              const isWatch = item.kind === 'watch';
+              const isBatch = item.kind === 'batch';
+              const isBuiltIn = isReply || isReview || isCondition || isDelay || isNotify || isWatch || isBatch;
               const agent = isBuiltIn ? undefined : agentById.get(item.agentId);
               const status = statusOf(item.id);
               const isSelected = selected?.kind === 'node' && selected.id === item.id;
               const delayMins = item.waitMinutes ?? DEFAULT_DELAY_MINUTES;
               const delayText = delayMins >= 60 && delayMins % 60 === 0 ? `${delayMins / 60} h` : `${delayMins} min`;
+              const watchUrl = item.watchUrl?.trim();
+              const batchSize = item.batchSize ?? DEFAULT_BATCH_SIZE;
               const title = isReview
                 ? 'Review my reply'
                 : isReply
@@ -265,7 +286,11 @@ export function FlowCanvas({
                       ? `Wait ${delayText}`
                       : isNotify
                         ? 'Send notification'
-                        : agent?.name ?? 'Missing agent';
+                        : isWatch
+                          ? (item.watchEnabled === false ? 'Watch URL (paused)' : 'Watch URL')
+                          : isBatch
+                            ? 'Batch loader'
+                            : agent?.name ?? 'Missing agent';
               const subtitle = isReview
                 ? `Approve continues; send-back re-runs (up to ${item.maxRounds ?? DEFAULT_MAX_ROUNDS} rounds)`
                 : isReply
@@ -276,9 +301,13 @@ export function FlowCanvas({
                       ? `Pauses the flow for ${delayText} before continuing`
                       : isNotify
                         ? (item.prompt.trim() || item.subject?.trim() || 'Sends previous step output via Email or Slack')
-                        : item.prompt.trim() === ''
-                          ? 'Add instructions for this step'
-                          : item.prompt;
+                        : isWatch
+                          ? (watchUrl ? `${shortWatchUrl(watchUrl)} · every ${item.watchIntervalMinutes ?? DEFAULT_WATCH_INTERVAL_MINUTES}m` : 'Pin a URL or GitHub repo to watch')
+                          : isBatch
+                            ? `Runs ${batchSize} ${batchSize === 1 ? 'item' : 'items'} per batch · ${item.batchMode ?? 'auto'}`
+                            : item.prompt.trim() === ''
+                              ? 'Add instructions for this step'
+                              : item.prompt;
 
               return (
                 <div
@@ -296,14 +325,16 @@ export function FlowCanvas({
                   )}
                   style={{ left: item.x, top: item.y, width: NODE_W, height: NODE_H }}
                 >
-                  <span
-                    data-handle
-                    title="Receives work from previous steps"
-                    className={cn(
-                      'absolute top-1/2 -left-[5px] size-2.5 -translate-y-1/2 rounded-full border bg-background transition-colors',
-                      isSelected ? 'border-foreground/50' : 'border-border-strong group-hover/node:border-muted-foreground',
-                    )}
-                  />
+                  {!isWatch ? (
+                    <span
+                      data-handle
+                      title="Receives work from previous steps"
+                      className={cn(
+                        'absolute top-1/2 -left-[5px] size-2.5 -translate-y-1/2 rounded-full border bg-background transition-colors',
+                        isSelected ? 'border-foreground/50' : 'border-border-strong group-hover/node:border-muted-foreground',
+                      )}
+                    />
+                  ) : null}
                   <span
                     data-handle
                     role="button"
@@ -338,6 +369,10 @@ export function FlowCanvas({
                     ) : isNotify ? (
                       <span className="grid size-5 shrink-0 place-items-center rounded-md bg-accent text-muted-foreground">
                         <MessageIcon size={12} />
+                      </span>
+                    ) : isWatch || isBatch ? (
+                      <span className="grid size-5 shrink-0 place-items-center rounded-md bg-accent text-muted-foreground">
+                        {isWatch ? <EyeIcon size={12} /> : <LayersIcon size={12} />}
                       </span>
                     ) : agent !== undefined ? (
                       <AgentAvatar agent={agent} size={20} />
@@ -472,6 +507,8 @@ export function FlowCanvas({
               label: agent.name,
               mark: <AgentAvatar agent={agent} size={16} />,
             })),
+            { value: WATCH_STEP_ID, label: 'Watch URL / GitHub', hint: 'Trigger when new items appear', mark: <EyeIcon size={13} /> },
+            { value: BATCH_STEP_ID, label: 'Batch loader', hint: 'Loop downstream in small batches', mark: <LayersIcon size={13} /> },
             { value: CONDITION_STEP_ID, label: 'Branch on output', hint: 'Route by keyword or regex', mark: <ForkIcon size={13} /> },
             { value: DELAY_STEP_ID, label: 'Wait / Delay', hint: 'Pause before next step', mark: <ClockIcon size={13} /> },
             { value: NOTIFY_STEP_ID, label: 'Send notification', hint: 'Email or Slack message', mark: <MessageIcon size={13} /> },

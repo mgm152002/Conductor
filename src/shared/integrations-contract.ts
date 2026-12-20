@@ -4,7 +4,7 @@ import type { McpMarketplaceEntry } from './mcp-marketplace';
 import type { CliMcpOverview, CliMcpSyncReport } from './cli-mcp';
 import { AttachmentIdsSchema } from './attachments';
 import { AGENT_ICON_PATTERN, MAX_AGENT_ICON_CHARS, type AgentGroup, type AgentGroupMessage, type SandboxAgent, type SandboxStatus } from './sandbox-agents';
-import { FlowInputSchema, type AgentFlow, type FlowInput, type FlowRun } from './agent-flows';
+import { FlowInputSchema, type AgentFlow, type FlowInput, type FlowRun, type FlowWatcherState } from './agent-flows';
 import type { AgentModelCatalog } from './agent-models';
 import type { AutoExecuteRule, ImprovementProposal, PerformanceBaseline, Suggestion } from './domain';
 import type { WorkingStyleConfig, WorkingStyleProposalView, WorkingStyleSkillView, WriterRunResult } from './working-style';
@@ -88,6 +88,8 @@ export const INTEGRATION_SCHEMAS = {
   'flows.stop': z.object({ runId: uuid }),
   'flows.history': z.void(),
   'flows.draft': z.object({ description: z.string().trim().min(3).max(4000) }),
+  'flows.watcherStates': z.object({ flowId: uuid }),
+  'flows.checkWatcher': z.object({ flowId: uuid, nodeId: z.string().trim().min(1).max(64) }),
   'mail.status': z.void(),
   'mail.connect': z.object({ apiKey: z.string().trim().min(8).max(200), owner: z.string().trim().min(3).max(200) }),
   'mail.disconnect': z.void(),
@@ -266,6 +268,10 @@ export interface IntegrationsBridge {
     history(): Promise<Array<FlowRun & { flowName: string; labels: Record<string, string> }>>;
     /** A flow written from a description (not saved). */
     draft(description: string): Promise<Omit<FlowInput, 'id'>>;
+    /** Live polling state for watcher steps in this flow. */
+    watcherStates(flowId: string): Promise<FlowWatcherState[]>;
+    /** Trigger an immediate poll of a pinned watcher step. */
+    checkWatcher(flowId: string, nodeId: string): Promise<{ status: 'unchanged' | 'baseline' | 'changed' | 'error'; summary: string; runId?: string }>;
   };
   mail: {
     status(): Promise<{ configured: boolean; inbox?: string; owner?: string; listening: boolean }>;

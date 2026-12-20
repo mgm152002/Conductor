@@ -47,7 +47,82 @@ export const INTERNSHIP_TEMPLATE: FlowTemplate = {
   },
 };
 
-export const FLOW_TEMPLATES: FlowTemplate[] = [INTERNSHIP_TEMPLATE];
+export const WATCH_BATCH_INTERNSHIP_TEMPLATE: FlowTemplate = {
+  id: 'watch-simplify-batch-internships',
+  title: 'Watch Simplify & batch apply',
+  summary: 'Pin a watcher on Simplify GitHub, scrape newly added postings, loop through them in small batches so LLMs stay focused, tailor resumes, and apply.',
+  roles: [
+    { role: 'scraper', label: 'Scrapes new postings', hint: /scrap|search|find|research|browse/i },
+    { role: 'tailor', label: 'Tailors resumes', hint: /resume|cv|tailor|writer/i },
+    { role: 'applier', label: 'Applies', hint: /appl|submit|form/i },
+  ],
+  build(agents) {
+    const nodes: FlowNode[] = [
+      {
+        id: 'watch',
+        kind: 'watch',
+        agentId: '',
+        watchUrl: SIMPLIFY,
+        watchMode: 'github',
+        watchIntervalMinutes: 15,
+        watchEnabled: true,
+        prompt: '',
+        x: 60,
+        y: 60,
+      },
+      {
+        id: 'scrape',
+        kind: 'agent',
+        agentId: agents.scraper,
+        x: 362,
+        y: 60,
+        prompt: `The watcher detected new changes on ${SIMPLIFY}. Inspect the watcher's diff (and open ${SIMPLIFY} if needed) to extract ONLY the newly added internship postings that match my criteria.\n\nWhat I want:\n{{input}}\n\nOpen each matching posting to confirm it is still open. Return ONLY a JSON array (inside a \`\`\`json block) of matching postings where each object has: company, role, location, applyUrl, and requirementsSummary. If no new postings match, return [].`,
+      },
+      {
+        id: 'batch',
+        kind: 'batch',
+        agentId: '',
+        batchSize: 3,
+        batchMode: 'auto',
+        maxBatches: 20,
+        onBatchError: 'continue',
+        prompt: '',
+        x: 664,
+        y: 60,
+      },
+      {
+        id: 'tailor',
+        kind: 'agent',
+        agentId: agents.tailor,
+        x: 966,
+        y: 60,
+        prompt: `You are given ONE small batch of job postings from the batch loader. Process ONLY the postings in this batch:\n1. Check Google Drive ("Applications / <any date> / <Company> - <Role>") to reuse an existing tailored resume PDF if present; otherwise tailor my base resume for each posting in this batch, export via save_to_mac, upload to Google Drive, and get a shareable link.\n2. Reply with a numbered list of ONLY this batch's postings, each with company, role, location, applyUrl, and "Resume: <Drive link>".`,
+      },
+      {
+        id: 'apply',
+        kind: 'agent',
+        agentId: agents.applier,
+        x: 1268,
+        y: 60,
+        prompt: `For each posting in this batch (from the tailoring step above): open the apply link, fill in the application using my saved details and the tailored resume from its Drive link, and submit. Skip only for explicit hard eligibility disqualifiers, CAPTCHA, or required questions only I can answer. Summarize what was submitted, skipped, or failed for this batch.`,
+      },
+    ];
+    return {
+      name: 'Watch Simplify & batch apply',
+      input: INTERNSHIP_INPUT,
+      nodes,
+      edges: [
+        { from: 'watch', to: 'scrape' },
+        { from: 'scrape', to: 'batch' },
+        { from: 'batch', to: 'tailor' },
+        { from: 'tailor', to: 'apply' },
+      ],
+      schedule: null,
+    };
+  },
+};
+
+export const FLOW_TEMPLATES: FlowTemplate[] = [INTERNSHIP_TEMPLATE, WATCH_BATCH_INTERNSHIP_TEMPLATE];
 
 /** The agent whose name best fits a role; any agent when none does. */
 export function pickAgent(role: { hint: RegExp }, agents: ReadonlyArray<{ id: string; name: string; description?: string }>): string | undefined {

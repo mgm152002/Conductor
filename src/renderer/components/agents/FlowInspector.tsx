@@ -1,15 +1,22 @@
 import { useState } from 'react';
 import {
+  DEFAULT_BATCH_SIZE,
   DEFAULT_DELAY_MINUTES,
+  DEFAULT_MAX_BATCHES,
   DEFAULT_MAX_ROUNDS,
   DEFAULT_REPLY_HOURS,
+  DEFAULT_WATCH_INTERVAL_MINUTES,
   type AgentFlow,
+  type FlowBatchErrorPolicy,
+  type FlowBatchMode,
   type FlowBranch,
   type FlowEdge,
   type FlowNode,
   type FlowNodeStatus,
   type FlowRun,
   type FlowSchedule,
+  type FlowWatcherState,
+  type FlowWatchMode,
 } from '@shared/agent-flows';
 import type { SandboxAgent } from '@shared/sandbox-agents';
 import type { AgentOption } from '@shared/integrations-contract';
@@ -22,10 +29,14 @@ import {
   ArrowRightIcon,
   ChevronDownIcon,
   ClockIcon,
+  EyeIcon,
   ForkIcon,
+  LayersIcon,
   ListChecksIcon,
   MailIcon,
   MessageIcon,
+  RotateIcon,
+  Spinner,
   TrashIcon,
   XIcon,
 } from '../ui/icons';
@@ -37,16 +48,12 @@ import { MailPanel } from './MailPanel';
 import { SlackPanel } from './SlackPanel';
 import { RunMarkdown } from './RunMarkdown';
 import { FLOW_STATUS_DOT, FLOW_STATUS_TEXT, type FlowSelection } from './FlowCanvas';
+import { flowStepLabel, latestAttempt } from '../../lib/flow-run-progress';
 
 const ROW_BUTTON =
   'flex h-8 w-full min-w-0 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] font-normal text-foreground/85 transition-colors hover:bg-black/[0.035] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring dark:hover:bg-white/[0.08]';
 
 const FIELD_LABEL = 'text-2xs font-medium text-muted-foreground';
-
-/** A saved step's most recent attempt in a run (a rewind re-runs steps as fresh copies). */
-export function latestAttempt(run: FlowRun | undefined, stepId: string): FlowRun['nodes'][number] | undefined {
-  return run?.nodes.filter((item) => item.stepId === stepId).at(-1);
-}
 
 function InspectorSection({
   title,
@@ -279,6 +286,7 @@ function ChannelsSection({
 function StepOutput({ run, nodeId }: { run: FlowRun | undefined; nodeId: string }): React.JSX.Element | null {
   const state = latestAttempt(run, nodeId);
   if (state === undefined) return null;
+  const revision = run?.nodes.filter((item) => item.stepId === nodeId && item.batchIndex === state.batchIndex).indexOf(state) ?? 0;
   return (
     <div className="flex flex-col gap-2">
       {state.status === 'running' && state.taskId !== null ? <ScopedPendingApprovals taskId={state.taskId} /> : null}
@@ -286,8 +294,9 @@ function StepOutput({ run, nodeId }: { run: FlowRun | undefined; nodeId: string 
         <p className="flex items-center gap-1.5 text-2xs text-muted-foreground">
           <span aria-hidden="true" className={cn('size-1.5 rounded-full', FLOW_STATUS_DOT[state.status])} />
           <span>
-            Last run · {FLOW_STATUS_TEXT[state.status]}
-            {state.attempt > 1 ? ` · revision ${state.attempt - 1}` : ''}
+            {run?.status === 'running' ? 'Current run' : 'Last run'} · {FLOW_STATUS_TEXT[state.status]}
+            {state.batchIndex !== undefined && state.batchTotal !== undefined ? ` · batch ${state.batchIndex}/${state.batchTotal}` : ''}
+            {revision > 0 ? ` · revision ${revision}` : ''}
           </span>
         </p>
         {state.note !== '' ? <p className="mt-1.5 text-xs text-destructive-foreground">{state.note}</p> : null}
@@ -296,6 +305,65 @@ function StepOutput({ run, nodeId }: { run: FlowRun | undefined; nodeId: string 
             <RunMarkdown text={state.output} />
           </div>
         ) : null}
+      </div>
+    </div>
+  );
+}
+
+type WatcherCheck = { status: string; summary: string; runId?: string };
+
+function WatcherStatus({
+  nodeId,
+  state,
+  canCheck,
+  onCheck,
+}: {
+  nodeId: string;
+  state: FlowWatcherState | undefined;
+  canCheck: boolean;
+  onCheck: FlowInspectorProps['onCheckWatcher'];
+}): React.JSX.Element {
+  const [checking, setChecking] = useState(false);
+  const [result, setResult] = useState<WatcherCheck>();
+
+  async function check(): Promise<void> {
+    if (!canCheck || onCheck === undefined) return;
+    setChecking(true);
+    setResult(undefined);
+    try {
+      setResult(await onCheck(nodeId));
+    } catch (err) {
+      setResult({ status: 'error', summary: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-2 rounded-xl border border-border/70 bg-background/60 p-3 text-2xs text-muted-foreground">
+      <div className="flex items-center justify-between gap-2">
+        <span>{state?.hasBaseline ? 'Baseline saved' : 'No baseline yet'}</span>
+        <Button
+          size="xs"
+          variant="outline"
+          disabled={!canCheck || onCheck === undefined || checking}
+          onClick={() => {
+            void check();
+          }}
+        >
+          {checking ? <Spinner size={11} /> : <RotateIcon size={11} />}
+          Check now
+        </Button>
+      </div>
+      <dl className="grid grid-cols-[1fr_auto] gap-1">
+        <dt>Last checked</dt>
+        <dd>{state?.lastCheckedAt ? relativeTime(state.lastCheckedAt) : 'Never'}</dd>
+        <dt>Last changed</dt>
+        <dd>{state?.lastChangedAt ? relativeTime(state.lastChangedAt) : 'Never'}</dd>
+      </dl>
+      {state?.lastError ? <p className="break-words text-destructive-foreground">{state.lastError}</p> : null}
+      <div role="status" className={cn('empty:hidden break-words', result?.status === 'error' && 'text-destructive-foreground')}>
+        {result?.summary}
       </div>
     </div>
   );
@@ -311,6 +379,10 @@ export interface FlowInspectorProps {
   agentById: Map<string, SandboxAgent>;
   clis: AgentOption[];
   runs: FlowRun[];
+  currentRun: FlowRun | undefined;
+  dirty?: boolean;
+  watcherStates?: FlowWatcherState[];
+  onCheckWatcher?: (nodeId: string) => Promise<WatcherCheck | undefined>;
   selected: FlowSelection;
   mailReady: boolean;
   slackReady: boolean;
@@ -339,6 +411,10 @@ export function FlowInspector({
   agentById,
   clis,
   runs,
+  currentRun,
+  dirty = false,
+  watcherStates,
+  onCheckWatcher,
   selected,
   mailReady,
   slackReady,
@@ -356,7 +432,6 @@ export function FlowInspector({
   onMailChange,
   onSlackChange,
 }: FlowInspectorProps): React.JSX.Element {
-  const latest = runs[0];
   const node = selected?.kind === 'node' ? nodes.find((item) => item.id === selected.id) : undefined;
   const selectedEdge = selected?.kind === 'edge' ? edges[selected.index] : undefined;
   const edgeSource = selectedEdge === undefined ? undefined : nodes.find((item) => item.id === selectedEdge.from);
@@ -371,28 +446,16 @@ export function FlowInspector({
           .map((edge) => nodes.find((item) => item.id === edge.from))
           .filter((item): item is FlowNode => item !== undefined);
 
-  const stepLabel = (item: FlowNode): string =>
-    item.kind === 'review'
-      ? 'Review my reply'
-      : item.kind === 'reply'
-        ? 'Wait for your reply'
-        : item.kind === 'condition'
-          ? 'Branch on output'
-          : item.kind === 'delay'
-            ? 'Wait / Delay'
-            : item.kind === 'notify'
-              ? 'Send notification'
-              : agentById.get(item.agentId)?.name ?? 'Missing agent';
+  const stepLabel = (item: FlowNode): string => flowStepLabel(item, agentById);
 
   const nodeAgent =
-    node !== undefined &&
-    node.kind !== 'reply' &&
-    node.kind !== 'review' &&
-    node.kind !== 'condition' &&
-    node.kind !== 'delay' &&
-    node.kind !== 'notify'
+    node !== undefined && (node.kind === undefined || node.kind === 'agent')
       ? agentById.get(node.agentId)
       : undefined;
+  const watcherState = node?.kind === 'watch' && flow !== null
+    ? watcherStates?.find((state) => state.nodeId === node.id && state.url === node.watchUrl?.trim())
+    : undefined;
+  const canCheckWatcher = flow !== null && !dirty && Boolean(node?.watchUrl?.trim());
 
   return (
     <aside
@@ -426,6 +489,10 @@ export function FlowInspector({
                 <span className="grid size-5 shrink-0 place-items-center rounded-md bg-accent text-muted-foreground">
                   <MessageIcon size={12} />
                 </span>
+              ) : node.kind === 'watch' || node.kind === 'batch' ? (
+                <span className="grid size-5 shrink-0 place-items-center rounded-md bg-accent text-muted-foreground">
+                  {node.kind === 'watch' ? <EyeIcon size={12} /> : <LayersIcon size={12} />}
+                </span>
               ) : nodeAgent !== undefined ? (
                 <AgentAvatar agent={nodeAgent} size={20} />
               ) : null}
@@ -442,7 +509,204 @@ export function FlowInspector({
             </div>
 
             <section aria-label="Step" className="flex flex-col gap-3 px-3.5 py-3">
-              {node.kind === 'condition' ? (
+              {node.kind === 'watch' ? (
+                <>
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    Pin a GitHub repo, job board, webpage, or JSON feed. Conductor polls the URL and runs this flow with newly added items.
+                  </p>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className={FIELD_LABEL}>Active</span>
+                    <Switch
+                      label="Watcher active"
+                      checked={node.watchEnabled !== false}
+                      onChange={(watchEnabled) => {
+                        onPatchNode(node.id, { watchEnabled });
+                      }}
+                    />
+                  </div>
+                  <label className="flex flex-col gap-1.5">
+                    <span className={FIELD_LABEL}>URL</span>
+                    <input
+                      type="url"
+                      className={inputClassName}
+                      value={node.watchUrl ?? ''}
+                      placeholder="https://github.com/SimplifyJobs/Summer2027-Internships"
+                      onChange={(e) => {
+                        onPatchNode(node.id, { watchUrl: e.target.value });
+                      }}
+                    />
+                  </label>
+                  <div className="flex flex-col gap-1.5">
+                    <span className={FIELD_LABEL}>Mode</span>
+                    <MenuSelect
+                      variant="box"
+                      label="Watch mode"
+                      value={node.watchMode ?? 'auto'}
+                      onChange={(value) => {
+                        onPatchNode(node.id, { watchMode: value as FlowWatchMode });
+                      }}
+                      options={[
+                        { value: 'auto', label: 'Auto-detect' },
+                        { value: 'github', label: 'GitHub repo / file' },
+                        { value: 'webpage', label: 'Web page diff' },
+                        { value: 'json', label: 'JSON feed' },
+                      ]}
+                    />
+                  </div>
+                  <label className="flex flex-col gap-1.5">
+                    <span className={FIELD_LABEL}>Poll interval (minutes)</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={60 * 24}
+                      className={cn(inputClassName, 'tabular-nums')}
+                      value={node.watchIntervalMinutes ?? DEFAULT_WATCH_INTERVAL_MINUTES}
+                      onChange={(e) => {
+                        const minutes = Math.max(1, Math.min(60 * 24, Math.round(Number(e.target.value) || DEFAULT_WATCH_INTERVAL_MINUTES)));
+                        onPatchNode(node.id, { watchIntervalMinutes: minutes });
+                      }}
+                    />
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[
+                      { label: '5m', minutes: 5 },
+                      { label: '15m', minutes: 15 },
+                      { label: '30m', minutes: 30 },
+                      { label: '1h', minutes: 60 },
+                      { label: '6h', minutes: 360 },
+                    ].map((preset) => (
+                      <Button
+                        key={preset.minutes}
+                        size="xs"
+                        variant={(node.watchIntervalMinutes ?? DEFAULT_WATCH_INTERVAL_MINUTES) === preset.minutes ? 'primary' : 'outline'}
+                        onClick={() => {
+                          onPatchNode(node.id, { watchIntervalMinutes: preset.minutes });
+                        }}
+                      >
+                        {preset.label}
+                      </Button>
+                    ))}
+                  </div>
+                  <label className="flex flex-col gap-1.5">
+                    <span className={FIELD_LABEL}>Change filter</span>
+                    <input
+                      className={cn(inputClassName, 'font-mono text-xs')}
+                      value={node.watchFilter ?? ''}
+                      placeholder="e.g. intern|backend (regex, optional)"
+                      onChange={(e) => {
+                        onPatchNode(node.id, { watchFilter: e.target.value });
+                      }}
+                    />
+                  </label>
+                  {watcherState !== undefined || canCheckWatcher ? (
+                    <WatcherStatus
+                      key={`${flow?.id}:${node.id}:${node.watchUrl?.trim()}`}
+                      nodeId={node.id}
+                      state={watcherState}
+                      canCheck={canCheckWatcher}
+                      onCheck={onCheckWatcher}
+                    />
+                  ) : null}
+                </>
+              ) : node.kind === 'batch' ? (
+                <>
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    Splits the upstream agent’s output into small batches. Downstream steps run one batch at a time so each model handles fewer items.
+                  </p>
+                  <label className="flex flex-col gap-1.5">
+                    <span className={FIELD_LABEL}>Batch size</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={50}
+                      className={cn(inputClassName, 'tabular-nums')}
+                      value={node.batchSize ?? DEFAULT_BATCH_SIZE}
+                      onChange={(e) => {
+                        const batchSize = Math.max(1, Math.min(50, Math.round(Number(e.target.value) || DEFAULT_BATCH_SIZE)));
+                        onPatchNode(node.id, { batchSize });
+                      }}
+                    />
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[1, 3, 5, 10].map((batchSize) => (
+                      <Button
+                        key={batchSize}
+                        size="xs"
+                        variant={(node.batchSize ?? DEFAULT_BATCH_SIZE) === batchSize ? 'primary' : 'outline'}
+                        onClick={() => {
+                          onPatchNode(node.id, { batchSize });
+                        }}
+                      >
+                        {batchSize}
+                      </Button>
+                    ))}
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    <span className={FIELD_LABEL}>Input format</span>
+                    <MenuSelect
+                      variant="box"
+                      label="Batch input format"
+                      value={node.batchMode ?? 'auto'}
+                      onChange={(value) => {
+                        onPatchNode(node.id, { batchMode: value as FlowBatchMode });
+                      }}
+                      options={[
+                        { value: 'auto', label: 'Auto-detect' },
+                        { value: 'json', label: 'JSON array' },
+                        { value: 'markdown', label: 'Markdown table or list' },
+                        { value: 'lines', label: 'One item per line' },
+                        { value: 'delimiter', label: 'Custom delimiter' },
+                      ]}
+                    />
+                  </div>
+                  {node.batchMode === 'delimiter' ? (
+                    <label className="flex flex-col gap-1.5">
+                      <span className={FIELD_LABEL}>Custom delimiter</span>
+                      <input
+                        className={cn(inputClassName, 'font-mono text-xs')}
+                        value={node.batchDelimiter ?? ''}
+                        placeholder="---"
+                        onChange={(e) => {
+                          onPatchNode(node.id, { batchDelimiter: e.target.value });
+                        }}
+                      />
+                    </label>
+                  ) : null}
+                  <label className="flex flex-col gap-1.5">
+                    <span className={FIELD_LABEL}>Max batches</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={100}
+                      className={cn(inputClassName, 'tabular-nums')}
+                      value={node.maxBatches ?? DEFAULT_MAX_BATCHES}
+                      onChange={(e) => {
+                        const maxBatches = Math.max(1, Math.min(100, Math.round(Number(e.target.value) || DEFAULT_MAX_BATCHES)));
+                        onPatchNode(node.id, { maxBatches });
+                      }}
+                    />
+                  </label>
+                  <div className="flex flex-col gap-1.5">
+                    <span className={FIELD_LABEL}>On batch error</span>
+                    <MenuSelect
+                      variant="box"
+                      label="On batch error"
+                      value={node.onBatchError ?? 'continue'}
+                      onChange={(value) => {
+                        onPatchNode(node.id, { onBatchError: value as FlowBatchErrorPolicy });
+                      }}
+                      options={[
+                        { value: 'continue', label: 'Continue remaining batches' },
+                        { value: 'stop', label: 'Stop the flow' },
+                      ]}
+                    />
+                  </div>
+                  <p className="text-2xs leading-relaxed text-muted-foreground">
+                    Downstream steps automatically receive the current batch. Prompts can use <code>{'{{batch}}'}</code>,{' '}
+                    <code>{'{{batch_index}}'}</code>, and <code>{'{{batch_total}}'}</code>.
+                  </p>
+                </>
+              ) : node.kind === 'condition' ? (
                 <>
                   <p className="text-xs leading-relaxed text-muted-foreground">
                     Tests the previous step’s output and continues down the matching arrow (<code className="font-mono text-2xs">match</code> or <code className="font-mono text-2xs">else</code>).
@@ -811,7 +1075,7 @@ export function FlowInspector({
                 </>
               )}
 
-              {statusOf(node.id) !== undefined ? <StepOutput run={latest} nodeId={node.id} /> : null}
+              {statusOf(node.id) !== undefined ? <StepOutput run={currentRun} nodeId={node.id} /> : null}
             </section>
 
             <div className="border-t border-border/60 px-2 py-2">
@@ -1047,7 +1311,7 @@ export function FlowInspector({
                             {run.status === 'running' ? 'Running' : run.status === 'done' ? 'Finished' : 'Failed'}
                             <span className="text-muted-foreground">
                               {' '}
-                              · {run.trigger === 'schedule' ? 'scheduled' : 'manual'}
+                              · {run.trigger === 'watch' ? 'watched' : run.trigger === 'schedule' ? 'scheduled' : 'manual'}
                             </span>
                           </span>
                           <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">

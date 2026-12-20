@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  DEFAULT_BATCH_SIZE,
   DEFAULT_DELAY_MINUTES,
+  DEFAULT_MAX_BATCHES,
   DEFAULT_MAX_ROUNDS,
   DEFAULT_REPLY_HOURS,
+  DEFAULT_WATCH_INTERVAL_MINUTES,
   flowProblem,
   FLOW_MAX_NODES,
   type AgentFlow,
@@ -12,11 +15,13 @@ import {
   type FlowNodeStatus,
   type FlowRun,
   type FlowSchedule,
+  type FlowWatcherState,
 } from '@shared/agent-flows';
 import type { SandboxAgent } from '@shared/sandbox-agents';
 import type { AgentOption } from '@shared/integrations-contract';
 import { pickAgent, type FlowTemplate } from '@shared/flow-templates';
 import { cn } from '../../lib/cn';
+import { describeFlowActivity, flowStepLabel, latestAttempt } from '../../lib/flow-run-progress';
 import { useHostContextStore } from '../../stores/host-context-store';
 import { ActionPopover } from '../ui/ActionPopover';
 import { DelegateToCloudButton } from '../phone/DelegateToCloudButton';
@@ -33,8 +38,8 @@ import {
   WorkflowIcon,
 } from '../ui/icons';
 import { message } from './AgentDialog';
-import { CONDITION_STEP_ID, DELAY_STEP_ID, FlowCanvas, NODE_W, NOTIFY_STEP_ID, REPLY_STEP_ID, REVIEW_STEP_ID, type FlowSelection } from './FlowCanvas';
-import { FlowInspector, latestAttempt } from './FlowInspector';
+import { BATCH_STEP_ID, CONDITION_STEP_ID, DELAY_STEP_ID, FlowCanvas, NODE_W, NOTIFY_STEP_ID, REPLY_STEP_ID, REVIEW_STEP_ID, WATCH_STEP_ID, type FlowSelection } from './FlowCanvas';
+import { FlowInspector } from './FlowInspector';
 
 // The flow canvas: agent steps as cards, arrows between them. A step starts
 // when every step pointing at it has finished. Flows run by hand or on a schedule.
@@ -73,7 +78,9 @@ export function FlowEditor({
   const [draft, setDraft] = useState<Draft>(() => fromFlow(flow));
   const flowDelegated = useHostContextStore((s) => flow !== null && s.delegations[`flow:${flow.id}`] !== undefined);
   const [selected, setSelected] = useState<FlowSelection>(null);
+  const [watcherStates, setWatcherStates] = useState<FlowWatcherState[]>([]);
   const [runs, setRuns] = useState<FlowRun[]>([]);
+  const [runLoadError, setRunLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState<'save' | 'run' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [mailReady, setMailReady] = useState(false);
@@ -117,21 +124,36 @@ export function FlowEditor({
   const saved = useMemo(() => JSON.stringify(fromFlow(flow)), [flow]);
   const dirty = JSON.stringify(draft) !== saved;
   const problem = flowProblem(draft.nodes, draft.edges);
-  const latest = runs[0];
-  const live = latest?.status === 'running';
-  const statusOf = (nodeId: string): FlowNodeStatus | undefined => latestAttempt(latest, nodeId)?.status;
+  const activeRun = runs.find((run) => run.status === 'running');
+  const live = activeRun !== undefined;
+  const currentRun = activeRun ?? runs[0];
+  const statusOf = (nodeId: string): FlowNodeStatus | undefined => latestAttempt(currentRun, nodeId)?.status;
+  const activity = activeRun === undefined ? undefined : describeFlowActivity(activeRun, (step) => {
+    const node = flow?.nodes.find((item) => item.id === step.stepId);
+    return node === undefined ? 'Working on a step' : flowStepLabel(node, agentById);
+  });
 
   const loadRuns = useCallback(async () => {
     if (flow === null) return;
     try {
       setRuns(await window.conductor.flows.runs(flow.id));
+      setRunLoadError(null);
+    } catch (err) {
+      setRunLoadError(message(err));
+    }
+  }, [flow]);
+  const loadWatcherStates = useCallback(async () => {
+    if (flow === null) return;
+    try {
+      setWatcherStates(await window.conductor.flows.watcherStates(flow.id));
     } catch {
-      /* shown on the next poll */
+      /* refreshed on the next poll */
     }
   }, [flow]);
   useEffect(() => {
     void loadRuns();
-  }, [loadRuns]);
+    void loadWatcherStates();
+  }, [loadRuns, loadWatcherStates]);
   useEffect(() => {
     void window.conductor.agents.list().then(setClis).catch(() => undefined);
   }, []);
@@ -153,13 +175,17 @@ export function FlowEditor({
   }, []);
   useEffect(() => {
     if (flow === null) return undefined;
-    const timer = window.setInterval(() => {
+    const refresh = (): void => {
       void loadRuns();
-    }, live ? 2_000 : 10_000);
+      void loadWatcherStates();
+    };
+    const timer = window.setInterval(refresh, live ? 2_000 : 10_000);
+    window.addEventListener('focus', refresh);
     return () => {
       window.clearInterval(timer);
+      window.removeEventListener('focus', refresh);
     };
-  }, [flow, live, loadRuns]);
+  }, [flow, live, loadRuns, loadWatcherStates]);
 
   const update = (patch: Partial<Draft>): void => {
     setDraft((current) => ({ ...current, ...patch }));
@@ -193,8 +219,10 @@ export function FlowEditor({
     const condition = agentId === CONDITION_STEP_ID;
     const delay = agentId === DELAY_STEP_ID;
     const notify = agentId === NOTIFY_STEP_ID;
+    const watch = agentId === WATCH_STEP_ID;
+    const batch = agentId === BATCH_STEP_ID;
     const waits = reply || review;
-    const builtIn = waits || condition || delay || notify;
+    const builtIn = waits || condition || delay || notify || watch || batch;
     const kind: FlowNode['kind'] = review
       ? 'review'
       : reply
@@ -205,7 +233,11 @@ export function FlowEditor({
             ? 'delay'
             : notify
               ? 'notify'
-              : 'agent';
+              : watch
+                ? 'watch'
+                : batch
+                  ? 'batch'
+                  : 'agent';
     const node: FlowNode = {
       id: `step-${Math.random().toString(36).slice(2, 8)}`,
       kind,
@@ -214,6 +246,12 @@ export function FlowEditor({
       ...(delay ? { waitMinutes: DEFAULT_DELAY_MINUTES } : {}),
       ...(condition ? { condition: '' } : {}),
       ...(notify ? { channel: 'auto' as const, subject: '' } : {}),
+      ...(watch
+        ? { watchUrl: '', watchMode: 'auto' as const, watchIntervalMinutes: DEFAULT_WATCH_INTERVAL_MINUTES, watchEnabled: true }
+        : {}),
+      ...(batch
+        ? { batchSize: DEFAULT_BATCH_SIZE, batchMode: 'auto' as const, maxBatches: DEFAULT_MAX_BATCHES, onBatchError: 'continue' as const }
+        : {}),
       ...(review
         ? {
             maxRounds: DEFAULT_MAX_ROUNDS,
@@ -223,12 +261,12 @@ export function FlowEditor({
           }
         : {}),
       prompt: '',
-      x: last !== undefined ? last.x + NODE_W + 64 : 60,
-      y: last !== undefined ? last.y : 80,
+      x: last !== undefined && !watch ? last.x + NODE_W + 64 : 60,
+      y: last !== undefined ? last.y + (watch ? 130 : 0) : 80,
     };
     update({
       nodes: [...draft.nodes, node],
-      edges: last !== undefined ? [...draft.edges, { from: last.id, to: node.id }] : draft.edges,
+      edges: last !== undefined && !watch ? [...draft.edges, { from: last.id, to: node.id }] : draft.edges,
     });
     handleSelect({ kind: 'node', id: node.id });
   }
@@ -338,11 +376,19 @@ export function FlowEditor({
       if (target === undefined || target === node.id) return;
       setDraft((current) => {
         if (current.edges.some((edge) => edge.from === node.id && edge.to === target)) return current;
-        const edges = [...current.edges, { from: node.id, to: target }];
-        if (flowProblem(current.nodes, edges) !== undefined) {
-          setError('That arrow would make a loop. A step can’t wait on itself through other steps.');
+        if (current.nodes.some((item) => item.id === target && item.kind === 'watch')) {
+          setError('A watcher step starts the flow and cannot have incoming arrows.');
           return current;
         }
+        const edges = [...current.edges, { from: node.id, to: target }];
+        // Validate the graph while watcher URLs and filters are still being edited.
+        const graphNodes = current.nodes.map((item) => item.kind === 'watch' ? { ...item, kind: undefined } : item);
+        const problem = flowProblem(graphNodes, edges);
+        if (problem !== undefined) {
+          setError(problem);
+          return current;
+        }
+        setError(null);
         return { ...current, edges };
       });
     };
@@ -438,6 +484,17 @@ export function FlowEditor({
       agentById={agentById}
       clis={clis}
       runs={runs}
+      currentRun={currentRun}
+      watcherStates={watcherStates}
+      onCheckWatcher={async (nodeId) => {
+        if (flow === null || dirty) return undefined;
+        try {
+          return await window.conductor.flows.checkWatcher(flow.id, nodeId);
+        } finally {
+          await Promise.all([loadWatcherStates(), loadRuns()]);
+        }
+      }}
+      dirty={dirty}
       selected={selected}
       mailReady={mailReady}
       slackReady={slackReady}
@@ -529,20 +586,13 @@ export function FlowEditor({
             {dirty ? 'Save' : 'Saved'}
           </Button>
 
-          {live ? (
-            <span className="ml-1 inline-flex items-center gap-1.5 text-xs text-info">
-              <Spinner size={12} />
-              <span>Running</span>
-            </span>
-          ) : null}
-
-          {live && latest !== undefined ? (
+          {activeRun !== undefined ? (
             <Button
               size="sm"
               variant="outline"
               disabled={busy !== null}
               onClick={() => {
-                void stopRun(latest.id);
+                void stopRun(activeRun.id);
               }}
             >
               <StopIcon size={10} />
@@ -552,7 +602,7 @@ export function FlowEditor({
             <Button
               size="sm"
               variant={draft.nodes.length === 0 || problem !== undefined ? 'outline' : 'primary'}
-              disabled={busy !== null || live || draft.nodes.length === 0 || problem !== undefined}
+              disabled={busy !== null || draft.nodes.length === 0 || problem !== undefined}
               onClick={() => {
                 void runNow();
               }}
@@ -578,14 +628,14 @@ export function FlowEditor({
               <ClockIcon size={14} />
               Run history
             </Button>
-            {flow !== null && latest !== undefined && !live ? (
+            {flow !== null && currentRun !== undefined && activeRun === undefined ? (
               <Button
                 size="sm"
                 variant="ghost"
                 disabled={busy !== null || dirty}
                 title={dirty ? 'Save your changes first' : 'Run again with the input of the last run'}
                 onClick={() => {
-                  void runAgain(latest.input);
+                  void runAgain(currentRun.input);
                 }}
               >
                 <PlayIcon size={14} />
@@ -621,6 +671,24 @@ export function FlowEditor({
           </Button>
         </div>
       </header>
+
+      {currentRun !== undefined || runLoadError !== null ? (
+        <div role="status" className="flex min-w-0 shrink-0 items-center gap-2 border-b border-border/60 px-4 py-2 text-xs">
+          {runLoadError !== null ? (
+            <span className="min-w-0 truncate text-destructive-foreground" title={runLoadError}>
+              Could not refresh run status. {runLoadError}
+            </span>
+          ) : activity !== undefined ? (
+            <>
+              <Spinner size={12} className="shrink-0 text-info" />
+              <span className="shrink-0 font-medium text-info">Running</span>
+              <span className="min-w-0 truncate text-foreground" title={activity}>{activity}</span>
+            </>
+          ) : (
+            <span className="text-muted-foreground">{currentRun?.status === 'done' ? 'Last run finished' : 'Last run failed or stopped'}</span>
+          )}
+        </div>
+      ) : null}
 
       {error !== null ? (
         <div className="px-4 pt-3">

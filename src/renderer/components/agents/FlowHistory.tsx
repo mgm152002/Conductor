@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { FlowNodeStatus, FlowRun } from '@shared/agent-flows';
 import { relativeTime } from '../../lib/time';
 import { cn } from '../../lib/cn';
+import { describeFlowActivity } from '../../lib/flow-run-progress';
 import { useApprovalStore } from '../../stores';
 import { ScopedPendingApprovals } from '../chat/PendingApprovalPanel';
 import { Alert, Button, EmptyState } from '../ui/primitives';
@@ -79,11 +80,14 @@ export function FlowHistory({
   const live = liveCount > 0;
 
   useEffect(() => {
-    const timer = window.setInterval(() => {
+    const refresh = (): void => {
       void load();
-    }, live ? 2_000 : 10_000);
+    };
+    const timer = window.setInterval(refresh, live ? 2_000 : 10_000);
+    window.addEventListener('focus', refresh);
     return () => {
       window.clearInterval(timer);
+      window.removeEventListener('focus', refresh);
     };
   }, [live, load]);
 
@@ -237,6 +241,9 @@ export function FlowHistory({
                     );
                     const doneSteps = run.nodes.filter((n) => n.status === 'done').length;
                     const anotherLive = runs.some((other) => other.flowId === run.flowId && other.status === 'running');
+                    const activity = run.status === 'running'
+                      ? describeFlowActivity(run, (node) => run.labels[node.nodeId] ?? run.labels[node.stepId] ?? 'Working on a step')
+                      : undefined;
 
                     return (
                       <li key={run.id} className="group/run">
@@ -282,13 +289,16 @@ export function FlowHistory({
                                     ? 'Finished'
                                     : 'Failed or stopped'}
                                 {' · '}
-                                {run.trigger === 'schedule' ? 'scheduled' : 'manual'}
+                                {run.trigger === 'watch' ? 'watched' : run.trigger === 'schedule' ? 'scheduled' : 'manual'}
                                 {run.nodes.length > 0 ? ` · ${doneSteps}/${run.nodes.length} steps` : ''}
                                 {' · '}
                                 {relativeTime(run.startedAt)}
                                 {' · '}
                                 {duration(run)}
                               </span>
+                              {activity !== undefined ? (
+                                <span className="mt-0.5 block truncate text-xs text-info" title={activity}>{activity}</span>
+                              ) : null}
                             </span>
                           </button>
 
@@ -385,7 +395,11 @@ export function FlowHistory({
                                           <span className="truncate text-[13px] font-medium text-foreground">
                                             {run.labels[node.nodeId] ?? 'Step'}
                                           </span>
-                                          {node.attempt > 1 ? (
+                                          {node.batchIndex !== undefined && node.batchTotal !== undefined ? (
+                                            <span className="shrink-0 rounded-full bg-muted px-1.5 py-px text-3xs text-muted-foreground tabular-nums">
+                                              batch {node.batchIndex}/{node.batchTotal}
+                                            </span>
+                                          ) : node.attempt > 1 ? (
                                             <span className="shrink-0 rounded-full bg-muted px-1.5 py-px text-3xs text-muted-foreground tabular-nums">
                                               rev {node.attempt - 1}
                                             </span>

@@ -1,17 +1,38 @@
 import { randomUUID } from 'node:crypto';
 import type { Task } from '@shared/domain';
-import { DEFAULT_DELAY_MINUTES, DEFAULT_MAX_ROUNDS, DEFAULT_REPLY_HOURS, flowProblem, type AgentFlow, type FlowEdge, type FlowExecutionNode, type FlowInput, type FlowNode, type FlowNodeStatus, type FlowRun, type FlowSchedule, type ReviewVerdict } from '@shared/agent-flows';
+import {
+  DEFAULT_BATCH_SIZE,
+  DEFAULT_DELAY_MINUTES,
+  DEFAULT_MAX_BATCHES,
+  DEFAULT_MAX_ROUNDS,
+  DEFAULT_REPLY_HOURS,
+  DEFAULT_WATCH_INTERVAL_MINUTES,
+  flowProblem,
+  type AgentFlow,
+  type FlowEdge,
+  type FlowExecutionNode,
+  type FlowInput,
+  type FlowNode,
+  type FlowNodeStatus,
+  type FlowRun,
+  type FlowSchedule,
+  type FlowWatcherState,
+  type ReviewVerdict,
+} from '@shared/agent-flows';
 import type { Store } from '../db/types';
 import { nextCronRun } from './cron';
 import type { TaskCreator, ReplyReader } from './sandbox-agents';
 import { draftPrompt, parseDraft } from './flow-draft';
 import { applyFeedbackDecision, feedbackPrompt, feedbackRetryPrompt, safeParseFeedbackDecision } from './flow-feedback';
+import { checkWatchTarget } from './flow-watcher';
+import { chunkItems, downstreamSubgraph, expandBatchGraph, parseBatchItems } from './flow-batch';
 import type { AgentMail, MailMessage } from './agentmail';
 import type { SlackBot, SlackMessage } from './slack-bot';
 
 const SETTLED = new Set(['COMPLETED', 'FAILED', 'CANCELLED', 'BLOCKED', 'RECOVERABLE_INTERRUPTION']);
 const MAX_HANDOFF = 6_000;
-const MAX_OUTPUT = 20_000;
+const MAX_BATCH_HANDOFF = 12_000;
+const MAX_OUTPUT = 100_000;
 const TICK_MS = 30_000;
 /** Sandbox keys starting with `group-` use the shared workspace volume. */
 const FLOW_SANDBOX_PREFIX = 'group-flow-';
@@ -21,6 +42,7 @@ export const flowSandboxKey = (flowId: string): string => `${FLOW_SANDBOX_PREFIX
 interface FlowRow { id: string; name: string; input: string; nodes: string; edges: string; schedule: string | null; next_run_at: string | null; last_run_at: string | null; created_at: string; updated_at: string }
 interface RunRow { id: string; flow_id: string; trigger: 'manual' | 'schedule'; status: FlowRun['status']; input: string; definition: string; started_at: string; finished_at: string | null }
 interface NodeRow { run_id: string; node_id: string; status: FlowNodeStatus; task_id: string | null; output: string; note: string; started_at: string | null; rounds: number; branch: string | null; pending_input: string | null }
+interface WatcherRow { flow_id: string; node_id: string; url: string; etag: string | null; last_modified: string | null; last_hash: string | null; last_snapshot: string | null; last_checked_at: string | null; last_changed_at: string | null; last_error: string | null }
 export interface RunThreadState {
   mailThreadId?: string;
   mailReplyMessageId?: string;
@@ -39,13 +61,17 @@ interface Definition {
   feedbackMessages?: string[];
   /** Shared thread ids for this workflow run so all agent messages & confirmations stay in one thread. */
   thread?: RunThreadState;
+  /** Set when this run was triggered by a pinned watcher step. */
+  triggeredBy?: 'watch';
+  /** Pre-computed watcher diff output keyed by watcher nodeId. */
+  watchTriggerOutput?: Record<string, string>;
 }
 
 /** Reply and review steps both pause the flow on an email or Slack message from the user. */
 const isWaitKind = (kind: FlowExecutionNode['kind']): kind is 'reply' | 'review' => kind === 'reply' || kind === 'review';
 /** Built-in control/notification steps that do not run as a sandbox agent. */
 const isSystemKind = (kind: FlowExecutionNode['kind']): boolean =>
-  kind === 'reply' || kind === 'review' || kind === 'condition' || kind === 'delay' || kind === 'notify';
+  kind === 'reply' || kind === 'review' || kind === 'condition' || kind === 'delay' || kind === 'notify' || kind === 'watch' || kind === 'batch' || kind === 'batch_item';
 
 function formatDelayLabel(minutes: number): string {
   if (minutes < 60) return `${minutes} min`;
@@ -91,6 +117,8 @@ export interface FlowServiceDeps {
   mail?: AgentMail;
   /** Optional Slack bot for posting in workflow threads and receiving review/reply messages. */
   slack?: SlackBot;
+  /** Optional fetch implementation for watcher polling (defaults to global fetch). */
+  fetch?: typeof fetch;
   now?: () => Date;
 }
 
@@ -198,7 +226,27 @@ export class AgentFlowService {
     } else {
       this.db.prepare('INSERT INTO agent_flows (id, name, input, nodes, edges, schedule, next_run_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(id, ...fields, now, now);
     }
+    this.syncWatcherRows(id, input.nodes as FlowNode[]);
     return this.get(id)!;
+  }
+
+  private syncWatcherRows(flowId: string, nodes: readonly FlowNode[]): void {
+    const watchNodes = new Map(
+      nodes
+        .filter((node) => node.kind === 'watch' && node.watchUrl !== undefined && node.watchUrl.trim() !== '')
+        .map((node) => [node.id, node.watchUrl!.trim()]),
+    );
+    const existing = this.db.prepare('SELECT node_id, url FROM agent_flow_watchers WHERE flow_id = ?').all(flowId) as Array<{ node_id: string; url: string }>;
+    for (const row of existing) {
+      const nextUrl = watchNodes.get(row.node_id);
+      if (nextUrl === undefined) {
+        this.db.prepare('DELETE FROM agent_flow_watchers WHERE flow_id = ? AND node_id = ?').run(flowId, row.node_id);
+      } else if (nextUrl !== row.url) {
+        this.db.prepare(
+          'UPDATE agent_flow_watchers SET url = ?, etag = NULL, last_modified = NULL, last_hash = NULL, last_snapshot = NULL, last_error = NULL WHERE flow_id = ? AND node_id = ?',
+        ).run(nextUrl, flowId, row.node_id);
+      }
+    }
   }
 
   remove(id: string): void {
@@ -233,6 +281,7 @@ export class AgentFlowService {
   async tick(): Promise<void> {
     await this.checkDelays().catch(() => undefined);
     await this.checkReplies().catch(() => undefined);
+    await this.checkWatchers().catch(() => undefined);
     const now = this.now();
     const due = this.db.prepare('SELECT id FROM agent_flows WHERE next_run_at IS NOT NULL AND next_run_at <= ?').all(now.toISOString()) as Array<{ id: string }>;
     for (const { id } of due) {
@@ -244,6 +293,113 @@ export class AgentFlowService {
       if (this.db.prepare("SELECT 1 FROM agent_flow_runs WHERE flow_id = ? AND status = 'running'").get(id) !== undefined) continue;
       await this.run(id, 'schedule').catch(() => undefined);
     }
+  }
+
+  // ---- watchers -------------------------------------------------------------
+
+  /** Live polling state for all watcher nodes in a saved flow. */
+  watcherStates(flowId: string): FlowWatcherState[] {
+    const rows = this.db.prepare('SELECT * FROM agent_flow_watchers WHERE flow_id = ?').all(flowId) as WatcherRow[];
+    return rows.map((row) => ({
+      nodeId: row.node_id,
+      url: row.url,
+      lastCheckedAt: row.last_checked_at,
+      lastChangedAt: row.last_changed_at,
+      lastError: row.last_error,
+      hasBaseline: row.last_hash !== null && row.last_hash !== '',
+    }));
+  }
+
+  private async pollWatcherNode(
+    flowId: string,
+    node: FlowExecutionNode,
+    now: Date,
+  ): Promise<{ status: 'unchanged' | 'baseline' | 'changed' | 'error'; summary: string; matchedFilter: boolean }> {
+    const url = (node.watchUrl ?? '').trim();
+    if (url === '') return { status: 'error', summary: 'Watcher step has no URL configured.', matchedFilter: false };
+    const prev = this.db.prepare('SELECT * FROM agent_flow_watchers WHERE flow_id = ? AND node_id = ?').get(flowId, node.id) as WatcherRow | undefined;
+    const sameUrl = prev !== undefined && prev.url === url;
+    const nowIso = now.toISOString();
+    try {
+      const result = await checkWatchTarget({
+        url,
+        mode: node.watchMode ?? 'auto',
+        etag: sameUrl ? prev.etag : null,
+        lastModified: sameUrl ? prev.last_modified : null,
+        lastHash: sameUrl ? prev.last_hash : null,
+        lastSnapshot: sameUrl ? prev.last_snapshot : null,
+        filter: node.watchFilter ?? null,
+        ...(this.deps.fetch !== undefined ? { fetchFn: this.deps.fetch } : {}),
+      });
+      const changedAt = result.status === 'changed' ? nowIso : (sameUrl ? prev.last_changed_at : null);
+      this.db.prepare(`
+        INSERT INTO agent_flow_watchers (flow_id, node_id, url, etag, last_modified, last_hash, last_snapshot, last_checked_at, last_changed_at, last_error)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+        ON CONFLICT(flow_id, node_id) DO UPDATE SET
+          url = excluded.url,
+          etag = excluded.etag,
+          last_modified = excluded.last_modified,
+          last_hash = excluded.last_hash,
+          last_snapshot = excluded.last_snapshot,
+          last_checked_at = excluded.last_checked_at,
+          last_changed_at = excluded.last_changed_at,
+          last_error = NULL
+      `).run(flowId, node.id, url, result.etag, result.lastModified, result.hash, result.snapshot, nowIso, changedAt);
+      return { status: result.status, summary: result.summary, matchedFilter: result.matchedFilter };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.db.prepare(`
+        INSERT INTO agent_flow_watchers (flow_id, node_id, url, last_checked_at, last_error)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(flow_id, node_id) DO UPDATE SET
+          url = excluded.url,
+          last_checked_at = excluded.last_checked_at,
+          last_error = excluded.last_error
+      `).run(flowId, node.id, url, nowIso, message);
+      return { status: 'error', summary: message, matchedFilter: false };
+    }
+  }
+
+  /** Poll all due enabled watcher steps across saved flows and trigger runs when new changes appear. */
+  async checkWatchers(): Promise<void> {
+    const now = this.now();
+    const nowMs = now.getTime();
+    for (const flow of this.list()) {
+      for (const node of flow.nodes) {
+        if (node.kind !== 'watch' || node.watchEnabled === false) continue;
+        const url = (node.watchUrl ?? '').trim();
+        if (url === '') continue;
+        const state = this.db.prepare('SELECT last_checked_at FROM agent_flow_watchers WHERE flow_id = ? AND node_id = ?')
+          .get(flow.id, node.id) as { last_checked_at: string | null } | undefined;
+        const intervalMs = (node.watchIntervalMinutes ?? DEFAULT_WATCH_INTERVAL_MINUTES) * 60_000;
+        if (state?.last_checked_at !== undefined && state.last_checked_at !== null) {
+          const elapsed = nowMs - new Date(state.last_checked_at).getTime();
+          if (elapsed < intervalMs) continue;
+        }
+        const checked = await this.pollWatcherNode(flow.id, node, now);
+        if (checked.status !== 'changed' || !checked.matchedFilter) continue;
+        // One run at a time: if a run is already going, do not overlap.
+        if (this.db.prepare("SELECT 1 FROM agent_flow_runs WHERE flow_id = ? AND status = 'running'").get(flow.id) !== undefined) continue;
+        await this.run(flow.id, 'watch', undefined, { [node.id]: checked.summary }).catch(() => undefined);
+      }
+    }
+  }
+
+  /** Immediately poll a single pinned watcher step (triggered from the Flow Inspector). */
+  async checkWatcherNow(flowId: string, nodeId: string): Promise<{ status: 'unchanged' | 'baseline' | 'changed' | 'error'; summary: string; runId?: string }> {
+    const flow = this.get(flowId);
+    if (flow === undefined) throw new Error('That flow no longer exists.');
+    const node = flow.nodes.find((item) => item.id === nodeId && item.kind === 'watch');
+    if (node === undefined) throw new Error('That watcher step no longer exists.');
+    const checked = await this.pollWatcherNode(flowId, node, this.now());
+    if (checked.status === 'changed' && checked.matchedFilter) {
+      const running = this.db.prepare("SELECT 1 FROM agent_flow_runs WHERE flow_id = ? AND status = 'running'").get(flowId);
+      if (running === undefined) {
+        const started = await this.run(flowId, 'watch', undefined, { [node.id]: checked.summary });
+        return { status: checked.status, summary: checked.summary, runId: started.id };
+      }
+    }
+    return { status: checked.status, summary: checked.summary };
   }
 
   /** The steps of one flow share one sandbox, so files (resumes, lists) carry from step to step and only one sandbox's memory is used. */
@@ -346,9 +502,15 @@ export class AgentFlowService {
                 ? `Wait ${formatDelayLabel(node.waitMinutes ?? DEFAULT_DELAY_MINUTES)}`
                 : node.kind === 'notify'
                   ? 'Send notification'
-                  : node.kind === 'rewind'
-                    ? 'Rewind with feedback'
-                    : this.deps.agents.get(node.agentId)?.name ?? 'Agent',
+                  : node.kind === 'watch'
+                    ? `Watch ${node.watchUrl ? node.watchUrl.replace(/^https?:\/\//i, '').slice(0, 42) : 'URL'}`
+                    : node.kind === 'batch'
+                      ? 'Batch loader'
+                      : node.kind === 'batch_item'
+                        ? `Batch ${node.batchIndex ?? '?'} of ${node.batchTotal ?? '?'}`
+                        : node.kind === 'rewind'
+                          ? 'Rewind with feedback'
+                          : this.deps.agents.get(node.agentId)?.name ?? 'Agent',
       ]));
       const order = new Map(definition.nodes.map((node, index) => [node.id, index]));
       return [{ ...run, nodes: [...run.nodes].sort((a, b) => (order.get(a.nodeId) ?? 0) - (order.get(b.nodeId) ?? 0)), flowName: definition.name, labels }];
@@ -358,17 +520,29 @@ export class AgentFlowService {
   // ---- runs -----------------------------------------------------------------
 
   /** Start a run. Resolves once the first steps are started. */
-  async run(flowId: string, trigger: 'manual' | 'schedule', input?: string): Promise<FlowRun> {
+  async run(
+    flowId: string,
+    trigger: 'manual' | 'schedule' | 'watch',
+    input?: string,
+    watchTriggerOutput?: Record<string, string>,
+  ): Promise<FlowRun> {
     const flow = this.get(flowId);
     if (flow === undefined) throw new Error('That flow no longer exists.');
     const problem = flowProblem(flow.nodes, flow.edges);
     if (problem !== undefined) throw new Error(problem);
     const runId = randomUUID();
     const now = this.now().toISOString();
-    const definition: Definition = { name: flow.name, nodes: flow.nodes, edges: flow.edges };
+    const definition: Definition = {
+      name: flow.name,
+      nodes: flow.nodes,
+      edges: flow.edges,
+      ...(trigger === 'watch' ? { triggeredBy: 'watch' as const } : {}),
+      ...(watchTriggerOutput !== undefined ? { watchTriggerOutput } : {}),
+    };
+    const dbTrigger: 'manual' | 'schedule' = trigger === 'watch' ? 'schedule' : trigger;
     this.deps.store.transaction(({ db }) => {
       db.prepare("INSERT INTO agent_flow_runs (id, flow_id, trigger, status, input, definition, started_at) VALUES (?, ?, ?, 'running', ?, ?, ?)")
-        .run(runId, flowId, trigger, input ?? flow.input, JSON.stringify(definition), now);
+        .run(runId, flowId, dbTrigger, input ?? flow.input, JSON.stringify(definition), now);
       for (const node of flow.nodes) db.prepare("INSERT INTO agent_flow_run_nodes (run_id, node_id, status) VALUES (?, ?, 'waiting')").run(runId, node.id);
       db.prepare('UPDATE agent_flows SET last_run_at = ? WHERE id = ?').run(now, flowId);
     });
@@ -379,16 +553,24 @@ export class AgentFlowService {
   private runById(runId: string): FlowRun | undefined {
     const row = this.db.prepare('SELECT * FROM agent_flow_runs WHERE id = ?').get(runId) as RunRow | undefined;
     if (row === undefined) return undefined;
-    const steps = stepsOf(parse<Definition>(row.definition, { name: '', nodes: [], edges: [] }).nodes);
+    const def = parse<Definition>(row.definition, { name: '', nodes: [], edges: [] });
+    const steps = stepsOf(def.nodes);
+    const defById = new Map(def.nodes.map((node) => [node.id, node]));
     const nodes = (this.db.prepare('SELECT * FROM agent_flow_run_nodes WHERE run_id = ?').all(runId) as NodeRow[])
-      .map((node) => ({
-        nodeId: node.node_id, status: node.status, taskId: node.task_id, output: node.output, note: node.note,
-        stepId: steps.get(node.node_id)?.stepId ?? node.node_id, attempt: steps.get(node.node_id)?.attempt ?? 1,
-        ...(node.rounds > 0 ? { rounds: node.rounds } : {}), ...(node.branch !== null ? { branch: node.branch } : {}),
-      }))
+      .map((node) => {
+        const execNode = defById.get(node.node_id);
+        return {
+          nodeId: node.node_id, status: node.status, taskId: node.task_id, output: node.output, note: node.note,
+          stepId: steps.get(node.node_id)?.stepId ?? node.node_id, attempt: steps.get(node.node_id)?.attempt ?? 1,
+          ...(node.rounds > 0 ? { rounds: node.rounds } : {}), ...(node.branch !== null ? { branch: node.branch } : {}),
+          ...(execNode?.batchIndex !== undefined ? { batchIndex: execNode.batchIndex } : {}),
+          ...(execNode?.batchTotal !== undefined ? { batchTotal: execNode.batchTotal } : {}),
+        };
+      })
       // In the order the run added them, so a step's latest attempt comes last.
       .sort((a, b) => (steps.get(a.nodeId)?.order ?? 0) - (steps.get(b.nodeId)?.order ?? 0));
-    return { id: row.id, flowId: row.flow_id, trigger: row.trigger, status: row.status, input: row.input, startedAt: row.started_at, finishedAt: row.finished_at, nodes };
+    const trigger: FlowRun['trigger'] = def.triggeredBy === 'watch' ? 'watch' : row.trigger;
+    return { id: row.id, flowId: row.flow_id, trigger, status: row.status, input: row.input, startedAt: row.started_at, finishedAt: row.finished_at, nodes };
   }
 
   /** The most recent runs of a flow, newest first. */
@@ -441,16 +623,90 @@ export class AgentFlowService {
           .some((status) => status === 'waiting' || status === 'running');
         const failed = before
           .some((status) => status === 'failed' || status === 'skipped');
-        if (failed) {
+        const continueBatchOnFailure = node.kind === 'batch_item' && node.onBatchError !== 'stop';
+        if (failed && !continueBatchOnFailure) {
           this.db.prepare("UPDATE agent_flow_run_nodes SET status = 'skipped', note = ? WHERE run_id = ? AND node_id = ?").run('A step before this one did not finish.', runId, node.id);
           changed = true;
         } else if (unsettled) {
           // Still waiting on something ahead; nothing to do this pass.
-        } else if (incoming.length === 0 || (before.length > 0 && before.every((status) => status === 'done'))) {
+        } else if (
+          incoming.length === 0
+          || (before.length > 0 && (before.every((status) => status === 'done') || continueBatchOnFailure))
+        ) {
           changed = true;
           if (node.kind === 'rewind') {
             this.db.prepare("UPDATE agent_flow_run_nodes SET status = 'done', output = ?, note = 'Feedback routed to a new revision.' WHERE run_id = ? AND node_id = ?").run(node.prompt, runId, node.id);
             continue;
+          }
+          if (node.kind === 'batch_item') {
+            this.db.prepare("UPDATE agent_flow_run_nodes SET status = 'done', output = ?, note = ? WHERE run_id = ? AND node_id = ?")
+              .run(node.prompt.slice(0, MAX_OUTPUT), `Batch ${node.batchIndex ?? '?'} of ${node.batchTotal ?? '?'} ready.`, runId, node.id);
+            continue;
+          }
+          if (node.kind === 'watch') {
+            const precomputed = definition.watchTriggerOutput?.[node.id];
+            if (precomputed !== undefined) {
+              this.db.prepare("UPDATE agent_flow_run_nodes SET status = 'done', output = ?, note = ? WHERE run_id = ? AND node_id = ?")
+                .run(precomputed.slice(0, MAX_OUTPUT), `Triggered by change on ${node.watchUrl ?? 'URL'}.`, runId, node.id);
+              continue;
+            }
+            const checked = await this.pollWatcherNode(run.flow_id, node, this.now());
+            if (checked.status === 'error') {
+              this.db.prepare("UPDATE agent_flow_run_nodes SET status = 'failed', note = ? WHERE run_id = ? AND node_id = ?")
+                .run(`Watcher error: ${checked.summary}`, runId, node.id);
+              continue;
+            }
+            const watchOutput = checked.status === 'changed'
+              ? checked.summary
+              : `Manual run — watched URL: ${node.watchUrl ?? ''}\n${checked.summary}`;
+            const watchNote = checked.status === 'changed'
+              ? 'New changes detected.'
+              : checked.status === 'baseline'
+                ? 'Baseline captured; passing watched URL forward.'
+                : 'No new changes since last check; passing watched URL forward.';
+            this.db.prepare("UPDATE agent_flow_run_nodes SET status = 'done', output = ?, note = ? WHERE run_id = ? AND node_id = ?")
+              .run(watchOutput.slice(0, MAX_OUTPUT), watchNote, runId, node.id);
+            continue;
+          }
+          if (node.kind === 'batch') {
+            const rawInput = fired
+              .map((edge) => states.get(edge.from)?.output ?? '')
+              .filter((text) => text.trim() !== '')
+              .join('\n\n') || run.input;
+            const parsed = parseBatchItems(rawInput, node.batchMode ?? 'auto', node.batchDelimiter);
+            const batchSize = node.batchSize ?? DEFAULT_BATCH_SIZE;
+            const maxBatches = node.maxBatches ?? DEFAULT_MAX_BATCHES;
+            const batches = chunkItems(parsed.items, batchSize, maxBatches);
+            if (batches.length === 0) {
+              const { downstreamIds } = downstreamSubgraph(definition.nodes, definition.edges, node.id);
+              this.deps.store.transaction(({ db }) => {
+                db.prepare("UPDATE agent_flow_run_nodes SET status = 'done', output = '', note = 'No items found to batch.' WHERE run_id = ? AND node_id = ?").run(runId, node.id);
+                for (const downstreamId of downstreamIds) {
+                  db.prepare("UPDATE agent_flow_run_nodes SET status = 'skipped', note = 'No items to process in batch.' WHERE run_id = ? AND node_id = ? AND status = 'waiting'").run(runId, downstreamId);
+                }
+              });
+              break;
+            }
+            const expanded = expandBatchGraph(
+              definition.nodes,
+              definition.edges,
+              node.id,
+              batches,
+              parsed.items.length,
+              parsed.header,
+              () => randomUUID(),
+            );
+            const nextDef: Definition = { ...definition, nodes: expanded.nodes, edges: expanded.edges };
+            const batchNote = `Loaded ${parsed.items.length} ${parsed.items.length === 1 ? 'item' : 'items'} into ${batches.length} ${batches.length === 1 ? 'batch' : 'batches'} (${parsed.detectedFormat}, size ${batchSize}).`;
+            this.deps.store.transaction(({ db }) => {
+              db.prepare('UPDATE agent_flow_runs SET definition = ? WHERE id = ?').run(JSON.stringify(nextDef), runId);
+              db.prepare("UPDATE agent_flow_run_nodes SET status = 'done', output = ?, note = ? WHERE run_id = ? AND node_id = ?")
+                .run(expanded.batch1Payload.slice(0, MAX_OUTPUT), batchNote, runId, node.id);
+              for (const added of expanded.addedNodes) {
+                db.prepare("INSERT INTO agent_flow_run_nodes (run_id, node_id, status) VALUES (?, ?, 'waiting')").run(runId, added.id);
+              }
+            });
+            break;
           }
           if (node.kind === 'condition') {
             const prevOutput = fired
@@ -567,21 +823,37 @@ export class AgentFlowService {
     const agent = this.deps.agents.get(node.agentId);
     if (agent === undefined) { fail('This agent no longer exists.'); return; }
     if (this.createTask === undefined) { fail('Conductor is still starting.'); return; }
-    const built = definition.edges.filter((edge) => edge.to === node.id && (edge.when === undefined || states.get(edge.from)?.branch === edge.when.label)).flatMap((edge) => {
+    const incomingEdges = definition.edges.filter((edge) => edge.to === node.id && (edge.when === undefined || states.get(edge.from)?.branch === edge.when.label));
+    let batchPayload = '';
+    const built = incomingEdges.flatMap((edge) => {
       const source = definition.nodes.find((item) => item.id === edge.from);
       const done = states.get(edge.from);
       if (source === undefined || done === undefined) return [];
+      const isBatchSource = source.kind === 'batch' || source.kind === 'batch_item';
+      if (isBatchSource && done.output.trim() !== '') {
+        batchPayload = done.output.slice(0, MAX_BATCH_HANDOFF);
+      }
       const who = isWaitKind(source.kind)
         ? (source.channel === 'slack' || (!done.output.startsWith('Subject:') && definition.thread?.slackThreadTs !== undefined && definition.thread?.mailThreadId === undefined)
           ? 'The user replied on Slack'
           : 'The user replied by email')
-        : this.deps.agents.get(source.agentId)?.name ?? 'An earlier step';
-      return [`${who} finished and said:\n${done.output.trim() === '' ? '(no written answer; look at the files it saved)' : done.output.slice(0, MAX_HANDOFF)}`];
+        : source.kind === 'watch'
+          ? `Watcher (${source.watchUrl ?? 'URL'})`
+          : isBatchSource
+            ? `Batch loader${source.batchIndex !== undefined && source.batchTotal !== undefined ? ` (batch ${source.batchIndex} of ${source.batchTotal})` : node.batchIndex !== undefined && node.batchTotal !== undefined ? ` (batch ${node.batchIndex} of ${node.batchTotal})` : ''}`
+            : this.deps.agents.get(source.agentId)?.name ?? 'An earlier step';
+      const limit = isBatchSource ? MAX_BATCH_HANDOFF : MAX_HANDOFF;
+      return [`${who} finished and said:\n${done.output.trim() === '' ? '(no written answer; look at the files it saved)' : done.output.slice(0, limit)}`];
     });
     // A step a review sent back carries the reviewer's feedback into its next pass.
     const feedback = (states.get(node.id)?.pending_input ?? '').slice(0, MAX_OUTPUT);
     if (feedback !== '') this.db.prepare('UPDATE agent_flow_run_nodes SET pending_input = NULL WHERE run_id = ? AND node_id = ?').run(run.id, node.id);
-    const task = node.prompt.replace(/\{\{\s*input\s*\}\}/g, run.input).trim();
+    const task = node.prompt
+      .replace(/\{\{\s*input\s*\}\}/g, run.input)
+      .replace(/\{\{\s*batch\s*\}\}/g, batchPayload)
+      .replace(/\{\{\s*batch_index\s*\}\}/g, node.batchIndex !== undefined ? String(node.batchIndex) : '')
+      .replace(/\{\{\s*batch_total\s*\}\}/g, node.batchTotal !== undefined ? String(node.batchTotal) : '')
+      .trim();
     const threadParts = [
       definition.thread?.slackThreadTs !== undefined ? `Slack thread_ts=${definition.thread.slackThreadTs}` : '',
       definition.thread?.mailThreadId !== undefined ? `Email threadId=${definition.thread.mailThreadId}` : '',

@@ -1,4 +1,15 @@
-import { FLOW_MAX_NODES, flowProblem, type FlowEdge, type FlowInput, type FlowNode } from '@shared/agent-flows';
+import {
+  DEFAULT_BATCH_SIZE,
+  DEFAULT_MAX_BATCHES,
+  DEFAULT_WATCH_INTERVAL_MINUTES,
+  FLOW_MAX_NODES,
+  flowProblem,
+  type FlowBatchMode,
+  type FlowEdge,
+  type FlowInput,
+  type FlowNode,
+  type FlowWatchMode,
+} from '@shared/agent-flows';
 import { nextCronRun } from './cron';
 
 // Building a flow from a sentence. A model reads what the user wants and the
@@ -13,6 +24,8 @@ export function draftPrompt(description: string, agents: readonly DraftAgent[], 
     'You design a workflow for a user from their description. A workflow is steps joined by "after" links; a step starts when every step it comes after has finished and is handed what they said. Steps with nothing between them run at the same time.',
     'Step kinds:',
     '- "agent": one of the user\'s agents does a job (it can browse the web in its own sandbox, run code, work with files, and use any tools the user connected, such as Google Drive).',
+    '- "watch": entry trigger step (must have "after":[]) that polls a URL (e.g. a GitHub repo like SimplifyJobs or a job board webpage/JSON feed) every watchIntervalMinutes (default 15) and triggers the flow when new content appears, passing the diff downstream. Fields: watchUrl (required http/https URL), watchIntervalMinutes (1-1440), watchMode ("auto"|"github"|"webpage"|"json"), watchFilter (optional regex).',
+    '- "batch": splits the upstream step\'s list/JSON/table output into small sequential batches (batchSize items per batch, default 3) and runs all downstream steps one batch at a time so LLMs are not overwhelmed. Fields: batchSize (1-50), batchMode ("auto"|"json"|"markdown"|"lines"|"delimiter"), maxBatches (1-100).',
     mail ? '- "reply": pauses the workflow until the user answers an email. Put it after the step that emails the user. What the user wrote back is handed to the steps after it. The emailing step must use the email_send tool; say so in its prompt.' : '- "reply" is not available (email is not connected); do not use it.',
     'The user\'s agents:',
     list,
@@ -73,7 +86,11 @@ export function parseDraft(reply: string, agents: readonly DraftAgent[], mail: b
   const nodes: FlowInput['nodes'] = [];
   const links: Array<{ id: string; after: unknown }> = [];
   for (const [index, item] of (raw.steps as unknown[]).slice(0, FLOW_MAX_NODES).entries()) {
-    const step = item as { key?: unknown; kind?: unknown; agent?: unknown; prompt?: unknown; after?: unknown; waitHours?: unknown } | null;
+    const step = item as {
+      key?: unknown; kind?: unknown; agent?: unknown; prompt?: unknown; after?: unknown; waitHours?: unknown;
+      watchUrl?: unknown; watchIntervalMinutes?: unknown; watchMode?: unknown; watchFilter?: unknown;
+      batchSize?: unknown; batchMode?: unknown; batchDelimiter?: unknown; maxBatches?: unknown;
+    } | null;
     const id = `step-${index + 1}`;
     const key = typeof step?.key === 'string' ? step.key : id;
     const prompt = typeof step?.prompt === 'string' ? step.prompt.trim().slice(0, 10_000) : '';
@@ -81,6 +98,48 @@ export function parseDraft(reply: string, agents: readonly DraftAgent[], mail: b
       if (!mail) return { error: 'This needs the user to reply by email, but email is not connected yet. Connect AgentMail first.' };
       const hours = typeof step.waitHours === 'number' && Number.isFinite(step.waitHours) ? Math.min(Math.max(Math.round(step.waitHours), 1), 24 * 14) : 24;
       nodes.push({ id, kind: 'reply', agentId: '', waitHours: hours, prompt: '', x: 0, y: 0 });
+    } else if (step?.kind === 'watch') {
+      const watchUrl = typeof step.watchUrl === 'string' ? step.watchUrl.trim().slice(0, 2_000) : '';
+      const watchIntervalMinutes = typeof step.watchIntervalMinutes === 'number' && Number.isFinite(step.watchIntervalMinutes)
+        ? Math.min(Math.max(Math.round(step.watchIntervalMinutes), 1), 60 * 24)
+        : DEFAULT_WATCH_INTERVAL_MINUTES;
+      const watchMode: FlowWatchMode = step.watchMode === 'github' || step.watchMode === 'webpage' || step.watchMode === 'json' ? step.watchMode : 'auto';
+      const watchFilter = typeof step.watchFilter === 'string' && step.watchFilter.trim() !== '' ? step.watchFilter.trim().slice(0, 500) : undefined;
+      nodes.push({
+        id,
+        kind: 'watch',
+        agentId: '',
+        watchUrl,
+        watchIntervalMinutes,
+        watchMode,
+        ...(watchFilter !== undefined ? { watchFilter } : {}),
+        watchEnabled: true,
+        prompt,
+        x: 0,
+        y: 0,
+      });
+    } else if (step?.kind === 'batch') {
+      const batchSize = typeof step.batchSize === 'number' && Number.isFinite(step.batchSize)
+        ? Math.min(Math.max(Math.round(step.batchSize), 1), 50)
+        : DEFAULT_BATCH_SIZE;
+      const batchMode: FlowBatchMode = step.batchMode === 'json' || step.batchMode === 'markdown' || step.batchMode === 'lines' || step.batchMode === 'delimiter' ? step.batchMode : 'auto';
+      const batchDelimiter = typeof step.batchDelimiter === 'string' && step.batchDelimiter !== '' ? step.batchDelimiter.slice(0, 100) : undefined;
+      const maxBatches = typeof step.maxBatches === 'number' && Number.isFinite(step.maxBatches)
+        ? Math.min(Math.max(Math.round(step.maxBatches), 1), 100)
+        : DEFAULT_MAX_BATCHES;
+      nodes.push({
+        id,
+        kind: 'batch',
+        agentId: '',
+        batchSize,
+        batchMode,
+        ...(batchDelimiter !== undefined ? { batchDelimiter } : {}),
+        maxBatches,
+        onBatchError: 'continue',
+        prompt,
+        x: 0,
+        y: 0,
+      });
     } else {
       const agent = find(step?.agent);
       if (agent === undefined) return { error: `The model chose an agent that does not exist ("${typeof step?.agent === 'string' ? step.agent : '?'}"). Create it first or name your agents in the description.` };

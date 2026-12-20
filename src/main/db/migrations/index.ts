@@ -1896,6 +1896,32 @@ const migration052: Migration = {
   },
 };
 
+// Migration 53 — Flow watcher state (ETag, Last-Modified, content hash/commit SHA,
+// and bounded snapshot for line/item diffs) so pinned watcher nodes persist across
+// restarts and only trigger flows when new changes appear.
+const migration053: Migration = {
+  version: 53,
+  name: 'agent_flow_watchers',
+  up({ db }: Tx): void {
+    db.exec(`
+      CREATE TABLE agent_flow_watchers (
+        flow_id         TEXT NOT NULL REFERENCES agent_flows(id) ON DELETE CASCADE,
+        node_id         TEXT NOT NULL,
+        url             TEXT NOT NULL,
+        etag            TEXT,
+        last_modified   TEXT,
+        last_hash       TEXT,
+        last_snapshot   TEXT,
+        last_checked_at TEXT,
+        last_changed_at TEXT,
+        last_error      TEXT,
+        PRIMARY KEY (flow_id, node_id)
+      );
+      CREATE INDEX idx_agent_flow_watchers_flow ON agent_flow_watchers (flow_id);
+    `);
+  },
+};
+
 /** All migrations in version order. Must be a gapless 1..N sequence. */
 export const MIGRATIONS: readonly Migration[] = [
   migration001,
@@ -1950,4 +1976,5 @@ export const MIGRATIONS: readonly Migration[] = [
   migration050,
   migration051,
   migration052,
+  migration053,
 ];

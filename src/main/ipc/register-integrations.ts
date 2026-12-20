@@ -158,6 +158,8 @@ export function registerIntegrationHandlers(deps: IntegrationDeps): void {
   router.handle('flows.stop', S['flows.stop'], (_e, input) => deps.flows.stopRun(input.runId));
   router.handle('flows.history', S['flows.history'], () => deps.flows.history());
   router.handle('flows.draft', S['flows.draft'], (_e, input) => deps.flows.draft(input.description));
+  router.handle('flows.watcherStates', S['flows.watcherStates'], (_e, input) => deps.flows.watcherStates(input.flowId));
+  router.handle('flows.checkWatcher', S['flows.checkWatcher'], (_e, input) => deps.flows.checkWatcherNow(input.flowId, input.nodeId));
   router.handle('mail.status', S['mail.status'], () => deps.mail.status());
   router.handle('mail.connect', S['mail.connect'], (_e, input) => deps.mail.connect(input.apiKey, input.owner));
   router.handle('mail.disconnect', S['mail.disconnect'], () => { deps.mail.disconnect(); });

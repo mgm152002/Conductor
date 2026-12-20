@@ -135,6 +135,8 @@ const integrations: IntegrationsBridge = {
     stopRun: (runId) => invoke('flows.stop', { runId }),
     history: () => invoke('flows.history'),
     draft: (description) => invoke('flows.draft', { description }),
+    watcherStates: (flowId) => invoke('flows.watcherStates', { flowId }),
+    checkWatcher: (flowId, nodeId) => invoke('flows.checkWatcher', { flowId, nodeId }),
   },
   mail: {
     status: () => invoke('mail.status'),
