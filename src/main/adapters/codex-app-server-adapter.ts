@@ -25,7 +25,8 @@ import { artifactOutputInstruction } from '@shared/generated-artifacts';
 //   read_only          → read-only sandbox, never ask (nothing can change)
 //   assisted_execution → workspace-write sandbox, "untrusted": every command
 //                        that isn't a known-safe read, and file changes, ask
-//   trusted_automation → workspace-write sandbox, handle MCP approvals only
+//   trusted_automation → danger-full-access (workspace-write for sandboxOnly),
+//                        handle MCP approvals only
 //
 // App-server notifications are translated into the `codex exec --json` JSONL
 // shape (thread.started / item.* / turn.*), so verification, thread resume and
@@ -84,12 +85,12 @@ export function codexThreadConfig(data: ObjectiveInput): Record<string, unknown>
   return data.webAccess === true && data.sandboxOnly !== true ? { web_search: 'live' } : undefined;
 }
 
-export function approvalPolicyFor(mode: ObjectiveInput['mode'], autoApprove = false): {
-  sandbox: 'read-only' | 'workspace-write';
+export function approvalPolicyFor(mode: ObjectiveInput['mode'], autoApprove = false, sandboxOnly = false): {
+  sandbox: 'read-only' | 'workspace-write' | 'danger-full-access';
   approvalPolicy: 'untrusted' | 'never' | typeof MCP_ONLY_APPROVALS;
 } {
   // "Never" rejects a connector's write before the app can answer for its own policy.
-  if (mode === 'trusted_automation') return { sandbox: 'workspace-write', approvalPolicy: MCP_ONLY_APPROVALS };
+  if (mode === 'trusted_automation') return { sandbox: sandboxOnly ? 'workspace-write' : 'danger-full-access', approvalPolicy: MCP_ONLY_APPROVALS };
   if (mode === 'assisted_execution' || autoApprove) return { sandbox: 'workspace-write', approvalPolicy: 'untrusted' };
   return { sandbox: 'read-only', approvalPolicy: 'never' };
 }
@@ -599,7 +600,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       if (quota !== undefined) this.push(live, 'log', { quota });
     }
 
-    const policy = approvalPolicyFor(data.mode, this.config.autoApprove?.() === true);
+    const policy = approvalPolicyFor(data.mode, this.config.autoApprove?.() === true, data.sandboxOnly === true);
     const effort = effortFor('codex', data.efforts);
     const configured = data.models?.['codex'];
     const pinned = configured !== undefined && MODEL.test(configured) ? configured : this.workingModel;

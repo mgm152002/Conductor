@@ -56,7 +56,7 @@ const wrapped = (title: string, Body: ComponentType, card = true): ComponentType
 const GROUPS: Array<{ heading?: string; pages: SettingsPageDef[] }> = [
   {
     pages: [
-      { id: 'appearance', label: 'Appearance', Icon: PaletteIcon, keywords: 'theme dark light color scheme language locale diagnostics database maintenance policy', Component: AppearanceSettings },
+      { id: 'appearance', label: 'Appearance', Icon: PaletteIcon, keywords: 'theme ai generated palette dark light color scheme language locale diagnostics database maintenance policy', Component: AppearanceSettings },
       { id: 'visual-templates', label: 'Visual templates', Icon: LayoutTemplateIcon, keywords: 'visual diagram template svg json uml flowchart architecture sequence timeline', Component: VisualTemplatesSettings },
       { id: 'execution', label: 'Execution & data', Icon: ShieldIcon, keywords: 'permissions consent data delete privacy', Component: ExecutionSettings },
       { id: 'updates', label: 'Updates', Icon: RefreshCwIcon, keywords: 'update upgrade version release download install', Component: UpdateSettings },

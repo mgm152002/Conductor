@@ -112,7 +112,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       }
       if (!((m.params.approvalPolicy === 'untrusted' && m.params.sandbox === 'workspace-write')
         || (m.params.approvalPolicy === 'never' && ['read-only', 'workspace-write'].includes(m.params.sandbox))
-        || (m.params.sandbox === 'workspace-write'
+        || (['workspace-write', 'danger-full-access'].includes(m.params.sandbox)
           && m.params.approvalPolicy?.granular?.mcp_elicitations === true
           && m.params.approvalPolicy.granular.sandbox_approval === false
           && m.params.approvalPolicy.granular.rules === false

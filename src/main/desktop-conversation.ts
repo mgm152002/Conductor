@@ -19,10 +19,18 @@ export interface PromptLinks {
 
 /** Call at startup, before `app.whenReady`, so a cold-start `open-url` is not missed. */
 export function installPromptLinks(): PromptLinks {
-  const primary = app.hasSingleInstanceLock() || app.requestSingleInstanceLock();
+  // Dev runs (`electron-vite dev`) and explicit multi-instance launches must be
+  // able to open alongside an already-running Conductor.app without hitting its
+  // single-instance lock or hijacking the installed conductor:// handler.
+  const allowMultiInstance =
+    process.env['ELECTRON_RENDERER_URL'] !== undefined ||
+    process.env['CONDUCTOR_ALLOW_MULTI_INSTANCE'] === '1';
+  const primary = allowMultiInstance || app.hasSingleInstanceLock() || app.requestSingleInstanceLock();
   if (!primary) { app.quit(); return { primary, attach: () => undefined }; }
-  if (process.defaultApp && process.argv[1] !== undefined) app.setAsDefaultProtocolClient(PROMPT_LINK_SCHEME, process.execPath, [resolve(process.argv[1])]);
-  else app.setAsDefaultProtocolClient(PROMPT_LINK_SCHEME);
+  if (!allowMultiInstance) {
+    if (process.defaultApp && process.argv[1] !== undefined) app.setAsDefaultProtocolClient(PROMPT_LINK_SCHEME, process.execPath, [resolve(process.argv[1])]);
+    else app.setAsDefaultProtocolClient(PROMPT_LINK_SCHEME);
+  }
 
   let pending: PromptLink | null = null;
   let deliver: ((link: PromptLink) => void) | undefined;

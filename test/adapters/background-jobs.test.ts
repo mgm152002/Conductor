@@ -63,6 +63,17 @@ describe('backgroundJobs', () => {
     expect(cliBinDir('opencode acp', resolve)).toBeUndefined();
   });
 
+  it('skips persistent dev servers while still waiting on finite commands', () => {
+    const devTable = [
+      p(cli, 1, cli, '/u/.local/bin/codex app-server'),
+      p(310, cli, 310, '/bin/zsh -lc npm run dev'),
+      p(311, 310, 310, 'node /repo/node_modules/.bin/electron-vite dev'),
+      p(320, cli, 320, '/bin/zsh -lc pnpm dev'),
+      p(330, cli, 330, '/bin/zsh -lc npm test'),
+    ];
+    expect(backgroundJobs(cli, devTable, new Set()).map((j) => j.pid)).toEqual([330]);
+  });
+
   it('builds the family from descendants and the process group', () => {
     expect([...processFamily(cli, table)].sort((a, b) => a - b)).toEqual([110, 120, 121, 130, 140, 160, 170, 180]);
   });

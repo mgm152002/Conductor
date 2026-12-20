@@ -80,6 +80,7 @@ import { generateArtifactFile } from '../artifacts/generate-artifact';
 import { previewFile } from '../artifacts/file-preview';
 import { previewLocalFile } from '../artifacts/local-file-preview';
 import type { ArtifactImageData } from '@shared/generated-artifacts';
+import { THEME_SCHEMAS, type GeneratedThemePayload, type ThemeGenerateInput } from '@shared/theme-contract';
 
 // Wire the workspace, settings, and task-lifecycle services onto the validated
 // IPC router. Every handler goes through `router.handle`, which enforces the
@@ -162,6 +163,8 @@ export interface DomainHandlerDeps {
   subagents?: import('../orchestrator/subagent-service').SubagentService;
   /** Generate a Space/project icon SVG with a model (see IconService). */
   generateIcon?: (input: GenerateIconInput) => Promise<string>;
+  /** Generate an AI color theme palette (light + dark) from a prompt (see ThemeService). */
+  generateTheme?: (input: ThemeGenerateInput) => Promise<GeneratedThemePayload>;
   /** Paint an agent diagram (HTML/SVG) offscreen; resolves to PNG bytes. */
   renderVisual?: (html: string) => Promise<ArtifactImageData>;
 }
@@ -257,6 +260,11 @@ export function registerDomainHandlers(deps: DomainHandlerDeps): void {
   router.handle('icon.generate', ICON_SCHEMAS['icon.generate'], async (_event, input): Promise<string> => {
     if (deps.generateIcon === undefined) throw new Error('Icon generation is not available.');
     return deps.generateIcon(input);
+  });
+
+  router.handle('theme.generate', THEME_SCHEMAS['theme.generate'], async (_event, input): Promise<GeneratedThemePayload> => {
+    if (deps.generateTheme === undefined) throw new Error('AI theme generation is not available.');
+    return deps.generateTheme(input);
   });
 
   const changesRoot = async (workspaceId: string, taskId?: string): Promise<{root:string;worktree?:boolean;shared?:boolean}> => {

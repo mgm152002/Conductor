@@ -50,7 +50,23 @@ export function searchPath(): string {
   return searchPathEntries().join(delimiter);
 }
 
-/** Environment for child processes with the full search PATH. */
-export function childEnv(): NodeJS.ProcessEnv {
-  return { ...process.env, PATH: searchPath() };
+/** Environment variables from Conductor's own Electron/npm host that must not leak into child shells or agents. */
+const HOST_ENV_KEYS = new Set([
+  'ELECTRON_RUN_AS_NODE',
+  'ELECTRON_RENDERER_URL',
+  'ELECTRON_NO_ASAR',
+  'NODE_ENV',
+  'INIT_CWD',
+]);
+
+/** Environment for child processes with the full search PATH and host Electron/npm vars stripped. */
+export function childEnv(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (value === undefined) continue;
+    if (HOST_ENV_KEYS.has(key) || key.startsWith('npm_')) continue;
+    env[key] = value;
+  }
+  env['PATH'] = searchPath();
+  return env;
 }

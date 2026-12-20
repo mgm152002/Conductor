@@ -6,6 +6,7 @@ import { CONNECTOR_SCHEMAS } from './connector-contract';
 import { INTEGRATION_SCHEMAS } from './integrations-contract';
 import { CHAT_SCHEMAS } from './chat-contract';
 import { ICON_SCHEMAS, IconDataUrl } from './icon-contract';
+import { THEME_SCHEMAS } from './theme-contract';
 import { GITHUB_SCHEMAS } from './github-contract';
 import { UPDATE_SCHEMAS } from './update-contract';
 import { REMOTE_CONDUCTOR_SCHEMAS } from './remote-conductor';
@@ -242,6 +243,7 @@ export const INVOKE_SCHEMAS = {
   ...CONNECTOR_SCHEMAS,
   ...INTEGRATION_SCHEMAS,
   ...ICON_SCHEMAS,
+  ...THEME_SCHEMAS,
   ...REMOTE_CONDUCTOR_SCHEMAS,
   ...MINI_APPS_SCHEMAS,
   'workspace.list': WorkspaceListRequest,

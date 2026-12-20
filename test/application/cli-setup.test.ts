@@ -129,6 +129,15 @@ describe('launch protocols for newly supported agents', () => {
     expect(RUNNABLE_AGENT_IDS.has('command-code')).toBe(false);
   });
 
+  it('allows unsandboxed local access in trusted_automation while keeping sandboxOnly confined', () => {
+    const trusted = { objective: 'Verify UI', rootPath: '/w', mode: 'trusted_automation' as const };
+    expect(buildObjectiveLaunch('codex', trusted).args).toContain('danger-full-access');
+    expect(buildObjectiveLaunch('antigravity', trusted).args).not.toContain('--sandbox');
+    const confined = { ...trusted, sandboxOnly: true };
+    expect(buildObjectiveLaunch('codex', confined).args).toContain('workspace-write');
+    expect(buildObjectiveLaunch('antigravity', confined).args).toContain('--sandbox');
+  });
+
   it('disables Antigravity CLI slash commands in the fallback launch', () => {
     const guidance = 'To save a working preference, use /learn followed by the preference.';
     const { args } = buildObjectiveLaunch('antigravity', { objective: 'Summarize', rootPath: '/w', guidance });

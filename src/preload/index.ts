@@ -37,6 +37,7 @@ import type { CatalogEntryView, InstallOutcome } from '@shared/catalog';
 import type { ChatBridge, ChatConversation } from '@shared/chat-contract';
 import type { QueuedMessage, QueuedMessageMode } from '@shared/message-queue';
 import type { IconBridge } from '@shared/icon-contract';
+import type { GeneratedThemePayload, ThemeGenerateInput } from '@shared/theme-contract';
 import type { GitHubBridge } from '@shared/github-contract';
 import type { UpdateBridge } from '@shared/update-contract';
 import type { ArtifactImageData, GeneratedArtifactSpec, GeneratedFile } from '@shared/generated-artifacts';
@@ -530,6 +531,7 @@ const conductor = {
     // The current macOS appearance resolved by `nativeTheme`. Changes arrive
     // over the `theme.changed` event channel (subscribe via `on`).
     get: (): Promise<Appearance> => invoke('theme.get'),
+    generate: (input: ThemeGenerateInput): Promise<GeneratedThemePayload> => invoke('theme.generate', input),
   },
   remoteConductor: {
     status: () => invoke('remoteConductor.status'),

@@ -290,7 +290,11 @@ export function buildObjectiveLaunch(id:string,input:ObjectiveInput):LocalCliSta
   if (resume === undefined && input.conversation !== undefined && input.conversation.length > 0) body['conversation'] = input.conversation;
   const stdin = [header, JSON.stringify(body)].join('\n');
   if (id === 'codex' || id.startsWith('remote:')) {
-    const sandbox = input.mode === 'assisted_execution' || input.mode === 'trusted_automation' ? 'workspace-write':'read-only';
+    const sandbox = input.mode === 'trusted_automation' && input.sandboxOnly !== true
+      ? 'danger-full-access'
+      : input.mode === 'assisted_execution' || input.mode === 'trusted_automation'
+        ? 'workspace-write'
+        : 'read-only';
     const effort = effortFor(id, input.efforts);
     const mcp = [...modelArgs(id, input.models, '-m'), ...(effort ? ['-c', `model_reasoning_effort=${tomlString(effort)}`] : []), ...codexMcpOverrides(input.mcpServers)];
     const images = codexImageArgs(input.attachments);
@@ -317,7 +321,8 @@ export function buildObjectiveLaunch(id:string,input:ObjectiveInput):LocalCliSta
     // confined by Antigravity's sandbox. Antigravity encodes reasoning effort
     // in the model id (e.g. "gemini-3.8-flash-high"), so a separate `--effort`
     // flag conflicts with `--model` and is never passed.
-    return {args:[...modelArgs(id, input.models, '--model'),'--sandbox','--dangerously-skip-permissions','--mode',readOnly ? 'plan' : 'accept-edits','--output-format','text','--disable-slash-commands','-p',argvPrompt(header, body)],cwd:input.rootPath};
+    const sandboxArgs = input.mode === 'trusted_automation' && input.sandboxOnly !== true ? [] : ['--sandbox'];
+    return {args:[...modelArgs(id, input.models, '--model'),...sandboxArgs,'--dangerously-skip-permissions','--mode',readOnly ? 'plan' : 'accept-edits','--output-format','text','--disable-slash-commands','-p',argvPrompt(header, body)],cwd:input.rootPath};
   }
   if (id === 'kiro') {
     return {args:['chat','--no-interactive',...modelArgs(id, input.models, '--model'),argvPrompt(header, body)],cwd:input.rootPath};

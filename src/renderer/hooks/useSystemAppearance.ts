@@ -1,8 +1,9 @@
-import {usePreferences} from '../stores/preferences';
+import { usePreferences } from '../stores/preferences';
 import { useEffect, useLayoutEffect } from 'react';
 import type { Appearance } from '@shared/ipc-contract';
-import { BUILT_IN_THEMES, GRAPHITE_DARK_THEME_COLORS, GRAPHITE_LIGHT_THEME_COLORS, getThemeColorsForAppearance, type ThemeColorRole } from '@shared/theme-palettes';
-import { useThemeStore, type ThemeId } from '../stores/theme-store';
+import type { ThemeColorRole } from '@shared/theme-palettes';
+import type { CustomThemeDefinition } from '@shared/theme-contract';
+import { resolveThemeColors, useThemeStore, type ThemeId } from '../stores/theme-store';
 
 // Keeps the renderer appearance in lockstep with macOS. On mount it asks the
 // main process for the current appearance (`theme.get`) and subscribes to the
@@ -22,23 +23,27 @@ export const roleVariable = (role: ThemeColorRole): string => {
 };
 
 /** Paint a theme's colours for the shown appearance onto <html>. */
-export function applyTheme(themeId: ThemeId, appearance: Appearance): void {
+export function applyTheme(
+  themeId: ThemeId,
+  appearance: Appearance,
+  customThemes: readonly CustomThemeDefinition[] = [],
+): void {
   const root = document.documentElement;
   root.classList.toggle('dark', appearance === 'dark');
   // Hint built-in form controls and scrollbars at the OS level too.
   root.style.colorScheme = appearance;
-  const palette = BUILT_IN_THEMES.find((theme) => theme.id === themeId);
-  const colors = palette !== undefined
-    ? getThemeColorsForAppearance(palette, appearance) ?? palette.colors
-    : appearance === 'dark' ? GRAPHITE_DARK_THEME_COLORS : GRAPHITE_LIGHT_THEME_COLORS;
-  for (const [role, value] of Object.entries(colors) as Array<[ThemeColorRole, string]>) root.style.setProperty(roleVariable(role), value);
+  const colors = resolveThemeColors(themeId, appearance, customThemes);
+  for (const [role, value] of Object.entries(colors) as Array<[ThemeColorRole, string]>) {
+    root.style.setProperty(roleVariable(role), value);
+  }
   root.dataset.themeId = themeId;
 }
 
 export function useSystemAppearance(): Appearance {
   const appearance = useThemeStore((state) => state.appearance);
   const themeId = useThemeStore((state) => state.themeId);
-  const {width,scale,font,accent,reduceMotion,contrast,light,dark,overrides}=usePreferences();
+  const customThemes = useThemeStore((state) => state.customThemes);
+  const { width, scale, font, reduceMotion, contrast } = usePreferences();
   const setAppearance = useThemeStore((state) => state.setAppearance);
 
   useEffect(() => {
@@ -69,17 +74,16 @@ export function useSystemAppearance(): Appearance {
 
   // Apply whenever the shown appearance or the theme changes.
   useLayoutEffect(() => {
-    applyTheme((appearance==='dark'?dark:light)||themeId, appearance);
-    const root=document.documentElement;
-    for(const [role,color] of Object.entries(overrides[appearance]))root.style.setProperty(roleVariable(role as ThemeColorRole),color);
-    root.style.setProperty('--chat-max',width+'px');
-    root.style.setProperty('--font-sans',font?'"'+font+'", system-ui':'');
-    root.style.setProperty('--primary',accent);
-    root.style.setProperty('--ring',accent);
-    root.style.fontSize=scale+'%';
-    root.toggleAttribute('data-reduce-motion',reduceMotion);
-    root.toggleAttribute('data-contrast',contrast);
-  }, [themeId, appearance,width,scale,font,accent,reduceMotion,contrast,light,dark,overrides]);
+    applyTheme(themeId, appearance, customThemes);
+    const root = document.documentElement;
+    root.style.removeProperty('--primary');
+    root.style.removeProperty('--ring');
+    root.style.setProperty('--chat-max', width + 'px');
+    root.style.setProperty('--font-sans', font ? '"' + font + '", system-ui' : '');
+    root.style.fontSize = scale + '%';
+    root.toggleAttribute('data-reduce-motion', reduceMotion);
+    root.toggleAttribute('data-contrast', contrast);
+  }, [themeId, appearance, customThemes, width, scale, font, reduceMotion, contrast]);
 
   return appearance;
 }

@@ -1,9 +1,7 @@
-import {PaletteEditor} from './PaletteEditor';
 import {LocalDiagnostics} from './LocalDiagnostics';
 import { useState } from 'react';
 import { SettingsGroup,SettingsRow,SettingsSection } from './SettingsLayout';
 import { shortcuts,usePreferences,type Command } from '../../stores/preferences';
-import { THEMES,type ThemeId } from '../../stores/theme-store';
 import { Button } from '../ui/primitives';
 import { ThreadSettings } from './ThreadSettings';
 import { LOCALES, LOCALE_NAMES, isLanguagePreference, useT } from '../../lib/i18n';
@@ -29,8 +27,6 @@ export function WorkspacePreferences(){
   return <>
     <SettingsSection title={t('settings.section.workspace')}><SettingsGroup>
       <SettingsRow title={t('settings.language')} control={<select aria-label={t('settings.language')} value={settings.language} onChange={e=>{if(isLanguagePreference(e.target.value))set({language:e.target.value});}}><option value="system">{t('settings.language.system')}</option>{LOCALES.map(l=><option key={l} value={l} lang={l}>{LOCALE_NAMES[l]}</option>)}</select>}/>
-      {(['light','dark'] as const).map(mode=><SettingsRow key={mode} title={mode==='light'?'Light theme':'Dark theme'} control={<select aria-label={mode+' palette'} value={settings[mode]} onChange={e=>set({[mode]:e.target.value as ThemeId})}><option value="">Use selected theme</option>{THEMES.map(t=><option key={t.id} value={t.id}>{t.label}</option>)}</select>}/>)}
-      <SettingsRow title="Action color" control={<><input type="color" aria-label="Action color" value={settings.accent||'#3557db'} onChange={e=>set({accent:e.target.value})}/><Button size="xs" variant="ghost" onClick={()=>set({accent:''})}>Reset</Button></>}/>
       <SettingsRow title="Conversation width" control={<><input aria-label="Conversation width" type="range" value={settings.width} min="520" max="1440" step="8" onChange={e=>set({width:Number(e.target.value)})}/>{settings.width}px</>}/>
       <SettingsRow title="Interface size" control={<><input type="range" aria-label="Interface size" value={settings.scale} min="85" max="130" step="5" onChange={e=>set({scale:Number(e.target.value)})}/>{settings.scale}%</>}/>
       <SettingsRow title="Font" control={<select aria-label="Font" value={settings.font} onChange={e=>set({font:e.target.value})}><option value="">System</option>{['Inter Variable','Helvetica Neue','Georgia','Menlo'].map(f=><option key={f}>{f}</option>)}</select>}/>
@@ -40,7 +36,6 @@ export function WorkspacePreferences(){
       {(Object.keys(options) as (keyof typeof options)[]).map(key=><SettingsRow key={key} title={options[key]} control={<input type="checkbox" aria-label={options[key]} checked={settings[key]} onChange={()=>set({[key]:!settings[key]})}/>}/>)}
     </SettingsGroup></SettingsSection>
     <ThreadSettings/>
-    <PaletteEditor/>
     <SettingsSection title={t('settings.section.shortcuts')}  action={<Button size="xs" variant="ghost" onClick={()=>{set({bindings:shortcuts});report('');}}>Restore defaults</Button>}>
       <p className="px-3 text-xs text-muted-foreground">Focus a shortcut and press its replacement. Backspace clears it. Mod is ⌘ or Ctrl.</p>
       {error&&<p role="alert" className="text-xs text-warning">{error}</p>}

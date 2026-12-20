@@ -136,6 +136,7 @@ import { AgentTitleGenerator, ThreadTitleService, TITLE_TIMEOUT_MS } from './dom
 import { PromptSuggestionService } from './domain/prompt-suggestion-service';
 import { AgentPrDescriptionGenerator } from './domain/pr-description';
 import { IconService } from './domain/icon-service';
+import { ThemeService } from './domain/theme-service';
 import { defaultModelKey } from '@shared/model-defaults';
 import { IpcChatEventEmitter, registerChatHandlers } from './ipc/register-chat';
 import { IpcMiniAppEventEmitter, registerMiniAppHandlers } from './ipc/register-mini-apps';
@@ -1241,6 +1242,9 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
     suggestNextPrompt: (taskId) => promptSuggestions.suggest(taskId),
     subagents,
     generateIcon: (input) => new IconService({
+      generateText: (prompt, description, pin) => titleGenerator.generateText(prompt, description, pin),
+    }).generate(input),
+    generateTheme: (input) => new ThemeService({
       generateText: (prompt, description, pin) => titleGenerator.generateText(prompt, description, pin),
     }).generate(input),
     renderVisual: host.renderVisual ?? (async () => {

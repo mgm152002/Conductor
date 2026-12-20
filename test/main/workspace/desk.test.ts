@@ -74,7 +74,29 @@ import { Screenshots } from '@main/desk/screenshots';
 import { SessionHistory,dialogue } from '@main/desk/history';
 import { ModelPricingService } from '@main/usage/pricing';
 import { detectDocumentFormat,formatDocument } from '@main/attachments/document-format';
+import { childEnv } from '@main/catalog/search-path';
 describe('desktop integration boundaries',()=>{
+  it('strips host Electron and npm variables from child shell environments',()=>{
+    const env=childEnv({
+      HOME:'/Users/tester',
+      ELECTRON_RUN_AS_NODE:'1',
+      ELECTRON_RENDERER_URL:'http://localhost:5173',
+      ELECTRON_NO_ASAR:'1',
+      NODE_ENV:'production',
+      INIT_CWD:'/tmp/conductor',
+      npm_lifecycle_event:'dev',
+      npm_execpath:'/usr/local/lib/node_modules/npm/bin/npm-cli.js',
+    });
+    expect(env['HOME']).toBe('/Users/tester');
+    expect(env['PATH']).toBeTruthy();
+    expect(env['ELECTRON_RUN_AS_NODE']).toBeUndefined();
+    expect(env['ELECTRON_RENDERER_URL']).toBeUndefined();
+    expect(env['ELECTRON_NO_ASAR']).toBeUndefined();
+    expect(env['NODE_ENV']).toBeUndefined();
+    expect(env['INIT_CWD']).toBeUndefined();
+    expect(env['npm_lifecycle_event']).toBeUndefined();
+    expect(env['npm_execpath']).toBeUndefined();
+  });
   it('keeps identical files in different checkouts separate during a save',async()=>{
     const sibling=join(root,'other');
     await mkdir(sibling);

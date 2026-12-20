@@ -1,4 +1,5 @@
 import {listeners} from './servers';
+import { childEnv } from '../catalog/search-path';
 import { randomUUID } from 'node:crypto';
 import { spawn, type IPty } from 'node-pty';
 import type { ShellInfo, TerminalAction, TerminalReply } from '@shared/desk';
@@ -32,7 +33,7 @@ export class Shells {
       if(this.sessions.size>=32) throw new Error('Close an unused terminal before starting another');
       const shell=action.shell==='default'?(process.env.SHELL||'/bin/sh'):'/bin/'+action.shell;
       const id=randomUUID();
-      const pty=spawn(shell,['-l'],{cwd,cols:action.cols,rows:action.rows,name:'xterm-256color',env:{...process.env,TERM:'xterm-256color',COLORTERM:'truecolor'}});
+      const pty=spawn(shell,['-l'],{cwd,cols:action.cols,rows:action.rows,name:'xterm-256color',env:{...childEnv(),TERM:'xterm-256color',COLORTERM:'truecolor'}});
       const s:Session={scope,pty,info:{id,name:shell.split('/').pop()||shell,links:[]},buffer:'',end:0};
       this.sessions.set(id,s);
       pty.onData(data=>{

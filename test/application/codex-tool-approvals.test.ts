@@ -240,6 +240,10 @@ describe('app-server mapping', () => {
     expect(approvalPolicyFor('read_only')).toEqual({ sandbox: 'read-only', approvalPolicy: 'never' });
     expect(approvalPolicyFor('assisted_execution')).toEqual({ sandbox: 'workspace-write', approvalPolicy: 'untrusted' });
     expect(approvalPolicyFor('trusted_automation')).toEqual({
+      sandbox: 'danger-full-access',
+      approvalPolicy: { granular: { sandbox_approval: false, rules: false, mcp_elicitations: true, request_permissions: false, skill_approval: false } },
+    });
+    expect(approvalPolicyFor('trusted_automation', false, true)).toEqual({
       sandbox: 'workspace-write',
       approvalPolicy: { granular: { sandbox_approval: false, rules: false, mcp_elicitations: true, request_permissions: false, skill_approval: false } },
     });

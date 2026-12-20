@@ -224,7 +224,8 @@ export class AntigravityAdapter extends GatedAgentAdapter {
     // --effort flag conflicts with --model, so it is never passed.
     // Prompts include Conductor guidance and reference data. A mention of
     // /learn in that text must not invoke Antigravity's own command.
-    const args = [...(model !== undefined ? ['--model', model] : []), '--sandbox', '--dangerously-skip-permissions',
+    const sandboxArgs = data.mode === 'trusted_automation' && data.sandboxOnly !== true ? [] : ['--sandbox'];
+    const args = [...(model !== undefined ? ['--model', model] : []), ...sandboxArgs, '--dangerously-skip-permissions',
       '--mode', readOnly ? 'plan' : 'accept-edits', '--output-format', 'stream-json', '--print-timeout', '0', '--disable-slash-commands'];
 
     if (data.mode !== 'trusted_automation') {

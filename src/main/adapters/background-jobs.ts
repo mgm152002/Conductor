@@ -58,6 +58,9 @@ export function processFamily(rootPid: number, table: readonly ProcessInfo[]): S
 /** Long-lived helpers a CLI starts for itself (MCP servers, language servers, Codex computer-use helpers), not the agent's jobs. */
 export const HELPER = /modelcontextprotocol|\bmcp\b|mcp[-_]|[-_]mcp|language-?server|langserver|\blsp\b|--stdio\b|grpc\+stdio|\bnode_repl\b|\b(gopls|rust-analyzer|clangd|jdtls|sourcekit-lsp)\b|daemon|app-server|SkyComputerUse|CUALockScreenGuardian|Codex Computer Use\.app|codex-(?:code-mode-host|exec-server)|[\\/]\.codex[\\/]computer-use[\\/]|\.app[\\/]Contents[\\/](?:SharedSupport|Helpers|XPCServices)[\\/]/i;
 
+/** Persistent dev/watch servers that are meant to stay alive after a turn rather than exit. */
+export const PERSISTENT_SERVER = /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|preview|serve|watch)\b|\belectron-vite\s+(?:dev|preview)\b|\b(?:vite|next|nuxt|astro|remix|svelte-kit)\s+(?:dev|preview)\b|\bwebpack(?:-dev-server)?\s+serve\b|\b(?:nodemon|tsx\s+watch)\b/i;
+
 /** Runtimes a CLI may be launched through; their folder says nothing about the CLI. */
 const INTERPRETER = /^(node|bun|deno|python[\d.]*|ruby|java|sh|bash|zsh)$/;
 
@@ -89,7 +92,7 @@ function isIdleShell(command: string): boolean {
   return !args.some((arg) => /^-[a-z]*c[a-z]*$/i.test(arg));
 }
 
-const isJob = (command: string, binDir?: string): boolean => !isIdleShell(command) && !HELPER.test(command) && !runsFrom(command, binDir);
+const isJob = (command: string, binDir?: string): boolean => !isIdleShell(command) && !HELPER.test(command) && !PERSISTENT_SERVER.test(command) && !runsFrom(command, binDir);
 
 /**
  * Processes the agent started during the turn that are still running, i.e.
