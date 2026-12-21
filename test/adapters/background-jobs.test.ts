@@ -44,6 +44,10 @@ describe('backgroundJobs', () => {
       p(210, cli, 210, `${bin}/codex-code-mode-host --listen grpc+stdio://`),
       p(211, cli, 211, `${bin}/codex-exec-server`),
       p(220, cli, 220, '/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl --require-browser-access'),
+      p(225, cli, 225, '/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node --experimental-vm-modules /var/folders/wq/x/T/.tmphrA3gT/kernel.js --session-id b4ec --working-dir /repo'),
+      p(226, cli, 226, '/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node /var/folders/wq/x/T/.tmphrA3gT/trusted-worker.js /repo'),
+      p(227, cli, 227, '/opt/homebrew/bin/node --experimental-vm-modules /var/folders/wq/x/T/.tmpAbC123/kernel.js --session-id b4ec --working-dir /repo'),
+      p(228, cli, 228, '/opt/homebrew/bin/node /var/folders/wq/x/T/.tmpAbC123/trusted-worker.js /repo'),
       p(221, cli, 221, '/u/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient'),
       p(222, cli, 222, 'SkyComputerUseCl'),
       p(223, cli, 223, '/u/.codex/computer-use/Codex Computer Use.app/Contents/MacOS/SkyComputerUseService'),
@@ -68,6 +72,7 @@ describe('backgroundJobs', () => {
       p(cli, 1, cli, '/u/.local/bin/codex app-server'),
       p(310, cli, 310, '/bin/zsh -lc npm run dev'),
       p(311, 310, 310, 'node /repo/node_modules/.bin/electron-vite dev'),
+      p(312, 310, 310, 'node /repo/dist/server.js'),
       p(320, cli, 320, '/bin/zsh -lc pnpm dev'),
       p(330, cli, 330, '/bin/zsh -lc npm test'),
     ];

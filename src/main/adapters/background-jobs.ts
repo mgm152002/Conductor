@@ -55,8 +55,8 @@ export function processFamily(rootPid: number, table: readonly ProcessInfo[]): S
   return family;
 }
 
-/** Long-lived helpers a CLI starts for itself (MCP servers, language servers, Codex computer-use helpers), not the agent's jobs. */
-export const HELPER = /modelcontextprotocol|\bmcp\b|mcp[-_]|[-_]mcp|language-?server|langserver|\blsp\b|--stdio\b|grpc\+stdio|\bnode_repl\b|\b(gopls|rust-analyzer|clangd|jdtls|sourcekit-lsp)\b|daemon|app-server|SkyComputerUse|CUALockScreenGuardian|Codex Computer Use\.app|codex-(?:code-mode-host|exec-server)|[\\/]\.codex[\\/]computer-use[\\/]|\.app[\\/]Contents[\\/](?:SharedSupport|Helpers|XPCServices)[\\/]/i;
+/** Long-lived helpers a CLI starts for itself (MCP servers, language servers, Codex computer-use / JS REPL helpers), not the agent's jobs. */
+export const HELPER = /modelcontextprotocol|\bmcp\b|mcp[-_]|[-_]mcp|language-?server|langserver|\blsp\b|--stdio\b|grpc\+stdio|\bnode_repl\b|[\\/]cua_node[\\/]|[\\/]\.tmp[^\\/\s]+[\\/](?:kernel|trusted-worker)\.js\b|\b(gopls|rust-analyzer|clangd|jdtls|sourcekit-lsp)\b|daemon|app-server|SkyComputerUse|CUALockScreenGuardian|Codex Computer Use\.app|codex-(?:code-mode-host|exec-server)|[\\/]\.codex[\\/]computer-use[\\/]|\.app[\\/]Contents[\\/](?:SharedSupport|Helpers|XPCServices)[\\/]/i;
 
 /** Persistent dev/watch servers that are meant to stay alive after a turn rather than exit. */
 export const PERSISTENT_SERVER = /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|preview|serve|watch)\b|\belectron-vite\s+(?:dev|preview)\b|\b(?:vite|next|nuxt|astro|remix|svelte-kit)\s+(?:dev|preview)\b|\bwebpack(?:-dev-server)?\s+serve\b|\b(?:nodemon|tsx\s+watch)\b/i;
@@ -108,7 +108,7 @@ export function backgroundJobs(rootPid: number, table: readonly ProcessInfo[], b
   const byPid = new Map(table.map((row) => [row.pid, row]));
   const nested = (row: ProcessInfo): boolean => {
     for (let parent = byPid.get(row.ppid); parent !== undefined; parent = byPid.get(parent.ppid)) {
-      if (shellPids.has(parent.pid)) return true;
+      if (shellPids.has(parent.pid) || PERSISTENT_SERVER.test(parent.command)) return true;
       if (parent.pid === rootPid || parent.pid <= 1) return false;
     }
     return false;
