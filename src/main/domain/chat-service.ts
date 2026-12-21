@@ -6,6 +6,7 @@ import { chmodSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AgentAdapter, AdapterResult, AdapterSessionHandle, AdapterStreamEvent } from '@shared/adapter';
 import { ChatSendRequest, type ChatActivity, type ChatActivityStatus, type ChatConversation, type ChatMessage, type ChatSendInput, type ChatSpace, type ChatThread, type Mem0Health } from '@shared/chat-contract';
+import { agentTasksDetail, agentTasksLabel, normalizeAgentTasks } from '@shared/agent-tasks';
 import type { ContextUsage } from '@shared/task-view';
 import { contextFromData, knownContextWindow } from '@shared/context-usage';
 import type { RunChoice } from '@shared/agent-models';
@@ -172,11 +173,13 @@ function chatActivity(event: AdapterStreamEvent, source: string): ActivityUpdate
     const key = str(data['key']) ?? str(data['toolCallId']);
     if (label === undefined && detail === undefined && key === undefined) return undefined;
     const kind = str(data['kind']);
+    const tasks = normalizeAgentTasks(data['tasks']);
     return {
       ...(label !== undefined ? { label: kind === 'reasoning' ? firstLine(label) : label.trim() } : {}),
       ...(kind !== undefined ? { kind } : {}),
       ...(detail !== undefined ? { detail } : kind === 'reasoning' && label !== undefined ? { detail: label.trim() } : {}),
       ...(key !== undefined ? { key } : {}),
+      ...(tasks.length > 0 ? { tasks } : {}),
       ...screenshotRefs(data),
       status: activityStatus(data['status']),
       source: str(data['source']) ?? source,
@@ -225,9 +228,15 @@ function chatActivity(event: AdapterStreamEvent, source: string): ActivityUpdate
   }
   if (itemType === 'web_search') return { ...base, label: `Searched “${str(item['query']) ?? ''}”`, kind: 'search', status: completed ? 'completed' : 'running' };
   if (itemType === 'todo_list') {
-    const todos = Array.isArray(item['items']) ? item['items'].map(obj).filter((todo): todo is Json => todo !== null) : [];
-    const done = todos.filter((todo) => todo['completed'] === true).length;
-    return { ...base, label: `Plan · ${done}/${todos.length} done`, kind: 'plan', detail: todos.map((todo) => `${todo['completed'] === true ? '✓' : '○'} ${str(todo['text']) ?? ''}`).join('\n'), status: 'neutral' };
+    const tasks = normalizeAgentTasks(item['items']);
+    const allDone = tasks.length > 0 && tasks.every((task) => task.status === 'completed' || task.status === 'skipped');
+    return {
+      ...base,
+      label: agentTasksLabel(tasks),
+      kind: 'plan',
+      ...(tasks.length > 0 ? { detail: agentTasksDetail(tasks), tasks } : {}),
+      status: allDone ? 'completed' : 'running',
+    };
   }
   return undefined;
 }

@@ -10,6 +10,7 @@ import type { CliEnvironment } from './local-cli-adapter';
 import { argvPrompt } from './objective-cli-adapter';
 import { isAccept, type GateRequest, type QuestionAsker, type ToolApprover } from './tool-gate';
 import { AGY_QUESTION_TOOL, askThroughTool } from './question-tools';
+import { agentTasksDetail, agentTasksLabel, normalizeAgentTasks } from '@shared/agent-tasks';
 import { contextSample, knownContextWindow, type ContextSample } from '@shared/context-usage';
 
 // Antigravity CLI (`agy -p`) asking Conductor before each tool call.
@@ -37,7 +38,7 @@ const str = (v: unknown): string | undefined => (typeof v === 'string' && v !== 
 export const AGY_READ_TOOLS: ReadonlySet<string> = new Set([
   'view_file', 'read_file', 'list_dir', 'grep_search', 'find_by_name', 'command_status', 'wait', 'wait_5_seconds', 'finish',
   'ask_question', 'list_permissions', 'list_resources', 'read_resource', 'manage_task', 'list_browser_pages',
-  'view_file_outline', 'view_code_item', 'codebase_search',
+  'view_file_outline', 'view_code_item', 'codebase_search', 'update_steps',
 ]);
 // write_file and edit_file are the names agy 1.4.7 reports at run time.
 const FILE_TOOLS = new Set(['write_to_file', 'write_file', 'edit_file', 'replace_file_content', 'multi_replace_file_content', 'sed_file', 'notebook_edit']);
@@ -49,6 +50,7 @@ const HOOK_TIMEOUT_S = 3600;
 
 /** The timeline icon family for an Antigravity tool. */
 export function agyToolKind(name: string): string {
+  if (name === 'update_steps') return 'plan';
   if (COMMAND_TOOLS.has(name)) return 'execute';
   if (FILE_TOOLS.has(name)) return 'edit';
   if (/grep|search|find|list/i.test(name)) return 'search';
@@ -71,18 +73,36 @@ const AGY_VERBS: [RegExp, string][] = [
   [/delete|remove/, 'Delete'],
 ];
 
+function extractArgs(info: Json): Json {
+  const direct = obj(info['args']) ?? obj(info['tool_args']) ?? obj(info['input']) ?? obj(info['arguments']);
+  if (direct !== null) return direct;
+  if (typeof info['arguments'] === 'string') {
+    try {
+      const parsed = obj(JSON.parse(info['arguments']));
+      if (parsed !== null) return parsed;
+    } catch { /* ignore */ }
+  }
+  return info;
+}
+
 /**
  * What the tool actually did, as the activity row's label — e.g. "View
  * a.ts", "Run npm test" — not the raw snake_case tool name.
  */
 export function agyToolLabel(name: string, info: Json): string {
-  const args = obj(info['args']) ?? obj(info['tool_args']) ?? obj(info['input']) ?? info;
-  const command = str(args['CommandLine']) ?? str(args['command']);
+  const args = extractArgs(info);
+  if (name === 'update_steps') {
+    const tasks = normalizeAgentTasks(args['steps']);
+    return tasks.length > 0 ? agentTasksLabel(tasks) : 'Update tasks';
+  }
+  const command = str(args['CommandLine']) ?? str(args['command']) ?? str(args['command_line']) ?? str(args['cmd']);
+  const summary = str(args['toolSummary']) ?? str(args['tool_summary']) ?? str(info['summary']) ?? str(info['description']);
   const query = str(args['Query']) ?? str(args['pattern']) ?? str(args['SearchTerm']);
   const path = str(args['AbsolutePath']) ?? str(args['TargetFile']) ?? str(args['Path']) ?? str(args['DirectoryPath']);
   const target = path !== undefined ? basename(path) : undefined;
   const verb = AGY_VERBS.find(([pattern]) => pattern.test(name))?.[1];
   if (verb === 'Run' && command !== undefined) return `Run ${shorten(command)}`;
+  if (verb === 'Run' && summary !== undefined) return `Run ${shorten(summary)}`;
   if (verb === 'Search' && query !== undefined) return `Search ${shorten(query, 60)}`;
   if (verb !== undefined && target !== undefined) return `${verb} ${target}`;
   if (verb !== undefined && command !== undefined) return `${verb} ${shorten(command)}`;
@@ -115,14 +135,14 @@ export function agyToolOutput(info: Json): string | undefined {
 
 /** A concise command/path summary for an Antigravity tool step. */
 export function agyToolDetail(info: Json): string | undefined {
-  const args = obj(info['args']) ?? obj(info['tool_args']) ?? obj(info['input']) ?? info;
-  const command = str(args['CommandLine']) ?? str(args['command']);
+  const args = extractArgs(info);
+  const command = str(args['CommandLine']) ?? str(args['command']) ?? str(args['command_line']) ?? str(args['cmd']);
   if (command !== undefined) return command;
   for (const key of ['AbsolutePath', 'TargetFile', 'Path', 'DirectoryPath', 'pattern', 'Query']) {
     const value = str(args[key]);
     if (value !== undefined) return value;
   }
-  const summary = str(args['toolSummary']);
+  const summary = str(args['toolSummary']) ?? str(args['tool_summary']);
   if (summary !== undefined) return summary;
   // A completion update may carry only the error; the caller renders that.
   if (args['error'] !== undefined) return undefined;
@@ -208,6 +228,67 @@ export class AntigravityAdapter extends GatedAgentAdapter {
   /** Per run: the conversation to resume, and follow-up turns used for background jobs. */
   private readonly conversations = new Map<string, string>();
   private readonly backgroundRounds = new Map<string, number>();
+  /** Tool arguments observed in PreToolUse hooks, to enrich stream-json step_update rows that omit args. */
+  private readonly hookArgs = new Map<string, { byStep: Map<string, Json>; byName: Map<string, Json[]> }>();
+  /** Sessions currently showing a "waiting for N background task(s)" activity row from stderr. */
+  private readonly bgWaitActive = new Set<string>();
+
+  protected override handleStderr(live: GatedLive, line: string): boolean {
+    const bgMatch = /^root agent idle;\s*waiting for (\d+) background task\(s\) to finish\b/i.exec(line.trim());
+    if (bgMatch === null) return false;
+    const count = Number.parseInt(bgMatch[1]!, 10);
+    this.bgWaitActive.add(live.handle.sessionId);
+    live.events.push('log', {
+      message: `Waiting for ${count} background task${count === 1 ? '' : 's'} to finish`,
+      kind: 'tool',
+      key: 'agy:bg-wait',
+      status: 'running',
+      source: 'Antigravity',
+    });
+    return true;
+  }
+
+  private settleBgWait(live: GatedLive): void {
+    if (!this.bgWaitActive.delete(live.handle.sessionId)) return;
+    live.events.push('log', {
+      message: 'Background task finished',
+      kind: 'tool',
+      key: 'agy:bg-wait',
+      status: 'completed',
+      source: 'Antigravity',
+    });
+  }
+
+  private recordHookArgs(sessionId: string, payload: Json, name: string, args: Json): void {
+    if (Object.keys(args).length === 0) return;
+    let bucket = this.hookArgs.get(sessionId);
+    if (bucket === undefined) {
+      bucket = { byStep: new Map(), byName: new Map() };
+      this.hookArgs.set(sessionId, bucket);
+    }
+    const cid = str(payload['conversationId']) ?? str(payload['conversation_id']);
+    const idx = typeof payload['stepIdx'] === 'number' ? payload['stepIdx'] : typeof payload['step_index'] === 'number' ? payload['step_index'] : undefined;
+    if (cid !== undefined && idx !== undefined) bucket.byStep.set(`${cid}:${idx}`, args);
+    const queue = bucket.byName.get(name) ?? [];
+    queue.push(args);
+    bucket.byName.set(name, queue);
+  }
+
+  private consumeHookArgs(sessionId: string, stepKey: string, name: string): Json | undefined {
+    const bucket = this.hookArgs.get(sessionId);
+    if (bucket === undefined) return undefined;
+    const byStep = bucket.byStep.get(stepKey);
+    if (byStep !== undefined) {
+      bucket.byStep.delete(stepKey);
+      const queue = bucket.byName.get(name);
+      if (queue !== undefined) {
+        const pos = queue.indexOf(byStep);
+        if (pos >= 0) queue.splice(pos, 1);
+      }
+      return byStep;
+    }
+    return bucket.byName.get(name)?.shift();
+  }
 
   constructor(config: GatedAdapterConfig, approver: ToolApprover, env?: CliEnvironment, beforeStart?: (id: string) => void,
     private readonly bridge: ApprovalBridge = sharedApprovalBridge(), private readonly questioner?: QuestionAsker) {
@@ -234,6 +315,23 @@ export class AntigravityAdapter extends GatedAgentAdapter {
           if (typeof payload['modelName'] === 'string') this.models.set(live.handle.sessionId, payload['modelName']);
           const call = obj(payload['toolCall']) ?? {};
           const name = str(call['name']) ?? 'unknown_tool';
+          const callArgs = obj(call['args']) ?? {};
+          this.recordHookArgs(live.handle.sessionId, payload, name, callArgs);
+          if (name === 'update_steps') {
+            const tasks = normalizeAgentTasks(callArgs['steps']);
+            if (tasks.length > 0) {
+              const allDone = tasks.every((t) => t.status === 'completed' || t.status === 'skipped');
+              live.events.push('log', {
+                message: agentTasksLabel(tasks),
+                detail: agentTasksDetail(tasks),
+                kind: 'plan',
+                key: 'agy:tasks',
+                tasks,
+                status: allDone ? 'completed' : 'running',
+                source: 'Antigravity',
+              });
+            }
+          }
           // ask_question has no UI in print mode: ask in the thread's question
           // panel, then hand the answer back as the hook's deny reason, which
           // Antigravity passes to the model as the tool's result.
@@ -317,24 +415,32 @@ export class AntigravityAdapter extends GatedAgentAdapter {
   }
 
   protected attach(live: GatedLive, child: ChildProcessWithoutNullStreams): void {
-    let reply = '';
-    let replyPushed = 0;
+    let fullReply = '';
+    let segmentReply = '';
+    let segmentPushed = 0;
+    let segmentSeq = 0;
     let lastReplyPush = 0;
     let replyTimer: ReturnType<typeof setTimeout> | undefined;
     let result: Json | null = null;
     const STREAM_INTERVAL_MS = 50;
     const pushReply = (force = false): void => {
       if (replyTimer !== undefined) { clearTimeout(replyTimer); replyTimer = undefined; }
-      if (reply.trim() === '' || (!force && reply.length === replyPushed)) return;
+      if (segmentReply.trim() === '' || segmentReply.length === segmentPushed) return;
       const now = Date.now();
       const wait = STREAM_INTERVAL_MS - (now - lastReplyPush);
       if (!force && wait > 0) {
         replyTimer = setTimeout(() => { pushReply(true); }, wait);
         return;
       }
-      replyPushed = reply.length;
+      segmentPushed = segmentReply.length;
       lastReplyPush = now;
-      live.events.push('log', { message: reply, kind: 'reply', key: 'agy:reply', status: force ? 'neutral' : 'running', source: 'Antigravity' });
+      live.events.push('log', {
+        message: segmentReply,
+        kind: 'reply',
+        key: `agy:reply:${segmentSeq}`,
+        status: force ? 'neutral' : 'running',
+        source: 'Antigravity',
+      });
     };
     // Label/arguments per step key, so the completion update (which may
     // carry only the output or error) still shows what ran above its result.
@@ -344,22 +450,50 @@ export class AntigravityAdapter extends GatedAgentAdapter {
       try { event = obj(JSON.parse(line)); } catch { /* not stream-json */ }
       if (event === null) { if (line.trim() !== '') live.events.push('log', { message: line }); return; }
       if (event['event'] === 'step_update') {
+        this.settleBgWait(live);
         const step = obj(event['step_update']) ?? {};
         const conversation = str(step['conversation_id']);
         if (conversation !== undefined) this.conversations.set(live.handle.sessionId, conversation);
         const stepContext = agyContextUsage(obj(step['usage']), this.models.get(live.handle.sessionId) ?? pinnedModel(live.data, 'antigravity'));
         if (stepContext !== undefined) live.events.push('log', { context: stepContext, source: 'Antigravity' });
         if (step['step_type'] === 'agent_response' && typeof step['text_delta'] === 'string') {
-          reply += step['text_delta'];
+          fullReply += step['text_delta'];
+          segmentReply += step['text_delta'];
           pushReply();
         }
         if (step['step_type'] === 'tool') {
           pushReply(true);
+          if (segmentReply !== '') {
+            segmentReply = '';
+            segmentPushed = 0;
+            segmentSeq += 1;
+          }
           const name = str(step['tool_name']) ?? 'tool';
-          const info = obj(step['tool_info']) ?? {};
-          const error = str(obj(info['error'])?.['message']);
+          const rawInfo = obj(step['tool_info']) ?? {};
+          const error = str(obj(rawInfo['error'])?.['message']);
           const state = str(step['state']);
           const key = `${str(step['conversation_id']) ?? 'agy'}:${typeof step['step_index'] === 'number' ? step['step_index'] : name}`;
+          let info = rawInfo;
+          if (!stepArgs.has(key) && Object.keys(extractArgs(rawInfo)).length === 0) {
+            const cached = this.consumeHookArgs(live.handle.sessionId, key, name);
+            if (cached !== undefined) info = { ...rawInfo, args: cached };
+          }
+          if (name === 'update_steps') {
+            const tasks = normalizeAgentTasks(extractArgs(info)['steps']);
+            if (tasks.length > 0) {
+              const allDone = tasks.every((t) => t.status === 'completed' || t.status === 'skipped');
+              live.events.push('log', {
+                message: agentTasksLabel(tasks),
+                detail: agentTasksDetail(tasks),
+                kind: 'plan',
+                key: 'agy:tasks',
+                tasks,
+                status: error !== undefined || state === 'ERROR' ? 'failed' : allDone ? 'completed' : 'running',
+                source: 'Antigravity',
+              });
+            }
+            return;
+          }
           const detail = agyToolDetail(info);
           const label = agyToolLabel(name, info);
           if (state === 'ACTIVE') {
@@ -390,15 +524,24 @@ export class AntigravityAdapter extends GatedAgentAdapter {
           }
         }
       } else if (event['event'] === 'result') {
+        this.settleBgWait(live);
         result = obj(event['result']);
       }
     });
     child.once('close', () => {
       if (replyTimer !== undefined) { clearTimeout(replyTimer); replyTimer = undefined; }
+      this.settleBgWait(live);
+      pushReply(true);
       const final = result;
       if (final === null) return; // exitResult reports the failure
       const status = str(final['status']);
-      const response = str(final['response']) ?? reply;
+      const rawResponse = str(final['response']) ?? fullReply;
+      // When prose was already streamed across multiple segments separated by
+      // tool calls, avoid emitting a concatenated full response that would
+      // overwrite an earlier segment in the timeline.
+      const response = segmentSeq > 0 && segmentReply.trim() !== '' && rawResponse.trim() !== segmentReply.trim() && rawResponse.includes(segmentReply.trim())
+        ? segmentReply
+        : rawResponse;
       const usage = obj(final['usage']);
       if (usage !== null) {
         const n = (key: string): number | undefined => (typeof usage[key] === 'number' ? usage[key] as number : undefined);
@@ -429,6 +572,8 @@ export class AntigravityAdapter extends GatedAgentAdapter {
     this.models.delete(live.handle.sessionId);
     this.conversations.delete(live.handle.sessionId);
     this.backgroundRounds.delete(live.handle.sessionId);
+    this.hookArgs.delete(live.handle.sessionId);
+    this.bgWaitActive.delete(live.handle.sessionId);
   }
 
   /**

@@ -92,6 +92,15 @@ export abstract class GatedAgentAdapter implements AgentAdapter {
   /** Wire up the running process's output. */
   protected abstract attach(live: GatedLive, child: ChildProcessWithoutNullStreams): void;
 
+  /**
+   * Optional per-line stderr interceptor. Return `true` when the line was
+   * translated into structured activity and should not be shown as raw stderr
+   * diagnostics.
+   */
+  protected handleStderr(_live: GatedLive, _line: string): boolean {
+    return false;
+  }
+
   /** Result when the process exits without the subclass having finished. */
   protected exitResult(live: GatedLive, code: number | null, signal: NodeJS.Signals | null): AdapterResult {
     if (live.cancelled) return { status: 'cancelled' };
@@ -154,7 +163,7 @@ export abstract class GatedAgentAdapter implements AgentAdapter {
     createInterface({ input: child.stderr }).on('line', (line) => {
       live.stderrTail.push(line);
       if (live.stderrTail.length > 20) live.stderrTail.shift();
-      live.events.push('stderr', line);
+      if (!this.handleStderr(live, line)) live.events.push('stderr', line);
     });
     this.attach(live, child);
     // After attach, so a subclass's own close handling settles first. An

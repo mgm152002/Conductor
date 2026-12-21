@@ -2,6 +2,7 @@ import type { Task, TaskEvent } from '@shared/domain';
 import type { TaskDetails } from '@shared/task-view';
 import type { AttachmentRef } from '@shared/attachments';
 import type { ChatActivity, ChatMessage } from '@shared/chat-contract';
+import { normalizeAgentTasks, type AgentTaskItem } from '@shared/agent-tasks';
 
 // Turns a task's persisted events into a chat timeline:
 // the user's message, collapsible groups of agent work (commands, file edits,
@@ -40,7 +41,8 @@ export type TimelineItem =
   | { kind: 'error'; id: string; text: string; at: string; stale?: boolean }
   | { kind: 'diagnostics'; id: string; text: string; at: string }
   | { kind: 'handoff'; id: string; fromAgent?: string; fromModel?: string; toAgentId: string; toAgent: string; toModel?: string; reason?: string; at: string }
-  | { kind: 'delegation'; id: string; delegationId: string; childTaskId: string; childThreadKey: string; title: string; role: string; agentId?: string; agentName?: string; model?: string; isolation: string; mode: string; at: string };
+  | { kind: 'delegation'; id: string; delegationId: string; childTaskId: string; childThreadKey: string; title: string; role: string; agentId?: string; agentName?: string; model?: string; isolation: string; mode: string; at: string }
+  | { kind: 'tasks'; id: string; key: string; source?: string; tasks: AgentTaskItem[]; at: string };
 
 type Json = Record<string, unknown>;
 
@@ -167,6 +169,7 @@ const WORK_VERBS: ReadonlyArray<{ match: RegExp; running: string; done: string }
   { match: /^(?:start|started|starting)\s+(.+)$/i, running: 'Starting', done: 'Started' },
   { match: /^(?:build|built|building)\s+(.+)$/i, running: 'Building', done: 'Built' },
   { match: /^(?:test|tested|testing)\s+(.+)$/i, running: 'Testing', done: 'Tested' },
+  { match: /^(?:wait|waited|waiting)\s+(.+)$/i, running: 'Waiting', done: 'Waited' },
 ];
 
 /**
@@ -259,6 +262,34 @@ export function buildTimeline(task: Task, details: TaskDetails | null): Timeline
   const byItemId = new Map<string, WorkEntry>();
   // ACP/Claude activities carry a tool-call key, so start/completion stay one row.
   const byKey = new Map<string, WorkEntry>();
+  // Agent-created checklists (update_steps, TodoWrite, TaskCreate/Update, ACP plan, Codex todo_list)
+  // update one card in place per key so progress reads live without repeating the list.
+  const tasksByKey = new Map<string, Extract<TimelineItem, { kind: 'tasks' }>>();
+
+  const upsertTasks = (key: string, tasks: AgentTaskItem[], at: string, source?: string): void => {
+    if (tasks.length === 0) return;
+    const existing = tasksByKey.get(key);
+    if (existing !== undefined) {
+      existing.tasks = tasks;
+      existing.at = at;
+      if (source !== undefined) existing.source = source;
+      return;
+    }
+    flushProse();
+    flushWork();
+    liveReply = null;
+    sealedReply = null;
+    const item: Extract<TimelineItem, { kind: 'tasks' }> = {
+      kind: 'tasks',
+      id: `tasks:${task.id}:${key}`,
+      key,
+      ...(source !== undefined ? { source } : {}),
+      tasks,
+      at,
+    };
+    tasksByKey.set(key, item);
+    items.push(item);
+  };
 
   const flushWork = (): void => {
     if (work.length === 0) return;
@@ -368,6 +399,14 @@ export function buildTimeline(task: Task, details: TaskDetails | null): Timeline
     }
     const detail = str(logPayload['detail']);
     const kind = str(logPayload['kind']);
+    if (kind === 'plan' || kind === 'todo') {
+      const tasks = normalizeAgentTasks(logPayload['tasks']);
+      if (tasks.length > 0) {
+        const key = str(logPayload['key']) ?? str(logPayload['toolCallId']) ?? 'tasks';
+        upsertTasks(key, tasks, event.createdAt, str(logPayload['source']));
+        return;
+      }
+    }
     if (kind === 'delegation') {
       const delegationId = str(logPayload['delegationId']);
       const childTaskId = str(logPayload['childTaskId']);
@@ -581,6 +620,13 @@ export function buildTimeline(task: Task, details: TaskDetails | null): Timeline
       if (completed) addReply(`reply:${itemId}:${event.id}`, str(item['text']) ?? '', event.createdAt);
       return;
     }
+    if (itemType === 'todo_list') {
+      const tasks = normalizeAgentTasks(item['items']);
+      if (tasks.length > 0) {
+        upsertTasks(itemId, tasks, event.createdAt);
+        return;
+      }
+    }
     const entry = workEntryFor(itemType, item, completed, event, itemId);
     if (entry === null) return;
     const existing = byItemId.get(itemId);
@@ -712,6 +758,16 @@ export function buildChatMessageTimeline(message: ChatMessage): TimelineItem[] {
       ...(entry.handoff.reason !== undefined ? { reason: entry.handoff.reason } : {}),
     }
     : null;
+  const toTasks = (entry: ChatActivity): TimelineItem | null => (entry.kind === 'plan' || entry.kind === 'todo') && entry.tasks !== undefined && entry.tasks.length > 0
+    ? {
+      kind: 'tasks',
+      id: entry.id,
+      key: entry.key ?? entry.id,
+      ...(entry.source !== undefined ? { source: entry.source } : {}),
+      tasks: entry.tasks,
+      at: entry.createdAt,
+    }
+    : null;
   if (activity.some((entry) => entry.contentOffset !== undefined) && content.trim() !== '') {
     // Interleave: prose up to each activity's offset, then that work, in
     // the order the agent actually produced them. Consecutive activities
@@ -734,6 +790,8 @@ export function buildChatMessageTimeline(message: ChatMessage): TimelineItem[] {
         items.push({ kind: 'assistant', id: `${message.id}:seg:${items.length}`, text: prose, at: entry.createdAt });
         cursor = offset;
       }
+      const tasksItem = toTasks(entry);
+      if (tasksItem !== null) { flushWork(); items.push(tasksItem); continue; }
       work.push(toEntry(entry));
     }
     flushWork();
@@ -750,6 +808,8 @@ export function buildChatMessageTimeline(message: ChatMessage): TimelineItem[] {
     for (const entry of activity) {
       const handoff = toHandoff(entry);
       if (handoff !== null) { flushWork(); items.push(handoff); continue; }
+      const tasksItem = toTasks(entry);
+      if (tasksItem !== null) { flushWork(); items.push(tasksItem); continue; }
       work.push(toEntry(entry));
     }
     flushWork();

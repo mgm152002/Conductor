@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { AttachmentIdsSchema, type AttachmentRef } from './attachments';
+import type { AgentTaskItem } from './agent-tasks';
 import { IconDataUrl } from './icon-contract';
 import type { ContextUsage } from './task-view';
 
@@ -76,6 +77,8 @@ export interface ChatActivity {
   contentOffset?: number;
   /** Set when `kind` is `handoff`: the CLI/model switch this entry records. */
   handoff?: ChatHandoff;
+  /** Structured task/checklist items when an agent creates or updates tasks. */
+  tasks?: AgentTaskItem[];
 }
 
 export interface ChatConversation {

@@ -7,6 +7,7 @@ import { GatedAgentAdapter, objectivePrompt, pinnedEffort, pinnedModel, type Gat
 import type { CliEnvironment } from './local-cli-adapter';
 import { isAccept, isSensitivePath, type GateRequest, type QuestionAsker, type ToolApprovalDecision, type ToolApprover } from './tool-gate';
 import { contextSample, knownContextWindow } from '@shared/context-usage';
+import { agentTasksDetail, normalizeAgentTasks } from '@shared/agent-tasks';
 
 // Agents driven over the Agent Client Protocol (JSON-RPC 2.0, one JSON object
 // per line on stdio; https://agentclientprotocol.com):
@@ -585,10 +586,18 @@ export class AcpAgentAdapter extends GatedAgentAdapter {
           else if (status === 'failed') activity(update, 'failed');
           break;
         }
-        case 'plan':
+        case 'plan': {
           flushThought();
-          live.events.push('log', { message: acpPlanLabel(update), kind: 'plan', source: name });
+          const tasks = normalizeAgentTasks(update['entries']);
+          const allDone = tasks.length > 0 && tasks.every((t) => t.status === 'completed' || t.status === 'skipped');
+          live.events.push('log', {
+            message: acpPlanLabel(update),
+            ...(tasks.length > 0 ? { detail: agentTasksDetail(tasks), tasks, key: 'acp:tasks', status: allDone ? 'completed' : 'running' } : {}),
+            kind: 'plan',
+            source: name,
+          });
           break;
+        }
         case 'usage_update': {
           // Context-window usage only. The ACP `cost` amount is deliberately
           // ignored: cost is estimated from recorded tokens at public prices,

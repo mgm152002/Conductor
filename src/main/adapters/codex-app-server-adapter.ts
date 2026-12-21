@@ -9,6 +9,7 @@ import type {
 import { assertNoRawSecret } from '../secrets/secrets-proxy';
 import { quotaSampleFromCodexRateLimits } from '../usage/quota';
 import { contextSample, type ContextSample } from '@shared/context-usage';
+import { agentTasksDetail, agentTasksLabel, normalizeAgentTasks } from '@shared/agent-tasks';
 import { CliNotFoundError, defaultCliEnvironment, discoverOnPath, type CliEnvironment } from './local-cli-adapter';
 import type { ObjectiveInput } from './objective-cli-adapter';
 import { QUESTION_MCP_KEY, VISUAL_OUTPUT_INSTRUCTION, attachmentPromptFields, codexMcpEnvironment, codexMcpOverrides, effortFor, mcpInstruction } from './objective-cli-adapter';
@@ -511,6 +512,22 @@ export class CodexAppServerAdapter implements AgentAdapter {
           const error = obj(params['error']);
           const text = str(error?.['message']) ?? 'Codex reported an error';
           if (params['willRetry'] !== true) turnErrors.push(text);
+          break;
+        }
+        case 'turn/plan/updated': {
+          const tasks = normalizeAgentTasks(params['plan']);
+          if (tasks.length > 0) {
+            const allDone = tasks.every((t) => t.status === 'completed' || t.status === 'skipped');
+            this.push(live, 'log', {
+              message: agentTasksLabel(tasks),
+              detail: agentTasksDetail(tasks),
+              kind: 'plan',
+              key: 'codex:tasks',
+              tasks,
+              status: allDone ? 'completed' : 'running',
+              source: 'Codex',
+            });
+          }
           break;
         }
         case 'turn/completed': {

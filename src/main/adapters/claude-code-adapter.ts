@@ -6,6 +6,7 @@ import type { CliEnvironment } from './local-cli-adapter';
 import { quotaSampleFromClaudeRateLimit } from '../usage/quota';
 import { isAccept, isSensitivePath, type GateRequest, type QuestionAsker, type ToolApprover } from './tool-gate';
 import { CLAUDE_QUESTION_TOOL, askThroughTool } from './question-tools';
+import { agentTasksDetail, agentTasksLabel, normalizeAgentTaskStatus, normalizeAgentTasks, type AgentTaskItem } from '@shared/agent-tasks';
 import { SANDBOX_MCP_KEY, SANDBOX_ONLY_NOTICE } from '@shared/sandbox-agents';
 import { contextSample } from '@shared/context-usage';
 import type { AdapterResult, AdapterSessionHandle } from '@shared/adapter';
@@ -30,7 +31,7 @@ const str = (v: unknown): string | undefined => (typeof v === 'string' && v !== 
 
 export const CLAUDE_APPROVAL_SERVER = 'conductor_approvals';
 const FILE_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
-const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'NotebookRead']);
+const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'NotebookRead', 'TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet']);
 const APPROVAL_TIMEOUT_MS = 3_600_000;
 /** How long stdin stays open after a turn for a steer Claude has not replayed yet. */
 const STEER_REPLAY_WAIT_MS = 30_000;
@@ -315,6 +316,23 @@ export class ClaudeCodeAdapter extends GatedAgentAdapter {
     // Arguments per tool_use id, so the matching tool_result can show what
     // ran above what it produced.
     const toolArgs = new Map<string, string>();
+    const taskToolIds = new Set<string>();
+    let agentTasks: AgentTaskItem[] = [];
+    let nextTaskNum = 1;
+    const emitTasks = (): void => {
+      if (agentTasks.length === 0) return;
+      const snapshot = agentTasks.map((t) => ({ ...t }));
+      const allDone = snapshot.every((t) => t.status === 'completed' || t.status === 'skipped');
+      live.events.push('log', {
+        message: agentTasksLabel(snapshot),
+        detail: agentTasksDetail(snapshot),
+        kind: 'plan',
+        key: 'claude:tasks',
+        tasks: snapshot,
+        status: allDone ? 'completed' : 'running',
+        source: 'Claude Code',
+      });
+    };
     // Token-by-token streaming from `--include-partial-messages` (`stream_event`
     // envelopes): accumulate the active text/thinking block and emit throttled
     // snapshots every ~50ms (leading + trailing) so the UI streams smoothly
@@ -454,10 +472,50 @@ export class ClaudeCodeAdapter extends GatedAgentAdapter {
           } else if (type === 'tool_use') {
             const tool = str(block['name']) ?? 'tool';
             const id = str(block['id']);
-            const detail = claudeToolDetail(tool, obj(block['input']) ?? {});
+            const input = obj(block['input']) ?? {};
+            if (tool === 'TodoWrite') {
+              if (id !== undefined) taskToolIds.add(id);
+              const normalized = normalizeAgentTasks(input['todos']);
+              if (normalized.length > 0) {
+                agentTasks = normalized;
+                emitTasks();
+              }
+              continue;
+            }
+            if (tool === 'TaskCreate') {
+              if (id !== undefined) taskToolIds.add(id);
+              const title = str(input['subject']) ?? str(input['description']);
+              if (title !== undefined) {
+                const taskId = String(nextTaskNum++);
+                agentTasks.push({ id: taskId, title, status: 'pending' });
+                emitTasks();
+              }
+              continue;
+            }
+            if (tool === 'TaskUpdate') {
+              if (id !== undefined) taskToolIds.add(id);
+              const targetId = str(input['taskId']) ?? (typeof input['taskId'] === 'number' ? String(input['taskId']) : undefined);
+              const rawStatus = str(input['status']);
+              if (targetId !== undefined) {
+                const idx = agentTasks.findIndex((t) => t.id === targetId);
+                if (idx >= 0) {
+                  if (rawStatus?.toLowerCase() === 'deleted') {
+                    agentTasks.splice(idx, 1);
+                  } else {
+                    const current = agentTasks[idx]!;
+                    const nextTitle = str(input['subject']) ?? current.title;
+                    const nextStatus = rawStatus !== undefined ? normalizeAgentTaskStatus(rawStatus) : current.status;
+                    agentTasks[idx] = { ...current, title: nextTitle, status: nextStatus };
+                  }
+                  emitTasks();
+                }
+              }
+              continue;
+            }
+            const detail = claudeToolDetail(tool, input);
             if (id !== undefined && detail !== undefined) toolArgs.set(id, detail);
             live.events.push('log', {
-              message: claudeToolLabel(tool, obj(block['input']) ?? {}),
+              message: claudeToolLabel(tool, input),
               kind: claudeToolKind(tool),
               ...(detail !== undefined ? { detail } : {}),
               ...(id !== undefined ? { key: id } : {}),
@@ -480,6 +538,7 @@ export class ClaudeCodeAdapter extends GatedAgentAdapter {
           const block = obj(raw);
           const id = str(block?.['tool_use_id']);
           if (block?.['type'] !== 'tool_result' || id === undefined) continue;
+          if (taskToolIds.delete(id)) continue;
           const output = claudeToolOutput(block);
           const args = toolArgs.get(id);
           const detail = [args, output].filter((part): part is string => part !== undefined && part !== '').join('\n\n');
@@ -554,6 +613,7 @@ function parseResult(output: string): Json | null {
 
 /** The timeline icon family for a Claude Code tool. */
 export function claudeToolKind(tool: string): string {
+  if (tool === 'TodoWrite' || tool === 'TaskCreate' || tool === 'TaskUpdate') return 'plan';
   if (tool === 'Bash' || tool === 'BashOutput') return 'execute';
   if (tool === 'Edit' || tool === 'Write' || tool === 'MultiEdit' || tool === 'NotebookEdit') return 'edit';
   if (tool === 'Glob' || tool === 'Grep' || tool === 'LS') return 'search';

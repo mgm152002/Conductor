@@ -30,7 +30,7 @@ function MarkdownText({ text, live = false }: { text: string; live?: boolean }):
 }
 import { WorkIcon } from './WorkIcon';
 import {
-  AlertCircleIcon, ChevronRightIcon, ListChecksIcon, SparklesIcon, TerminalIcon, XIcon,
+  AlertCircleIcon, CheckIcon, ChevronRightIcon, ListChecksIcon, SparklesIcon, Spinner, TerminalIcon, XIcon,
 } from '../ui/icons';
 import { AttachmentTray } from '../attachments';
 import { HandoffDivider, SubagentIcon } from './AgentMark';
@@ -258,6 +258,122 @@ function DelegationCard({ item }: { item: Extract<TimelineItem, { kind: 'delegat
   );
 }
 
+const AgentTasksCard = memo(function AgentTasksCard({ item }: { item: Extract<TimelineItem, { kind: 'tasks' }> }): React.JSX.Element {
+  const [manualOpen, setManualOpen] = useState<boolean | null>(null);
+  const total = item.tasks.length;
+  const done = item.tasks.filter((t) => t.status === 'completed').length;
+  const failed = item.tasks.filter((t) => t.status === 'failed').length;
+  const active = item.tasks.find((t) => t.status === 'in_progress');
+  const allDone = total > 0 && item.tasks.every((t) => t.status === 'completed' || t.status === 'skipped');
+  const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+  // Stay expanded while tasks are being worked through (or for compact lists);
+  // allow collapsing at any time.
+  const open = manualOpen ?? (!allDone || total <= 6);
+
+  return (
+    <section
+      aria-label="Agent tasks"
+      className="overflow-hidden rounded-xl border border-border/80 bg-card/60 text-xs"
+    >
+      <button
+        type="button"
+        onClick={() => { setManualOpen(!open); }}
+        aria-expanded={open}
+        className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-accent/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+      >
+        <ListChecksIcon
+          size={14}
+          className={cn(
+            'shrink-0',
+            failed > 0 ? 'text-destructive' : allDone ? 'text-success' : 'text-primary',
+          )}
+        />
+        <span className="shrink-0 text-[13px] font-medium text-foreground">Tasks</span>
+        {item.source !== undefined ? (
+          <span className="shrink-0 rounded-full bg-accent px-1.5 py-px text-3xs font-medium text-foreground/80">
+            {item.source}
+          </span>
+        ) : null}
+        {!open && active !== undefined ? (
+          <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+            {active.title}
+          </span>
+        ) : (
+          <span className="flex-1" />
+        )}
+        <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
+          {done}/{total} done
+        </span>
+        <span
+          className="hidden h-1.5 w-14 shrink-0 overflow-hidden rounded-full bg-muted sm:block"
+          role="progressbar"
+          aria-valuenow={done}
+          aria-valuemin={0}
+          aria-valuemax={total}
+        >
+          <span
+            className={cn(
+              'block h-full rounded-full transition-all duration-300',
+              failed > 0 ? 'bg-destructive' : allDone ? 'bg-success' : 'bg-primary',
+            )}
+            style={{ width: `${pct}%` }}
+          />
+        </span>
+        <ChevronRightIcon
+          size={13}
+          className={cn('shrink-0 text-muted-foreground/60 transition-transform', open && 'rotate-90')}
+        />
+      </button>
+      {open ? (
+        <ul className="flex flex-col gap-1.5 border-t border-border/60 px-3 py-2.5">
+          {item.tasks.map((task, index) => (
+            <li key={task.id ?? `${index}:${task.title}`} className="flex items-start gap-2.5">
+              <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center" aria-hidden="true">
+                {task.status === 'completed' ? (
+                  <span className="flex size-3.5 items-center justify-center rounded-full bg-success/15 text-success">
+                    <CheckIcon size={10} />
+                  </span>
+                ) : task.status === 'in_progress' ? (
+                  <Spinner size={12} className="text-info" />
+                ) : task.status === 'failed' ? (
+                  <span className="flex size-3.5 items-center justify-center rounded-full bg-destructive/15 text-destructive">
+                    <XIcon size={10} />
+                  </span>
+                ) : task.status === 'skipped' ? (
+                  <span className="text-[11px] leading-none text-muted-foreground/60">–</span>
+                ) : (
+                  <span className="size-3 rounded-full border border-muted-foreground/45" />
+                )}
+              </span>
+              <span
+                className={cn(
+                  'min-w-0 flex-1 text-[13px] leading-[1.4] break-words',
+                  task.status === 'completed' && 'text-muted-foreground line-through decoration-muted-foreground/40',
+                  task.status === 'in_progress' && 'font-medium text-foreground',
+                  task.status === 'failed' && 'text-destructive-foreground',
+                  task.status === 'skipped' && 'text-muted-foreground/70 line-through',
+                  task.status === 'pending' && 'text-foreground/80',
+                )}
+              >
+                {task.title}
+              </span>
+              {task.status === 'in_progress' ? (
+                <span className="mt-0.5 shrink-0 rounded-full bg-info/12 px-1.5 py-px text-3xs font-medium text-info">
+                  In progress
+                </span>
+              ) : task.status === 'failed' ? (
+                <span className="mt-0.5 shrink-0 rounded-full bg-destructive/12 px-1.5 py-px text-3xs font-medium text-destructive">
+                  Failed
+                </span>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </section>
+  );
+});
+
 export const MessagesTimeline = memo(function MessagesTimeline({ items, live, taskId, onEdit, editor, requestText }: {
   items: TimelineItem[]; live: boolean; taskId?: string | undefined;
   /** Completed chat turns can add answer controls to a plain-text quiz. */
@@ -332,6 +448,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({ items, live, ta
           ) : null}
           {item.kind === 'diagnostics' ? <Diagnostics text={item.text} /> : null}
           {item.kind === 'delegation' ? <DelegationCard item={item} /> : null}
+          {item.kind === 'tasks' ? <AgentTasksCard item={item} /> : null}
         </li>
       ))}
     </ol>
