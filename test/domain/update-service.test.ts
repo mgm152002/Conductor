@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { UpdateService, appBundlePath, compareVersions, pickDmg } from '@main/domain/update-service';
+import { INSTALL_SCRIPT, UpdateService, appBundlePath, compareVersions, pickDmg } from '@main/domain/update-service';
 
 const bytes = Buffer.from('fake dmg bytes');
 const digest = `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
@@ -65,5 +65,8 @@ describe('UpdateService', () => {
   it('refuses downloads from other hosts', async () => {
     const rel = release({ assets: [{ name: 'c-arm64.dmg', browser_download_url: 'https://evil.example/c.dmg', size: 1 }] });
     await expect(setup(rel).service.install()).rejects.toThrow(/unexpected host/);
+  });
+  it('clears stale ScreenCapture TCC entries after ad-hoc re-signing', () => {
+    expect(INSTALL_SCRIPT).toContain('/usr/bin/tccutil reset ScreenCapture "$BUNDLE_ID"');
   });
 });

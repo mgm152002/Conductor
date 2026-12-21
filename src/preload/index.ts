@@ -351,6 +351,7 @@ const conductor = {
     clone: (input:Input<'desk.clone'>):Promise<import('@shared/desk').CloneJob[]>=>invoke('desk.clone',input),
     repos: (input:Input<'desk.repos'>):Promise<import('@shared/desk').ProjectRepository[]>=>invoke('desk.repos',input),
     windows: (id?:string):Promise<{id:string;name:string;image:string}[]>=>invoke('desk.windows',{id}),
+    screenPermission: (op:Input<'desk.screenPermission'>['op']):Promise<import('@shared/desk').ScreenPermissionReply>=>invoke('desk.screenPermission',{op}),
     files: (taskId:string, path:string):Promise<FileEntry[]> => invoke('desk.files',{taskId,path}),
     read: (taskId:string, path:string):Promise<DocumentFile> => invoke('desk.read',{taskId,path}),
     save: (input:Input<'desk.save'>):Promise<DocumentFile> => invoke('desk.save',input),

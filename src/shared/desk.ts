@@ -54,6 +54,7 @@ export const DESK = {
     z.object({op:z.literal('remove'),workspaceId:z.uuid(),name:repoName}),
   ]),
   'desk.windows':z.object({id:z.string().max(256).optional()}),
+  'desk.screenPermission':z.object({op:z.enum(['status','openSettings','resetAndOpenSettings','relaunch'])}),
   'desk.checkouts':z.object({workspaceId:z.uuid()}),
   'desk.refs':z.object({workspaceId:z.uuid()}),
   'desk.title':z.object({taskId}),
@@ -131,3 +132,4 @@ export interface DevelopmentServer{pid:number;session:string;name:string;port:nu
 
 export interface DatabaseSizes { fileBytes:number; walBytes:number; pageBytes:number; freeBytes:number }
 export interface MaintenanceReport { ok:boolean; integrity:string[]; vacuumed:boolean; before:DatabaseSizes; after:DatabaseSizes }
+export interface ScreenPermissionReply { platform:string; status:string; bundleId?:string; reset?:boolean; error?:string }

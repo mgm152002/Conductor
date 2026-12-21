@@ -19,8 +19,9 @@ export function openContextSource(item:Pick<ContextItem,'kind'|'source'>){
   document.dispatchEvent(new CustomEvent('conductor:open-context',{detail:item}));
 }
 export function Tool({icon:Icon,label,active,click,children,disabled,className}:{icon:LucideIcon;label:string;active?:boolean;click:()=>void;children?:ReactNode;disabled?:boolean;className?:string}){
-  return <button type="button" aria-label={label} title={label} aria-pressed={active} disabled={disabled} onClick={click}
-    className={cn('inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-40',active&&'bg-accent text-foreground',className)}>
+  const labeled = children !== undefined && children !== null && children !== false && children !== '';
+  return <button type="button" aria-label={label} title={label} aria-pressed={active} data-labeled={labeled || undefined} disabled={disabled} onClick={click}
+    className={cn('inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-40',active&&'bg-accent text-foreground',className)}>
     <Icon size={13.5} className="shrink-0"/>{children}</button>;
 }
 export function DeskEmptyState({icon:Icon,title,description,action}:{icon:LucideIcon;title:string;description?:ReactNode;action?:ReactNode}){

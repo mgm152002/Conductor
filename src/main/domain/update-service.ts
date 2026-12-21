@@ -64,6 +64,10 @@ codesign --force --deep --sign - "$STAGE" || restore
 mv "$APP" "$OLD" || restore
 mv "$STAGE" "$APP" || restore
 rm -rf "$OLD"
+# Ad-hoc signing produces a new CDHash on every update; clear any stale
+# ScreenCapture TCC entry so System Settings doesn't show a broken enabled toggle.
+BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist" 2>/dev/null || echo com.conductor.app)"
+/usr/bin/tccutil reset ScreenCapture "$BUNDLE_ID" >/dev/null 2>&1 || true
 cleanup
 open "$APP"
 `;

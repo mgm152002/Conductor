@@ -1,6 +1,6 @@
 import {mkdtemp,mkdir,realpath} from 'node:fs/promises';
 import {join} from 'node:path';
-import {desktopCapturer,systemPreferences} from 'electron';
+import {desktopCapturer,shell,systemPreferences} from 'electron';
 import { existsSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -26,6 +26,12 @@ import { addRepository,projectRepositories,removeRepository,repositoriesForRoot,
 import { Previews } from './preview';
 import { SessionHistory } from './history';
 import { Shells } from './shells';
+import {
+  SCREEN_RECORDING_SETTINGS_URL,
+  formatScreenRecordingDeniedError,
+  readBundleIdentifier,
+  resetScreenCapturePermission,
+} from './screen-permission';
 
 export function registerDesk(services:AppServices,getWindows:()=>BrowserWindow[],switchWindow:(source:BrowserWindow,taskId:string)=>void) {
   const {router,orchestrator,workspaces,store}=services;
@@ -134,10 +140,37 @@ export function registerDesk(services:AppServices,getWindows:()=>BrowserWindow[]
     if(i.op==='remove')return removeRepository(store,project.id,i.name);
     return projectRepositories(store,project.id);
   },local);
+  const screenStatus=()=>process.platform==='darwin'?systemPreferences.getMediaAccessStatus('screen'):'granted';
+  const screenBundleId=()=>process.platform==='darwin'?readBundleIdentifier(process.execPath,app.isPackaged?'com.conductor.app':undefined):undefined;
+  router.handle('desk.screenPermission',DESK['desk.screenPermission'],async(e,i)=>{
+    check(e);
+    const bundleId=screenBundleId();
+    if(i.op==='relaunch'){
+      app.relaunch();
+      setImmediate(()=>app.exit(0));
+      return {platform:process.platform,status:screenStatus(),...(bundleId?{bundleId}:{})};
+    }
+    if(i.op==='openSettings'){
+      if(process.platform==='darwin')await shell.openExternal(SCREEN_RECORDING_SETTINGS_URL);
+      return {platform:process.platform,status:screenStatus(),...(bundleId?{bundleId}:{})};
+    }
+    if(i.op==='resetAndOpenSettings'){
+      if(process.platform!=='darwin')return {platform:process.platform,status:'granted'};
+      const outcome=await resetScreenCapturePermission(bundleId);
+      await shell.openExternal(SCREEN_RECORDING_SETTINGS_URL);
+      return {
+        platform:process.platform,
+        status:screenStatus(),
+        ...(outcome.bundleId?{bundleId:outcome.bundleId}:bundleId?{bundleId}:{}),
+        reset:outcome.reset,
+        ...(outcome.error?{error:outcome.error}:{}),
+      };
+    }
+    return {platform:process.platform,status:screenStatus(),...(bundleId?{bundleId}:{})};
+  },local);
   router.handle('desk.windows',DESK['desk.windows'],async(e,i)=>{
     check(e);
     const size=i.id?1920:0;
-    const screenStatus=()=>process.platform==='darwin'?systemPreferences.getMediaAccessStatus('screen'):'granted';
     let sources:Electron.DesktopCapturerSource[];
     try{
       sources=await desktopCapturer.getSources({types:['window'],thumbnailSize:{width:size,height:size}});
@@ -145,14 +178,14 @@ export function registerDesk(services:AppServices,getWindows:()=>BrowserWindow[]
       const detail=err instanceof Error?err.message:typeof err==='string'&&err.trim()?err.trim():String(err);
       const status=screenStatus();
       if(status!=='granted'){
-        throw new Error(`Screen Recording permission is ${status}. Enable this app in System Settings → Privacy & Security → Screen & System Audio Recording (if already enabled after a rebuild, remove and re-add it), then quit and reopen the app. (${detail})`);
+        throw new Error(formatScreenRecordingDeniedError(status,detail));
       }
       throw new Error(detail||'Failed to capture windows.');
     }
     if(sources.length===0){
       const status=screenStatus();
       if(status!=='granted'){
-        throw new Error(`Screen Recording permission is ${status}. Enable this app in System Settings → Privacy & Security → Screen & System Audio Recording (if already enabled after a rebuild, remove and re-add it), then quit and reopen the app.`);
+        throw new Error(formatScreenRecordingDeniedError(status));
       }
     }
     return sources.filter(s=>!i.id||s.id===i.id).map(s=>({id:s.id,name:s.name,image:i.id&&!s.thumbnail.isEmpty()?s.thumbnail.toDataURL():''}));

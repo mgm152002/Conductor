@@ -261,7 +261,7 @@ export function ChatHeader({ project, task, title, tools, panels }: { tools: Rea
       {task !== null && (task.state === 'RECOVERABLE_INTERRUPTION' || task.state === 'BLOCKED') ? (
         <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => { void resume(false); }}><PlayIcon size={12} />{busy === 'resume' ? 'Resuming…' : t('thread.resume')}</Button>
       ) : null}
-      <div role="group" aria-label="Thread panels" className="flex shrink-0 items-center gap-0.5 [&>button[aria-pressed=true]]:bg-accent/50 [&>button]:size-7 [&>button]:px-0 [&>button>svg]:size-[15px]">
+      <div role="group" aria-label="Thread panels" className="flex shrink-0 items-center gap-0.5 [&>button[aria-pressed=true]]:bg-accent/50 [&>button:not([data-labeled])]:size-7 [&>button:not([data-labeled])]:px-0 [&>button>svg]:size-[15px]">
         {panels}
         {task !== null ? (
           <Button size="icon" variant="ghost" aria-label={detailsOpen ? t('thread.hideDetails') : t('thread.showDetails')} aria-pressed={detailsOpen} title="Plan, checks, files and context" onClick={() => { setDetailsOpen(!detailsOpen); }} className={cn(detailsOpen && 'bg-accent text-foreground')}>
