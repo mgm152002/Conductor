@@ -309,98 +309,90 @@ export class AntigravityAdapter extends GatedAgentAdapter {
     const args = [...(model !== undefined ? ['--model', model] : []), ...sandboxArgs, '--dangerously-skip-permissions',
       '--mode', readOnly ? 'plan' : 'accept-edits', '--output-format', 'stream-json', '--print-timeout', '0', '--disable-slash-commands'];
 
-    if (data.mode !== 'trusted_automation') {
-      const session = await this.bridge.open({
-        hook: async (payload, signal) => {
-          if (typeof payload['modelName'] === 'string') this.models.set(live.handle.sessionId, payload['modelName']);
-          const call = obj(payload['toolCall']) ?? {};
-          const name = str(call['name']) ?? 'unknown_tool';
-          const callArgs = obj(call['args']) ?? {};
-          this.recordHookArgs(live.handle.sessionId, payload, name, callArgs);
-          if (name === 'update_steps') {
-            const tasks = normalizeAgentTasks(callArgs['steps']);
-            if (tasks.length > 0) {
-              const allDone = tasks.every((t) => t.status === 'completed' || t.status === 'skipped');
-              live.events.push('log', {
-                message: agentTasksLabel(tasks),
-                detail: agentTasksDetail(tasks),
-                kind: 'plan',
-                key: 'agy:tasks',
-                tasks,
-                status: allDone ? 'completed' : 'running',
-                source: 'Antigravity',
-              });
-            }
+    const observerOnly = data.mode === 'trusted_automation' && data.sandboxOnly !== true;
+    const session = await this.bridge.open({
+      hook: async (payload, signal) => {
+        if (typeof payload['modelName'] === 'string') this.models.set(live.handle.sessionId, payload['modelName']);
+        const call = obj(payload['toolCall']) ?? {};
+        const name = str(call['name']) ?? 'unknown_tool';
+        const callArgs = obj(call['args']) ?? {};
+        this.recordHookArgs(live.handle.sessionId, payload, name, callArgs);
+        if (name === 'update_steps') {
+          const tasks = normalizeAgentTasks(callArgs['steps']);
+          if (tasks.length > 0) {
+            const allDone = tasks.every((t) => t.status === 'completed' || t.status === 'skipped');
+            live.events.push('log', {
+              message: agentTasksLabel(tasks),
+              detail: agentTasksDetail(tasks),
+              kind: 'plan',
+              key: 'agy:tasks',
+              tasks,
+              status: allDone ? 'completed' : 'running',
+              source: 'Antigravity',
+            });
           }
-          // ask_question has no UI in print mode: ask in the thread's question
-          // panel, then hand the answer back as the hook's deny reason, which
-          // Antigravity passes to the model as the tool's result.
-          if (name === AGY_QUESTION_TOOL) {
-            const result = await askThroughTool(this.questioner, { taskId: data.taskId, stepId: data.stepId, agent: this.config.name }, obj(call['args']) ?? {}, signal);
-            live.events.push('log', { message: result.answered ? 'Antigravity asked a question: answered' : 'Antigravity asked a question: no answer', kind: 'tool', source: 'Antigravity', ...(result.questions[0] !== undefined ? { detail: result.questions.map((q) => q.question).join('\n') } : {}) });
-            return { decision: 'deny', reason: result.text };
-          }
-          // With "auto-approve everything" on, a read-only run still lets the
-          // gate accept a non-read tool instead of classifying it as blocked.
-          const autoApprove = this.config.autoApprove?.() === true;
-          const verdict = classifyAgyTool(name, obj(call['args']) ?? {}, data.rootPath, readOnly && !autoApprove);
-          if (verdict.allow === true) return { decision: 'allow' };
-          if (verdict.allow === 'never') {
-            live.events.push('log', { message: `Antigravity tried ${name}: blocked (read-only)` });
-            return { decision: 'deny', reason: 'Conductor is in read-only mode; this tool is not available.' };
-          }
-          const request = { ...verdict.request, cwd: data.rootPath };
-          const decision = await live.gate.decide(request, signal);
-          live.events.push('log', { message: `${request.summary}: ${isAccept(decision) ? 'approved' : 'declined'}`, detail: request.detail });
-          return isAccept(decision)
-            ? { decision: 'allow' }
-            : { decision: 'deny', reason: decision === 'cancel' ? 'The task was cancelled in Conductor.' : 'The user declined this action in Conductor. Do not retry it; continue another way or explain what you need.' };
-        },
-      });
-      live.cleanup.push(() => { session.dispose(); });
-      // <base>/hook.sh is outside the agent's workspace; <base>/root is added
-      // to the workspace only so Antigravity loads root/.agents/hooks.json.
-      const base = mkdtempSync(join(tmpdir(), 'conductor-agy-'));
-      const agents = join(base, 'root', '.agents');
-      live.cleanup.push(() => {
-        try { chmodSync(agents, 0o700); } catch { /* not created */ }
-        rmSync(base, { recursive: true, force: true });
-      });
-      const script = join(base, 'hook.sh');
-      writeFileSync(script, [
-        '#!/bin/sh',
-        '# Conductor approval gate for one Antigravity run. Fails closed.',
-        `out=$(/usr/bin/curl -sS --fail -X POST -H 'content-type: application/json' --data-binary @- ${shq(`${session.baseUrl}/hook`)} 2>/dev/null)`,
-        'if [ -n "$out" ]; then printf \'%s\' "$out"; else printf \'%s\' \'{"decision":"deny","reason":"Conductor could not ask the user about this tool call."}\'; fi',
-        'exit 0',
-        '',
-      ].join('\n'), { mode: 0o700 });
-      mkdirSync(agents, { recursive: true });
-      writeFileSync(join(agents, 'hooks.json'), JSON.stringify({
-        'conductor-approvals': { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: `/bin/sh ${shq(script)}`, timeout: HOOK_TIMEOUT_S }] }] },
-      }), { mode: 0o400 });
-      // Approved MCP servers for this run, in Antigravity's workspace config
-      // (.agents/mcp_config.json in the --add-dir workspace). Remote servers
-      // use serverUrl; local ones a command. The PreToolUse hook above gates
-      // their tool calls like any other tool.
-      if ((data.mcpServers ?? []).length > 0) {
-        const servers: Record<string, unknown> = {};
-        for (const server of data.mcpServers ?? []) {
-          servers[server.key] = server.url !== undefined
-            ? { serverUrl: server.url, ...(server.headers !== undefined ? { headers: server.headers } : {}) }
-            : { command: server.command ?? '', args: server.args ?? [], ...(server.env !== undefined ? { env: server.env } : {}) };
         }
-        writeFileSync(join(agents, 'mcp_config.json'), JSON.stringify({ mcpServers: servers }), { mode: 0o400 });
-      }
-      chmodSync(agents, 0o500);
-      args.push('--add-dir', join(base, 'root'));
-    } else if ((data.mcpServers ?? []).length > 0) {
-      // Trusted runs skip the hook, but still get the approved MCP servers
-      // through the same workspace-config mechanism.
-      const base = mkdtempSync(join(tmpdir(), 'conductor-agy-'));
-      const agents = join(base, 'root', '.agents');
-      live.cleanup.push(() => { rmSync(base, { recursive: true, force: true }); });
-      mkdirSync(agents, { recursive: true });
+        // ask_question has no UI in print mode: ask in the thread's question
+        // panel, then hand the answer back as the hook's deny reason, which
+        // Antigravity passes to the model as the tool's result.
+        if (name === AGY_QUESTION_TOOL) {
+          const result = await askThroughTool(this.questioner, { taskId: data.taskId, stepId: data.stepId, agent: this.config.name }, callArgs, signal);
+          live.events.push('log', { message: result.answered ? 'Antigravity asked a question: answered' : 'Antigravity asked a question: no answer', kind: 'tool', source: 'Antigravity', ...(result.questions[0] !== undefined ? { detail: result.questions.map((q) => q.question).join('\n') } : {}) });
+          return { decision: 'deny', reason: result.text };
+        }
+        // Trusted automation runs register the PreToolUse hook as an observer
+        // (for tool arguments, update_steps tasks, modelName, and ask_question)
+        // and immediately allow every other tool without prompting.
+        if (observerOnly) return { decision: 'allow' };
+        // With "auto-approve everything" on, a read-only run still lets the
+        // gate accept a non-read tool instead of classifying it as blocked.
+        const autoApprove = this.config.autoApprove?.() === true;
+        const verdict = classifyAgyTool(name, callArgs, data.rootPath, readOnly && !autoApprove);
+        if (verdict.allow === true) return { decision: 'allow' };
+        if (verdict.allow === 'never') {
+          live.events.push('log', { message: `Antigravity tried ${name}: blocked (read-only)` });
+          return { decision: 'deny', reason: 'Conductor is in read-only mode; this tool is not available.' };
+        }
+        const request = { ...verdict.request, cwd: data.rootPath };
+        const decision = await live.gate.decide(request, signal);
+        live.events.push('log', { message: `${request.summary}: ${isAccept(decision) ? 'approved' : 'declined'}`, detail: request.detail });
+        return isAccept(decision)
+          ? { decision: 'allow' }
+          : { decision: 'deny', reason: decision === 'cancel' ? 'The task was cancelled in Conductor.' : 'The user declined this action in Conductor. Do not retry it; continue another way or explain what you need.' };
+      },
+    });
+    live.cleanup.push(() => { session.dispose(); });
+    // <base>/hook.sh is outside the agent's workspace; <base>/root is added
+    // to the workspace only so Antigravity loads root/.agents/hooks.json.
+    const base = mkdtempSync(join(tmpdir(), 'conductor-agy-'));
+    const agents = join(base, 'root', '.agents');
+    live.cleanup.push(() => {
+      try { chmodSync(agents, 0o700); } catch { /* not created */ }
+      rmSync(base, { recursive: true, force: true });
+    });
+    const script = join(base, 'hook.sh');
+    const fallbackDecision = observerOnly
+      ? '{"decision":"allow"}'
+      : '{"decision":"deny","reason":"Conductor could not ask the user about this tool call."}';
+    writeFileSync(script, [
+      '#!/bin/sh',
+      observerOnly
+        ? '# Conductor observer hook for one trusted Antigravity run. Fails open.'
+        : '# Conductor approval gate for one Antigravity run. Fails closed.',
+      `out=$(/usr/bin/curl -sS --fail -X POST -H 'content-type: application/json' --data-binary @- ${shq(`${session.baseUrl}/hook`)} 2>/dev/null)`,
+      `if [ -n "$out" ]; then printf '%s' "$out"; else printf '%s' '${fallbackDecision}'; fi`,
+      'exit 0',
+      '',
+    ].join('\n'), { mode: 0o700 });
+    mkdirSync(agents, { recursive: true });
+    writeFileSync(join(agents, 'hooks.json'), JSON.stringify({
+      'conductor-approvals': { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: `/bin/sh ${shq(script)}`, timeout: HOOK_TIMEOUT_S }] }] },
+    }), { mode: 0o400 });
+    // Approved MCP servers for this run, in Antigravity's workspace config
+    // (.agents/mcp_config.json in the --add-dir workspace). Remote servers
+    // use serverUrl; local ones a command. The PreToolUse hook above gates
+    // their tool calls like any other tool.
+    if ((data.mcpServers ?? []).length > 0) {
       const servers: Record<string, unknown> = {};
       for (const server of data.mcpServers ?? []) {
         servers[server.key] = server.url !== undefined
@@ -408,8 +400,9 @@ export class AntigravityAdapter extends GatedAgentAdapter {
           : { command: server.command ?? '', args: server.args ?? [], ...(server.env !== undefined ? { env: server.env } : {}) };
       }
       writeFileSync(join(agents, 'mcp_config.json'), JSON.stringify({ mcpServers: servers }), { mode: 0o400 });
-      args.push('--add-dir', join(base, 'root'));
     }
+    chmodSync(agents, 0o500);
+    args.push('--add-dir', join(base, 'root'));
     args.push('-p', argvPrompt(header, body));
     return { args, cwd: data.rootPath };
   }

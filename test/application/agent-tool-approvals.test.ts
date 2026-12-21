@@ -134,7 +134,7 @@ describe.each([
 describe('trusted automation never asks', () => {
   it.each([
     ['claude-code', 'decision=allow'],
-    ['antigravity', 'nohook read=allow first=allow'],
+    ['antigravity', 'read=allow first=allow second=allow'],
     ['opencode', 'decision=once config=none'],
   ] as const)('%s', async (agent, reply) => {
     const { runner, machine, workspace, store, root } = await setup(agent, 'trusted_automation');

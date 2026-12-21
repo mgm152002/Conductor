@@ -141,4 +141,95 @@ describe('AntigravityAdapter stream deduplication, stderr background tasks, and 
       { title: 'Run tests', status: 'pending' },
     ]);
   });
+
+  it('registers an observer PreToolUse hook in trusted_automation mode to capture update_steps and tool args without prompting', async () => {
+    const fake = fakeChild();
+    let capturedHook: ((payload: Record<string, unknown>, signal: AbortSignal) => Promise<Record<string, unknown>>) | undefined;
+    let askedApprovals = 0;
+    let spawnArgs: string[] = [];
+    const fakeBridge = {
+      open: async (handlers: { hook?: (payload: Record<string, unknown>, signal: AbortSignal) => Promise<Record<string, unknown>> }) => {
+        capturedHook = handlers.hook;
+        return { baseUrl: 'http://127.0.0.1:9', dispose: () => {} };
+      },
+    };
+    const adapter = new AntigravityAdapter(
+      { id: 'antigravity', name: 'Antigravity', command: 'agy', capabilities: [] },
+      async () => { askedApprovals += 1; return 'accept'; },
+      {
+        pathEntries: ['/usr/bin'],
+        isExecutable: () => true,
+        isPidAlive: () => false,
+        spawn: (_cmd, args) => { spawnArgs = [...args]; return fake.child; },
+      },
+      undefined,
+      fakeBridge as never,
+    );
+
+    const handle = await adapter.start({ objective: 'Run trusted plan', rootPath: '/tmp/repo', mode: 'trusted_automation' });
+    expect(spawnArgs).toContain('--add-dir');
+    expect(capturedHook).toBeDefined();
+
+    const collected: AdapterStreamEvent[] = [];
+    const draining = (async () => { for await (const ev of adapter.stream(handle)) collected.push(ev); })();
+
+    const signal = new AbortController().signal;
+    const cid = 'conv-trusted';
+
+    // Hook observes update_steps and auto-allows it without prompting.
+    expect(await capturedHook!({
+      conversationId: cid,
+      stepIdx: 1,
+      toolCall: {
+        name: 'update_steps',
+        args: {
+          steps: [
+            { title: 'Apply observer hook', status: 'done' },
+            { title: 'Run test suite', status: 'in_progress' },
+          ],
+        },
+      },
+    }, signal)).toEqual({ decision: 'allow' });
+
+    // Hook observes run_command and auto-allows it without prompting.
+    expect(await capturedHook!({
+      conversationId: cid,
+      stepIdx: 2,
+      toolCall: {
+        name: 'run_command',
+        args: { CommandLine: 'npm test', toolSummary: 'Unit test execution' },
+      },
+    }, signal)).toEqual({ decision: 'allow' });
+
+    // Antigravity's stream-json step_update events omit tool_info.args; adapter
+    // should enrich them from the observer hook cache.
+    const send = (obj: Record<string, unknown>): void => { fake.stdout.write(`${JSON.stringify(obj)}\n`); };
+    send({ event: 'step_update', step_update: { conversation_id: cid, step_index: 1, state: 'DONE', step_type: 'tool', tool_name: 'update_steps', tool_info: {} } });
+    send({ event: 'step_update', step_update: { conversation_id: cid, step_index: 2, state: 'ACTIVE', step_type: 'tool', tool_name: 'run_command', tool_info: {} } });
+    send({ event: 'step_update', step_update: { conversation_id: cid, step_index: 2, state: 'DONE', step_type: 'tool', tool_name: 'run_command', tool_info: { response: 'ok' } } });
+    send({ event: 'result', result: { conversation_id: cid, status: 'SUCCESS', response: 'Done.' } });
+    fake.close(0);
+
+    await draining;
+    await adapter.await(handle);
+
+    expect(askedApprovals).toBe(0);
+
+    const planLogs = collected
+      .filter((e) => e.kind === 'log' && typeof e.data === 'object' && e.data !== null && (e.data as Record<string, unknown>)['kind'] === 'plan')
+      .map((e) => e.data as Record<string, unknown>);
+    expect(planLogs.length).toBeGreaterThanOrEqual(1);
+    expect(planLogs[0]?.['key']).toBe('agy:tasks');
+    expect(planLogs[0]?.['tasks']).toEqual([
+      { title: 'Apply observer hook', status: 'completed' },
+      { title: 'Run test suite', status: 'in_progress' },
+    ]);
+
+    const cmdLogs = collected
+      .filter((e) => e.kind === 'log' && typeof e.data === 'object' && e.data !== null && (e.data as Record<string, unknown>)['key'] === `${cid}:2`)
+      .map((e) => e.data as Record<string, unknown>);
+    expect(cmdLogs).toHaveLength(2);
+    expect(cmdLogs[0]?.['message']).toBe('Run npm test');
+    expect(cmdLogs[1]?.['message']).toBe('Run npm test');
+  });
 });
