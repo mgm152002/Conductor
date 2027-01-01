@@ -1,7 +1,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it } from 'vitest';
-import { Markdown, normalizeCodexCitations, splitMarkdownBlocks, stabilizeStreamingMarkdown } from '../../src/renderer/components/chat/Markdown';
+import { Markdown, normalizeCodexCitations, normalizeTableNewlines, splitMarkdownBlocks, stabilizeStreamingMarkdown } from '../../src/renderer/components/chat/Markdown';
 
 const source = `# Heading one
 
@@ -139,4 +139,48 @@ it('formats Codex file citation directives as clickable local file links outside
 
   // Incomplete trailing citation while streaming is suppressed until closed.
   expect(stabilizeStreamingMarkdown('Output:\n:codex-file-citation{path="/tmp/a.pdf"')).toBe('Output:\n');
+});
+
+it('keeps currency amounts out of inline math while preserving real dollar math', () => {
+  const prose = 'Half of it is the **$200.00** Mint Mobile payment (which is typically a multi-month/annual plan rather than a regular monthly cost), plus **$77.35** for HelloInterview and **$21.95** for cloud storage.';
+  const proseHtml = renderToStaticMarkup(createElement(Markdown, { text: prose }));
+  expect(proseHtml).not.toContain('class="katex"');
+  expect(proseHtml).toContain('<strong class="font-semibold text-foreground">$200.00</strong>');
+  expect(proseHtml).toContain('<strong class="font-semibold text-foreground">$77.35</strong>');
+  expect(proseHtml).toContain('<strong class="font-semibold text-foreground">$21.95</strong>');
+
+  // Mixing currency and real single-dollar or double-dollar math on the same line works cleanly.
+  const mixed = 'It costs $50 for $x^2$ units, and display math $$a^2 + b^2 = c^2$$ still renders.';
+  const mixedHtml = renderToStaticMarkup(createElement(Markdown, { text: mixed }));
+  expect(mixedHtml).toContain('$50');
+  expect(mixedHtml.match(/class="katex"/g)).toHaveLength(2);
+});
+
+it('renders financial tables cleanly even when a model emits a literal \\n after the separator row', () => {
+  const brokenTable = [
+    'Updated Monthly Summary (Sep – Dec 2026)',
+    '',
+    '| Month | Rent (Rounded) | Splitwise (Your Share) | Personal BofA Spend | Incoming Zelle Settlements | **Net Monthly Expense** |',
+    '|---|---:|---:|---:|---:|---:|\\n| **Sep 2026** | $800.00 | $344.86 | $90.54 | -$92.28 | **$1,143.12** |',
+    '| **Oct 2026** | $800.00 | $137.24 | $178.68 | $0.00 | **$1,115.92** |',
+    '| **4-Month Total** | **$3,200.00** | **$806.68** | **$682.65** | **-$177.69** | **$4,511.64** |',
+  ].join('\n');
+
+  const html = renderToStaticMarkup(createElement(Markdown, { text: brokenTable }));
+  expect(html).toContain('<table');
+  expect(html).toContain('<thead');
+  expect(html).toContain('<tbody');
+  expect(html).not.toContain('class="katex"');
+  expect(html).not.toContain('|---|');
+  expect(html).not.toContain('\\n');
+  expect(html).toContain('$800.00');
+  expect(html).toContain('$1,143.12');
+  expect(html).toContain('-$92.28');
+  expect(html).toContain('$4,511.64');
+
+  // Fenced code blocks and literal `\n` table cells remain untouched.
+  const fenced = '```md\n|---|---:|\\n| a | b |\n```';
+  expect(normalizeTableNewlines(fenced)).toBe(fenced);
+  const literalCell = '| Escape | Meaning |\n|---|---|\n| \\n | Newline |';
+  expect(normalizeTableNewlines(literalCell)).toBe(literalCell);
 });

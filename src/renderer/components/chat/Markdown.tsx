@@ -4,6 +4,7 @@ import rehypeKatex from 'rehype-katex';
 import '../../../../node_modules/rehype-katex/node_modules/katex/dist/katex.min.css';
 import { Suspense, lazy, memo, createContext, useContext, useMemo, useState, isValidElement, type ImgHTMLAttributes, type ReactNode } from 'react';
 import type { Element } from 'hast';
+import type { PluggableList } from 'unified';
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
 import { LocalFileLink, isLocalFileHref } from './LocalFileLink';
 import remarkGfm from 'remark-gfm';
@@ -37,7 +38,9 @@ const InPreContext = createContext(false);
 const ListDepthContext = createContext(0);
 
 /** Hoisted plugin arrays so react-markdown keeps one unified processor across renders. */
-const REMARK_PLUGINS = [remarkGfm, remarkMath, remarkLatexDelimiters];
+// Single-dollar math is handled by `remarkLatexDelimiters` with currency-safe Pandoc rules,
+// while `remarkMath` handles `$$...$$` display/inline math.
+const REMARK_PLUGINS: PluggableList = [remarkGfm, [remarkMath, { singleDollarTextMath: false }], remarkLatexDelimiters];
 const REHYPE_PLUGINS = [rehypeKatex];
 
 // Matches a reference-style link/footnote definition like `[id]: https://...`.
@@ -87,6 +90,90 @@ function replaceCodexCitationsInSegment(segment: string): string {
     const escapedDisplay = display.replace(/[[\]]/g, '\\$&');
     return `[${escapedDisplay}](${href})`;
   });
+}
+
+const TABLE_DELIMITER_ROW_RE = /^ {0,3}\|(?::?-{1,}:?\|)+[ \t]*$/;
+
+function countUnescapedPipes(text: string): number {
+  let count = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === '\\') {
+      i += 1;
+      continue;
+    }
+    if (text[i] === '|') count += 1;
+  }
+  return count;
+}
+
+/**
+ * Repair GFM tables where a model emitted a literal `\n` between pipe-delimited
+ * rows (e.g. `|---|---:|\n| Sep 2026 | $800.00 |`), which otherwise breaks table
+ * parsing and collapses the entire table into a paragraph. Leaves fenced code
+ * blocks and inline code spans untouched.
+ */
+export function normalizeTableNewlines(source: string): string {
+  if (!source.includes('|\\n|')) return source;
+  const lines = source.split('\n');
+  let fenceChar: '`' | '~' | null = null;
+  let fenceLen = 0;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    const fenceMatch = FENCE_RE.exec(line);
+    if (fenceMatch !== null) {
+      const marker = fenceMatch[1]!;
+      const ch = marker[0] as '`' | '~';
+      if (fenceChar === null) {
+        fenceChar = ch;
+        fenceLen = marker.length;
+        continue;
+      }
+      if (fenceChar === ch && marker.length >= fenceLen && line.trim() === marker) {
+        fenceChar = null;
+        fenceLen = 0;
+        continue;
+      }
+    }
+    if (fenceChar !== null || !line.includes('|\\n|') || !line.trimStart().startsWith('|')) continue;
+    // Split on literal `|\n|` only outside inline code spans and only when the
+    // left side is a complete delimiter row or both sides look like multi-column rows.
+    let result = '';
+    let segmentStart = 0;
+    let inCode = false;
+    let codeTicks = 0;
+    for (let j = 0; j < line.length; j += 1) {
+      if (line[j] === '`') {
+        let ticks = 1;
+        while (j + ticks < line.length && line[j + ticks] === '`') ticks += 1;
+        if (!inCode) {
+          inCode = true;
+          codeTicks = ticks;
+        } else if (ticks === codeTicks) {
+          inCode = false;
+          codeTicks = 0;
+        }
+        j += ticks - 1;
+        continue;
+      }
+      if (inCode) continue;
+      if (line[j] === '|' && line[j + 1] === '\\' && line[j + 2] === 'n' && line[j + 3] === '|') {
+        const left = line.slice(segmentStart, j + 1);
+        const right = line.slice(j + 3);
+        const isDelimiterLeft = TABLE_DELIMITER_ROW_RE.test(left);
+        const looksLikeRowBoundary = isDelimiterLeft
+          || (countUnescapedPipes(left) >= 3 && countUnescapedPipes(right) >= 3);
+        if (looksLikeRowBoundary) {
+          result += `${left}\n`;
+          segmentStart = j + 3;
+          j += 2;
+        }
+      }
+    }
+    if (segmentStart > 0) {
+      lines[i] = result + line.slice(segmentStart);
+    }
+  }
+  return lines.join('\n');
 }
 
 /**
@@ -587,7 +674,7 @@ function MarkdownView({ text, children, className, live = false, embeddedImages 
   const rawContent = typeof text === 'string' ? text : typeof children === 'string' ? children : '';
   const { artifactSegments, replyVisuals } = useMemo(() => {
     const stabilized = live ? stabilizeStreamingMarkdown(rawContent) : rawContent;
-    const content = normalizeCodexCitations(stabilized);
+    const content = normalizeTableNewlines(normalizeCodexCitations(stabilized));
     const segments = splitArtifactBlocks(content);
     const hasArtifacts = segments.some((segment) => segment.type === 'artifact');
     const visuals = hasArtifacts
