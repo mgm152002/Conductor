@@ -193,6 +193,25 @@ export class AttachmentService {
 
   listTask(taskId: string): AttachmentRef[] { return this.list({ taskId }); }
   listChat(messageId: string): AttachmentRef[] { return this.list({ messageId }); }
+  /** Batch-load attachments for multiple chat messages in one SQLite query. */
+  listChatBatch(messageIds: readonly string[]): Map<string, AttachmentRef[]> {
+    const grouped = new Map<string, AttachmentRef[]>();
+    if (messageIds.length === 0) return grouped;
+    const placeholders = messageIds.map(() => '?').join(',');
+    const rows = this.store.db.prepare(
+      `SELECT l.message_id AS owner_id, a.* FROM attachments a
+       JOIN chat_message_attachments l ON l.attachment_id = a.id
+       WHERE l.message_id IN (${placeholders})
+       ORDER BY l.message_id, l.ordinal`,
+    ).all(...messageIds) as (Row & { owner_id: string })[];
+    for (const row of rows) {
+      const list = grouped.get(row.owner_id);
+      const item = ref(row);
+      if (list !== undefined) list.push(item);
+      else grouped.set(row.owner_id, [item]);
+    }
+    return grouped;
+  }
   private list(owner: Owner): AttachmentRef[] {
     const { table, key, id } = location(owner);
     return (this.store.db.prepare(`SELECT a.* FROM attachments a JOIN ${table} l ON l.attachment_id=a.id WHERE l.${key}=? ORDER BY l.ordinal`).all(id) as Row[]).map(ref);

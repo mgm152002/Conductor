@@ -1,4 +1,5 @@
 import type { WebContents } from 'electron';
+import { redact } from './redaction';
 import type { IpcRouter } from './router';
 import type {
   TaskEventChannel,
@@ -34,15 +35,19 @@ export class IpcTaskEventEmitter implements TaskEventEmitter {
   }
 
   emit(channel: TaskEventChannel, payload: unknown): void {
+    // Redact once per emission so the primary window and every detached
+    // listener/window share the same redacted payload without re-scanning.
+    // `task.stream` payloads are already redacted in `step-executor.ts`.
+    const safePayload = channel === 'task.stream' ? payload : redact(payload);
     for (const listener of this.listeners) {
-      try { listener(channel, payload); } catch { /* a listener must never fail a step */ }
+      try { listener(channel, safePayload); } catch { /* a listener must never fail a step */ }
     }
     const target = this.getWebContents();
     if (target === null || target.isDestroyed()) {
       return;
     }
     try {
-      this.router.emit(target, channel, payload);
+      this.router.emitPreRedacted(target, channel, safePayload);
     } catch {
       // A failed transport must never fail a step; drop the emit.
     }

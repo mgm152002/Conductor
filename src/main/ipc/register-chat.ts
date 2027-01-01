@@ -1,5 +1,5 @@
 import type { WebContents } from 'electron';
-import type { ChatConversation } from '@shared/chat-contract';
+import type { ChatConversation, ChatStreamDelta } from '@shared/chat-contract';
 import { CHAT_SCHEMAS } from '@shared/chat-contract';
 import type { ChatService } from '../domain/chat-service';
 import type { IpcRouter } from './router';
@@ -43,6 +43,13 @@ export class IpcChatEventEmitter {
     try {
       const target = this.getWebContents();
       if (target && !target.isDestroyed()) this.router.emit(target, 'chat.updated', snapshot);
+    } catch { /* A closed renderer cannot fail a conversation. */ }
+  }
+
+  emitDelta(delta: ChatStreamDelta): void {
+    try {
+      const target = this.getWebContents();
+      if (target && !target.isDestroyed()) this.router.emit(target, 'chat.delta', delta);
     } catch { /* A closed renderer cannot fail a conversation. */ }
   }
 }

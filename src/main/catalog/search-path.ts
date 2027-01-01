@@ -1,35 +1,24 @@
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
 
 // macOS starts apps from Finder/Dock with PATH=/usr/bin:/bin:/usr/sbin:/sbin,
 // so Homebrew, npm and user-level installs (~/.local/bin, nvm) are invisible to
-// a packaged Electron app. This builds the PATH a terminal would have: the
-// user's login-shell PATH (read once, with a timeout) plus well-known install
-// directories. Used for CLI discovery, installs and launching agents.
+// a packaged Electron app. This builds the PATH a terminal would have: well-known
+// install directories immediately (non-blocking) plus the user's login-shell PATH
+// warmed asynchronously in the background. Used for CLI discovery, installs and
+// launching agents.
 
 let cached: string[] | undefined;
+let warmPromise: Promise<string[]> | undefined;
 
-function loginShellPath(): string[] {
-  const shell = process.env['SHELL'];
-  if (shell === undefined || !/^\/[\w/.-]+$/.test(shell)) return [];
-  try {
-    const out = execFileSync(shell, ['-ilc', 'printf "__PATH__%s__END__" "$PATH"'], {
-      encoding: 'utf8', timeout: 4000, stdio: ['ignore', 'pipe', 'ignore'],
-    });
-    const match = /__PATH__(.*)__END__/s.exec(out);
-    return match?.[1]?.split(delimiter).filter(Boolean) ?? [];
-  } catch {
-    return [];
-  }
-}
-
-export function searchPathEntries(): string[] {
-  if (cached !== undefined) return cached;
+function basePathEntries(): string[] {
   const home = homedir();
-  cached = [...new Set([
+  return [...new Set([
     ...(process.env['PATH'] ?? '').split(delimiter),
-    ...(process.env['VITEST'] !== undefined ? [] : loginShellPath()),
     join(home, '.local/bin'),
     join(home, '.npm-global/bin'),
     join(home, '.bun/bin'),
@@ -42,6 +31,44 @@ export function searchPathEntries(): string[] {
     '/usr/sbin',
     '/sbin',
   ])].filter((entry) => entry.length > 0);
+}
+
+async function loginShellPathAsync(): Promise<string[]> {
+  if (process.env['VITEST'] !== undefined) return [];
+  const shell = process.env['SHELL'];
+  if (shell === undefined || !/^\/[\w/.-]+$/.test(shell)) return [];
+  try {
+    const { stdout } = await execFileAsync(shell, ['-ilc', 'printf "__PATH__%s__END__" "$PATH"'], {
+      encoding: 'utf8', timeout: 4000,
+    });
+    const match = /__PATH__(.*)__END__/s.exec(stdout);
+    return match?.[1]?.split(delimiter).filter(Boolean) ?? [];
+  } catch {
+    return [];
+  }
+}
+
+/** Asynchronously warms the cached PATH with the user's login-shell PATH. */
+export function warmSearchPath(): Promise<string[]> {
+  if (warmPromise !== undefined) return warmPromise;
+  warmPromise = loginShellPathAsync().then((shellEntries) => {
+    const merged = [...new Set([
+      ...(process.env['PATH'] ?? '').split(delimiter),
+      ...shellEntries,
+      ...basePathEntries(),
+    ])].filter((entry) => entry.length > 0);
+    cached = merged;
+    return merged;
+  });
+  return warmPromise;
+}
+
+export function searchPathEntries(): string[] {
+  if (cached !== undefined) return cached;
+  cached = basePathEntries();
+  if (process.env['VITEST'] === undefined) {
+    void warmSearchPath();
+  }
   return cached;
 }
 

@@ -42,7 +42,9 @@ export function registerDesk(services:AppServices,getWindows:()=>BrowserWindow[]
     if(!win||event.senderFrame!==win.webContents.mainFrame)throw new Error('Local desktop required');
     let tools=windows.get(win);
     if(!tools){
-      const state={history:new SessionHistory(),previews:new Previews(win),shells:new Shells()};
+      const state={history:new SessionHistory(),previews:new Previews(win),shells:new Shells((event)=>{
+        if(!win.isDestroyed())router.emit(win.webContents,'desk.terminal.data',event);
+      })};
       tools=state;
       windows.set(win,state);
       win.webContents.on('did-start-loading',()=>state.previews.close());
@@ -234,7 +236,7 @@ export function registerDesk(services:AppServices,getWindows:()=>BrowserWindow[]
   },local);
   // PIDs of this thread's live local agent CLIs (remote refs are not numeric).
   const agentPids=(scope:string)=>(store.db.prepare(`SELECT s.external_ref AS ref FROM agent_sessions s JOIN tasks t ON t.id=s.task_id
-    WHERE COALESCE(t.thread_id,t.id)=? AND s.status IN ('starting','live')`).all(scope) as {ref:string|null}[])
+    WHERE (t.thread_id=? OR t.id=?) AND s.status IN ('starting','live')`).all(scope,scope) as {ref:string|null}[])
     .flatMap(r=>r.ref&&/^\d{1,10}$/.test(r.ref)&&Number(r.ref)>1?[Number(r.ref)]:[]);
   router.handle('desk.servers',DESK['desk.servers'],(e,i)=>check(e).tools.shells.servers(i.taskId,i.stop,agentPids(i.taskId)),local);
   router.handle('desk.repoConfig',DESK['desk.repoConfig'],async(e,i)=>{
@@ -276,12 +278,39 @@ export function registerDesk(services:AppServices,getWindows:()=>BrowserWindow[]
   },local);
   router.handle('desk.search',DESK['desk.search'],(e,i)=>{
     check(e);
-    const rows=store.db.prepare(`SELECT id FROM tasks WHERE instr(lower(objective),lower(?)) OR instr(lower(title),lower(?))
-      OR EXISTS (SELECT 1 FROM task_events WHERE task_id=tasks.id AND kind='stream' AND instr(lower(json_extract(payload,'$.data')),lower(?)))
-      OR id IN (SELECT root_task_id FROM github_pull_requests WHERE instr(lower(branch||' #'||number||' '||title),lower(?)))
-      ORDER BY created_at DESC LIMIT 40`).all(i.phrase,i.phrase,i.phrase,i.phrase) as {id:string}[];
-    const chats=store.db.prepare('SELECT DISTINCT thread_id FROM chat_messages WHERE instr(lower(content),lower(?)) LIMIT 40').all(i.phrase) as {thread_id:string}[];
-    return {tasks:rows.map(row=>orchestrator.getTask(row.id)).filter(Boolean),chats:chats.map(c=>c.thread_id)};
+    const trimmed=i.phrase.trim();
+    if(!trimmed)return {tasks:[],chats:[]};
+    // Build a safe FTS5 prefix query from alphanumeric tokens; fall back to
+    // indexed/bounded LIKE/instr when punctuation-only (e.g. "#42").
+    const tokens=trimmed.match(/[\p{L}\p{N}_]+/gu)??[];
+    const ftsQuery=tokens.length>0?tokens.map(tok=>`"${tok.replace(/"/g,'""')}"*`).join(' AND '):null;
+    let taskIds:string[];
+    let chatIds:string[];
+    if(ftsQuery!==null){
+      try{
+        const ftsTasks=store.db.prepare(`SELECT t.id FROM tasks t WHERE t.id IN (SELECT task_id FROM tasks_fts WHERE tasks_fts MATCH ?)
+          OR t.id IN (SELECT root_task_id FROM github_pull_requests WHERE instr(lower(branch||' #'||number||' '||title),lower(?)))
+          ORDER BY t.created_at DESC LIMIT 40`).all(ftsQuery,trimmed) as {id:string}[];
+        const ftsChats=store.db.prepare('SELECT DISTINCT thread_id FROM chat_messages_fts WHERE chat_messages_fts MATCH ? LIMIT 40').all(ftsQuery) as {thread_id:string}[];
+        taskIds=ftsTasks.map(r=>r.id);
+        chatIds=ftsChats.map(c=>c.thread_id);
+      }catch{
+        const rows=store.db.prepare(`SELECT id FROM tasks WHERE instr(lower(objective),lower(?)) OR instr(lower(title),lower(?))
+          OR id IN (SELECT root_task_id FROM github_pull_requests WHERE instr(lower(branch||' #'||number||' '||title),lower(?)))
+          ORDER BY created_at DESC LIMIT 40`).all(trimmed,trimmed,trimmed) as {id:string}[];
+        const chats=store.db.prepare('SELECT DISTINCT thread_id FROM chat_messages WHERE instr(lower(content),lower(?)) LIMIT 40').all(trimmed) as {thread_id:string}[];
+        taskIds=rows.map(r=>r.id);
+        chatIds=chats.map(c=>c.thread_id);
+      }
+    }else{
+      const rows=store.db.prepare(`SELECT id FROM tasks WHERE instr(lower(objective),lower(?)) OR instr(lower(title),lower(?))
+        OR id IN (SELECT root_task_id FROM github_pull_requests WHERE instr(lower(branch||' #'||number||' '||title),lower(?)))
+        ORDER BY created_at DESC LIMIT 40`).all(trimmed,trimmed,trimmed) as {id:string}[];
+      const chats=store.db.prepare('SELECT DISTINCT thread_id FROM chat_messages WHERE instr(lower(content),lower(?)) LIMIT 40').all(trimmed) as {thread_id:string}[];
+      taskIds=rows.map(r=>r.id);
+      chatIds=chats.map(c=>c.thread_id);
+    }
+    return {tasks:taskIds.map(id=>orchestrator.getTask(id)).filter(Boolean),chats:chatIds};
   },local);
   const health=():Record<string,string>=>{
     const mb=(n:number)=>Math.round(n/1048576)+' MB';

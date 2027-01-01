@@ -229,6 +229,39 @@ export class TaskRunner {
     return task;
   }
 
+  /** Pause an active pipeline task immediately: cancel in-flight steps and reset them to pending so they re-run on resume. */
+  async pauseWorkflowRun(taskId: string): Promise<Task> {
+    const task = this.deps.orchestrator.getTask(taskId);
+    if (task === undefined) throw new Error('That pipeline run no longer exists.');
+    if (isTerminal(task.state)) return task;
+    this.deps.store.db.prepare('UPDATE workflow_tasks SET paused = 1 WHERE task_id = ?').run(taskId);
+    await this.deps.orchestrator.interruptTask(taskId, 'user-paused');
+    await this.waitForIdle(taskId);
+    this.deps.store.db
+      .prepare("UPDATE task_steps SET status = 'pending', started_at = NULL, ended_at = NULL WHERE task_id = ? AND status IN ('running', 'cancelled')")
+      .run(taskId);
+    const updated = this.deps.orchestrator.getTask(taskId)!;
+    this.deps.emitter.emit('task.updated', updated);
+    return updated;
+  }
+
+  /** Resume a paused pipeline task from where it stopped. */
+  async resumeWorkflowRun(taskId: string): Promise<Task> {
+    const task = this.deps.orchestrator.getTask(taskId);
+    if (task === undefined) throw new Error('That pipeline run no longer exists.');
+    if (isTerminal(task.state)) return task;
+    this.deps.store.db.prepare('UPDATE workflow_tasks SET paused = 0 WHERE task_id = ?').run(taskId);
+    if (task.state === 'RECOVERABLE_INTERRUPTION') {
+      this.deps.store.db
+        .prepare("UPDATE task_steps SET status = 'pending', started_at = NULL, ended_at = NULL WHERE task_id = ? AND status IN ('running', 'cancelled')")
+        .run(taskId);
+      this.drive(taskId);
+    }
+    const updated = this.deps.orchestrator.getTask(taskId)!;
+    this.deps.emitter.emit('task.updated', updated);
+    return updated;
+  }
+
   /** Schedule once per task; repeated clicks never launch duplicate sessions. */
   drive(taskId: string, plan?: PlanDecomposition): void {
     if (this.running.has(taskId)) return;

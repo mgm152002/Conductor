@@ -77,6 +77,9 @@ export const AUTOMATION_SCHEMAS = {
   'workflow.list': z.void(), 'workflow.get': workflowKey, 'workflow.save': WorkflowSaveSchema,
   'workflow.versions': z.object({ workflowId: id }), 'workflow.history': z.object({ workflowId: id }),
   'workflow.start': WorkflowStartSchema, 'workflow.test': WorkflowStartSchema,
+  'workflow.setPaused': z.object({ workflowId: id, paused: z.boolean() }),
+  'workflow.pauseRun': z.object({ taskId: id }),
+  'workflow.resumeRun': z.object({ taskId: id }),
   'skill.list': z.void(), 'skill.get': z.object({ skillId: id }), 'skill.save': SkillSaveSchema,
   'skill.versions': z.object({ skillId: id }), 'skill.version': z.object({ skillId: id, version }),
   'skill.rollback': z.object({ skillId: id, version }),
@@ -100,7 +103,7 @@ export interface WorkflowHistoryStep extends Omit<WorkflowStepHistoryEntry, 'sta
 }
 export interface WorkflowHistoryRun extends Omit<WorkflowRunResult, 'status' | 'history'> {
   id: string; taskId?: string; startedAt: string; endedAt: string | null;
-  status: WorkflowRunResult['status'] | 'running' | 'waiting_for_approval' | 'blocked';
+  status: WorkflowRunResult['status'] | 'running' | 'paused' | 'waiting_for_approval' | 'blocked';
   history: WorkflowHistoryStep[];
 }
 export interface AutomationBridge {
@@ -112,6 +115,9 @@ export interface AutomationBridge {
     history(workflowId: string): Promise<WorkflowHistoryRun[]>;
     start(input: WorkflowStartInput): Promise<Task>;
     test(input: WorkflowStartInput): Promise<WorkflowTestReport>;
+    setPaused(input: { workflowId: string; paused: boolean }): Promise<DagWorkflow>;
+    pauseRun(taskId: string): Promise<Task>;
+    resumeRun(taskId: string): Promise<Task>;
   };
   skills: {
     list(): Promise<Skill[]>;

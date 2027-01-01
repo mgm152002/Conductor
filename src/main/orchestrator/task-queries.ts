@@ -194,9 +194,32 @@ export class TaskQueries {
     return latest;
   }
 
+  /** Direct artifact lookup for a single task without loading/redacting full task details. */
+  private findArtifact(taskId: string, artifactId: string): ArtifactSummary | undefined {
+    const rows = this.store.db.prepare(
+      `SELECT step_id, payload, created_at FROM task_events
+       WHERE task_id = ? AND kind IN ('artifact', 'stream') AND instr(payload, ?) > 0`,
+    ).all(taskId, artifactId) as { step_id: string | null; payload: string; created_at: string }[];
+    for (const row of rows) {
+      let payload: Record<string, unknown>;
+      try { payload = JSON.parse(row.payload) as Record<string, unknown>; } catch { continue; }
+      if (payload['artifactId'] !== artifactId) continue;
+      return {
+        id: artifactId,
+        createdAt: row.created_at,
+        ...(row.step_id ? { stepId: row.step_id } : {}),
+        ...(typeof payload['name'] === 'string' ? { name: payload['name'] } : {}),
+        ...(typeof payload['contentType'] === 'string' ? { mimeType: payload['contentType'] } : {}),
+        ...(typeof payload['byteLength'] === 'number' ? { sizeBytes: payload['byteLength'] } : {}),
+        ...(payload['delivered'] === true ? { delivered: true } : {}),
+      };
+    }
+    return undefined;
+  }
+
   /** A task output's bytes, for the in-app viewer and Download. */
   artifactFile(input:{taskId:string;artifactId:string}):FileBytes {
-    const artifact = this.details(input.taskId).artifacts.find((a)=>a.id===input.artifactId);
+    const artifact = this.findArtifact(input.taskId, input.artifactId);
     if (artifact === undefined) throw new Error('Artifact does not belong to this task');
     const buffer = this.storage.get(input.artifactId);
     if (buffer.length > MAX_VIEWABLE_BYTES) throw new Error('This file is too large to open here');
@@ -205,7 +228,7 @@ export class TaskQueries {
   }
 
   readArtifact(input:{taskId:string;artifactId:string}):ArtifactPreview {
-    if (!this.details(input.taskId).artifacts.some((a)=>a.id===input.artifactId)) throw new Error('Artifact does not belong to this task');
+    if (this.findArtifact(input.taskId, input.artifactId) === undefined) throw new Error('Artifact does not belong to this task');
     const buffer = this.storage.get(input.artifactId);
     if (buffer.subarray(0,4096).includes(0)) throw new Error('Binary artifact cannot be previewed as text');
     const limit=128*1024;

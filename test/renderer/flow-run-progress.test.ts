@@ -15,7 +15,7 @@ const step = (nodeId: string, status: FlowRunNode['status'], batchIndex?: number
 
 const run = (nodes: FlowRunNode[]): FlowRun => ({
   id: 'run', flowId: 'flow', trigger: 'watch', status: 'running', input: '',
-  startedAt: '2026-12-18T16:42:15Z', finishedAt: null, nodes,
+  startedAt: '2026-12-18T16:42:15Z', pausedAt: null, finishedAt: null, nodes,
 });
 
 describe('flow editor step progress', () => {
@@ -54,7 +54,7 @@ describe('flow editor step progress', () => {
       tools: [], approval: 'risky', color: '', icon: '', createdAt: now, updatedAt: now,
     };
     const flow: AgentFlow = {
-      id: 'flow', name: 'Internships', input: '', schedule: null, lastRunAt: null, nextRunAt: null,
+      id: 'flow', name: 'Internships', input: '', schedule: null, paused: false, lastRunAt: null, nextRunAt: null,
       createdAt: now, updatedAt: now,
       nodes: [
         { id: 'tailor', agentId: agent.id, prompt: 'Tailor resumes', x: 0, y: 0 },

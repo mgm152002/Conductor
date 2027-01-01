@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { chmodSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AgentAdapter, AdapterResult, AdapterSessionHandle, AdapterStreamEvent } from '@shared/adapter';
-import { ChatSendRequest, type ChatActivity, type ChatActivityStatus, type ChatConversation, type ChatMessage, type ChatSendInput, type ChatSpace, type ChatThread, type Mem0Health } from '@shared/chat-contract';
+import { ChatSendRequest, type ChatActivity, type ChatActivityStatus, type ChatConversation, type ChatMessage, type ChatSendInput, type ChatSpace, type ChatStreamDelta, type ChatThread, type Mem0Health } from '@shared/chat-contract';
 import { agentTasksDetail, agentTasksLabel, normalizeAgentTasks } from '@shared/agent-tasks';
 import type { ContextUsage } from '@shared/task-view';
 import { contextFromData, knownContextWindow } from '@shared/context-usage';
@@ -91,6 +91,8 @@ export interface ChatServiceOptions {
    * model; backfill calls omit the pin and any model may answer.
    */
   generateTitle?: (firstMessage: string, pin?: ChatTitlePin) => Promise<string | undefined>;
+  /** Optional lightweight streaming delta callback (avoids resending full thread history at 20 Hz). */
+  onDelta?: (delta: ChatStreamDelta) => void;
   /** Proactive-mode capture: told of each completed reply while enabled. */
   workingStyle?: {
     enabled(): boolean;
@@ -270,6 +272,7 @@ export class ChatService {
   private readonly generateTitle: ChatServiceOptions['generateTitle'];
   private readonly optionsMcpServers: ChatServiceOptions['mcpServers'];
   private readonly workingStyle: ChatServiceOptions['workingStyle'];
+  private readonly onDelta: ChatServiceOptions['onDelta'];
   readonly attachments: AttachmentService | undefined;
 
   constructor(
@@ -287,6 +290,7 @@ export class ChatService {
     this.recallLimit = options.recallLimit ?? 6;
     this.generateTitle = options.generateTitle;
     this.workingStyle = options.workingStyle;
+    this.onDelta = options.onDelta;
     this.optionsMcpServers = options.mcpServers;
     mkdirSync(sandboxPath, { recursive: true, mode: 0o700 });
     chmodSync(sandboxPath, 0o700);
@@ -397,8 +401,11 @@ export class ChatService {
     const row = this.store.db.prepare('SELECT * FROM chat_threads WHERE id=?').get(threadId) as ThreadRow | undefined;
     if (!row) throw new Error(`Chat thread ${threadId} was not found`);
     const activeRun = this.runs.get(threadId);
-    const messages = (this.store.db.prepare('SELECT * FROM chat_messages WHERE thread_id=? ORDER BY rowid').all(threadId) as MessageRow[])
-      .map((m): ChatMessage => {
+    const rawMessages = this.store.db.prepare('SELECT * FROM chat_messages WHERE thread_id=? ORDER BY rowid').all(threadId) as MessageRow[];
+    const attachmentsByMessage = typeof this.attachments?.listChatBatch === 'function'
+      ? this.attachments.listChatBatch(rawMessages.map((m) => m.id))
+      : undefined;
+    const messages = rawMessages.map((m): ChatMessage => {
         const isLive = activeRun !== undefined && activeRun.messageId === m.id && m.status === 'streaming';
         return {
           id: m.id,
@@ -409,7 +416,9 @@ export class ChatService {
           createdAt: m.created_at,
           ...(m.agent_id !== null ? { agentId: m.agent_id } : {}),
           ...(m.model !== null ? { model: m.model } : {}),
-          attachments: this.attachments?.listChat(m.id) ?? [],
+          attachments: attachmentsByMessage !== undefined
+            ? (attachmentsByMessage.get(m.id) ?? [])
+            : (this.attachments?.listChat(m.id) ?? []),
           activity: isLive ? [...activeRun.activity] : parseActivity(m.activity_json),
           ...(m.error !== null ? { error: m.error } : {}),
         };
@@ -998,9 +1007,8 @@ export class ChatService {
           if (event.kind !== 'stdout' || typeof event.data !== 'string') continue;
           const text = codex ? responseText(event.data) : event.data;
           if (text === '') continue;
-          clearStreamTimer();
           content = mergeFinalReply(content, text);
-          this.write(threadId, run, content, 'streaming');
+          flushStreamSnapshot();
         }
       } finally {
         clearStreamTimer();
@@ -1084,6 +1092,24 @@ export class ChatService {
     if (persist) {
       this.store.db.prepare('UPDATE chat_messages SET content=?, activity_json=? WHERE id=?')
         .run(content, JSON.stringify(run.activity), run.messageId);
+    }
+    if (this.onDelta !== undefined) {
+      // Update cached snapshot in memory so any subsequent `get()` or lifecycle
+      // patch stays consistent, but only transmit the active message delta over IPC.
+      this.patchRunSnapshot(threadId, run, (msg) => ({
+        ...msg,
+        content,
+        status: 'streaming',
+        activity: [...run.activity],
+      }));
+      this.onDelta({
+        threadId,
+        messageId: run.messageId,
+        content,
+        activity: [...run.activity],
+        status: 'streaming',
+      });
+      return;
     }
     const snapshot = this.patchRunSnapshot(threadId, run, (msg) => ({
       ...msg,

@@ -154,17 +154,39 @@ export default function Browser({
     update();
     const resize = new ResizeObserver(update);
     resize.observe(el);
-    const tick = setInterval(update, 120);
+    // Watch for modals/dialogs/menus opening or closing instead of polling every 120ms.
+    let rafId = 0;
+    const scheduleUpdate = () => {
+      if (rafId !== 0) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        update();
+      });
+    };
+    const bodyObserver = new MutationObserver(scheduleUpdate);
+    bodyObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['open', 'aria-modal', 'role'] });
+    document.addEventListener('visibilitychange', scheduleUpdate);
+    window.addEventListener('resize', scheduleUpdate);
     const info = setInterval(() => {
+      if (document.hidden) return;
       void invoke({ op: 'info' })
         .then((r) => {
-          if (r.url) setTabs((all) => all.map((t) => (t.id === id ? { ...t, url: r.url, title: r.title || r.url } : t)));
+          if (!r.url) return;
+          const nextTitle = r.title || r.url;
+          setTabs((all) => {
+            const cur = all.find((t) => t.id === id);
+            if (cur && cur.url === r.url && cur.title === nextTitle) return all;
+            return all.map((t) => (t.id === id ? { ...t, url: r.url, title: nextTitle } : t));
+          });
         })
         .catch(() => {});
-    }, 1200);
+    }, 1500);
     return () => {
       resize.disconnect();
-      clearInterval(tick);
+      bodyObserver.disconnect();
+      document.removeEventListener('visibilitychange', scheduleUpdate);
+      window.removeEventListener('resize', scheduleUpdate);
+      if (rafId !== 0) window.cancelAnimationFrame(rafId);
       clearInterval(info);
       void invoke({ op: 'hide' }).catch(() => {});
     };

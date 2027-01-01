@@ -580,6 +580,14 @@ export class ConnectorService {
     return row.n;
   }
 
+  /** Number of ingested items grouped by connector in a single SQLite query. */
+  itemCounts(): Map<string, number> {
+    const rows = this.store.db
+      .prepare(`SELECT connector_id, COUNT(*) AS n FROM ingested_items GROUP BY connector_id`)
+      .all() as { connector_id: string; n: number }[];
+    return new Map(rows.map((r) => [r.connector_id, r.n]));
+  }
+
   /**
    * Clear the incremental-sync cursor so the next sync re-reads the whole
    * source. Content-hash dedup keeps unchanged items from being re-ingested.

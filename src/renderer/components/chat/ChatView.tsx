@@ -53,19 +53,11 @@ import { ReplyContext, type ReplySender } from '../../lib/reply-context';
 // Keep short windows readable without cutting into the floating composer.
 const THREAD_BODY = 'mx-auto flex w-full max-w-(--chat-max) flex-col gap-8 px-5 pt-6 [--dock-gap:24px] [@media(max-height:700px)]:pt-2 [@media(max-height:700px)]:[--dock-gap:8px]';
 
-function useNow(active: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!active) return;
-    const timer = window.setInterval(() => { setNow(Date.now()); }, 1000);
-    return () => { window.clearInterval(timer); };
-  }, [active]);
-  return now;
-}
+import { useSecondTick } from '../../hooks/useSecondTick';
 
 function StatusLine({ task, details, items }: { task: Task; details: TaskDetails | null; items: TimelineItem[] }): React.JSX.Element | null {
   const working = isWorkingState(task.state);
-  const now = useNow(working);
+  const now = useSecondTick(working);
   const activity = usePreferences((s) => s.activity);
   if (working) {
     const runningSteps = details?.steps.filter((step) => step.status === 'running') ?? [];
@@ -141,15 +133,21 @@ const Turn = memo(function Turn({ task, isLatest, onDetails, onLoaded, previousR
   const durationMs = Number.isFinite(startedAt) && Number.isFinite(endedAt) ? Math.max(0, endedAt - startedAt) : undefined;
   const rate = total !== null && total !== undefined ? outputRate(total, durationMs) : undefined;
   useLayoutEffect(() => { onLoaded(); }, [items, task.state, onLoaded]);
-  const replyText = items.filter((item) => item.kind === 'assistant').map((item) => item.text).join('\n\n').trim();
-  const requestedKind = requestedArtifactKind(task.objective);
+  const { replyText, hasArtifact, hasFileLink } = useMemo(() => {
+    const reply = items.filter((item) => item.kind === 'assistant').map((item) => item.text).join('\n\n').trim();
+    return {
+      replyText: reply,
+      hasArtifact: reply !== '' && hasArtifactBlock(reply),
+      hasFileLink: reply !== '' && hasDeliveredFileLink(reply),
+    };
+  }, [items]);
+  const requestedKind = useMemo(() => requestedArtifactKind(task.objective), [task.objective]);
   const hasDeliveredFiles = details?.artifacts.some((artifact) => artifact.delivered === true) ?? false;
-  const hasFileLink = hasDeliveredFileLink(replyText);
   // A generated file is already in the chat when the agent emitted an
   // artifact block, delivered real files, linked a file it wrote on disk,
   // or when the fallback below builds one from plain text.
   // The backend's stored output copy ("Document") would only duplicate it.
-  const generatedInChat = !live && replyText !== '' && (hasArtifactBlock(replyText) || hasDeliveredFiles || hasFileLink || requestedKind !== null);
+  const generatedInChat = !live && replyText !== '' && (hasArtifact || hasDeliveredFiles || hasFileLink || requestedKind !== null);
   const handleEdit = useMemo(() => (onEdit !== undefined ? () => { onEdit(task.id); } : undefined), [onEdit, task.id]);
   const handleFork = useMemo(
     () => (onFork !== undefined ? () => { onFork(task.id); } : undefined),
@@ -160,13 +158,13 @@ const Turn = memo(function Turn({ task, isLatest, onDetails, onLoaded, previousR
     [onDetails, task.id],
   );
   return (
-    <section id={"turn-"+task.id} data-turn={task.id} aria-label={`Message: ${task.objective.slice(0, 60)}`} className="group/turn flex flex-col gap-5">
+    <section id={"turn-"+task.id} data-turn={task.id} aria-label={`Message: ${task.objective.slice(0, 60)}`} className={cn('group/turn flex flex-col gap-5', !isLatest && '[content-visibility:auto] [contain-intrinsic-size:auto_220px]')}>
       {error !== null ? <Alert action={<Button size="xs" variant="ghost" onClick={refresh}>Retry details</Button>}>{error}</Alert> : null}
       <MessagesTimeline
         taskId={task.id} items={items} live={live} onEdit={handleEdit} editor={editor}
         requestText={task.state === 'COMPLETED' && !hasDeliveredFiles ? task.objective : undefined}
       />
-      {!live && replyText !== '' && requestedKind !== null && !hasArtifactBlock(replyText) && !hasFileLink && !hasDeliveredFiles
+      {!live && replyText !== '' && requestedKind !== null && !hasArtifact && !hasFileLink && !hasDeliveredFiles
         ? <GeneratedArtifact spec={synthesizeSpec(requestedKind, task.objective, replyText)} />
         : null}
       {/* Files the agent handed back on purpose always show; the stored copy

@@ -13,7 +13,7 @@ import { message } from '../components/automation/fields';
 import { DelegateToCloudButton } from '../components/phone/DelegateToCloudButton';
 import { MenuSelect } from '../components/ui/MenuSelect';
 import { Alert, Badge, Button, Dialog } from '../components/ui/primitives';
-import { CheckIcon, ClockIcon, ExternalLinkIcon, GitBranchIcon, HistoryIcon, ListChecksIcon, PlayIcon, PlusIcon, WorkflowIcon } from '../components/ui/icons';
+import { CheckIcon, ClockIcon, ExternalLinkIcon, GitBranchIcon, HistoryIcon, ListChecksIcon, PauseIcon, PlayIcon, PlusIcon, WorkflowIcon } from '../components/ui/icons';
 import { FlowEditor } from '../components/agents/FlowEditor';
 import { FlowHistory } from '../components/agents/FlowHistory';
 import { describeCron } from '../lib/flow-schedule';
@@ -284,6 +284,29 @@ export function WorkflowsScreen(): React.JSX.Element {
     setHistory(await window.conductor.workflows.history(selected.workflowId));
   };
 
+  const toggleWorkflowPaused = async (): Promise<void> => {
+    if (!selected) return;
+    const nextPaused = !selected.paused;
+    const updated = await window.conductor.workflows.setPaused({ workflowId: selected.workflowId, paused: nextPaused });
+    await refresh();
+    setSelected((current) => (current ? { ...current, paused: updated.paused ?? nextPaused } : current));
+    setNotice(nextPaused ? 'Pipeline triggers paused.' : 'Pipeline triggers resumed.');
+  };
+
+  const pauseWorkflowRun = async (runTaskId: string): Promise<void> => {
+    if (!selected) return;
+    await window.conductor.workflows.pauseRun(runTaskId);
+    setHistory(await window.conductor.workflows.history(selected.workflowId));
+    setNotice('Pipeline run paused. Resume it from Run & History to continue.');
+  };
+
+  const resumeWorkflowRun = async (runTaskId: string): Promise<void> => {
+    if (!selected) return;
+    await window.conductor.workflows.resumeRun(runTaskId);
+    setHistory(await window.conductor.workflows.history(selected.workflowId));
+    setNotice('Pipeline run resumed.');
+  };
+
   const viewingOlderVersion = selected !== null && selected.version < latestVersion;
   const triggerSummary = summarizeTriggers(draft.triggers);
   const tabCounts: Partial<Record<EditorTab, number>> = {
@@ -365,12 +388,16 @@ export function WorkflowsScreen(): React.JSX.Element {
                     type="button"
                     onClick={() => openFlow(flow.id)}
                     aria-current={active ? 'page' : undefined}
-                    title={scheduled ? describeCron(flow.schedule!.cron) : undefined}
+                    title={flow.paused ? 'Triggers paused' : scheduled ? describeCron(flow.schedule!.cron) : undefined}
                     className={cn('nav-row h-8 gap-2 px-2', active && 'text-sidebar-foreground')}
                   >
                     <WorkflowIcon size={14} />
                     <span className="min-w-0 flex-1 truncate">{flow.name}</span>
-                    {scheduled ? <ClockIcon size={12} className="shrink-0 text-sidebar-muted-foreground" /> : null}
+                    {flow.paused ? (
+                      <PauseIcon size={12} className="shrink-0 text-warning" />
+                    ) : scheduled ? (
+                      <ClockIcon size={12} className="shrink-0 text-sidebar-muted-foreground" />
+                    ) : null}
                   </button>
                 </li>
               );
@@ -556,6 +583,7 @@ export function WorkflowsScreen(): React.JSX.Element {
                     </span>
                   ) : null}
                   {!selected ? <Badge tone="info">Draft</Badge> : null}
+                  {selected?.paused ? <Badge tone="warning">Paused</Badge> : null}
                   {dirty ? <Badge tone="warning">Unsaved</Badge> : null}
                 </div>
                 <p className="mt-0.5 truncate text-2xs text-muted-foreground tabular-nums">
@@ -585,6 +613,19 @@ export function WorkflowsScreen(): React.JSX.Element {
                         hint: new Date(item.createdAt).toLocaleString(),
                       }))}
                   />
+                ) : null}
+
+                {selected ? (
+                  <Button
+                    variant={selected.paused ? 'outline' : 'ghost'}
+                    size="sm"
+                    disabled={busy}
+                    title={selected.paused ? 'Resume pipeline triggers' : 'Pause pipeline triggers'}
+                    onClick={() => void perform(toggleWorkflowPaused)}
+                  >
+                    {selected.paused ? <PlayIcon size={12} /> : <PauseIcon size={12} />}
+                    {selected.paused ? 'Resume' : 'Pause'}
+                  </Button>
                 ) : null}
 
                 {selected ? (
@@ -737,6 +778,8 @@ export function WorkflowsScreen(): React.JSX.Element {
                     onWorkspaceChange={setRunWorkspace}
                     onRun={() => void perform(() => execute('start'))}
                     onValidate={() => void perform(() => execute('test'))}
+                    onPauseRun={(runTaskId) => void perform(() => pauseWorkflowRun(runTaskId))}
+                    onResumeRun={(runTaskId) => void perform(() => resumeWorkflowRun(runTaskId))}
                     onRefreshHistory={() => {
                       if (!selected) return;
                       void perform(async () => {

@@ -1,7 +1,7 @@
 import type { DagWorkflow } from '@shared/domain';
 import { cn } from '../../lib/cn';
 import { Button, EmptyState, inputClassName } from '../ui/primitives';
-import { PlusIcon, RotateIcon, SearchIcon, Spinner, WorkflowIcon, XIcon } from '../ui/icons';
+import { PauseIcon, PlusIcon, RotateIcon, SearchIcon, Spinner, WorkflowIcon, XIcon } from '../ui/icons';
 import { summarizeTriggers } from './workflow-draft';
 
 export interface WorkflowListPanelProps {
@@ -145,7 +145,10 @@ export function WorkflowListPanel({
                       <span className={cn('min-w-0 flex-1 truncate text-[13px] leading-snug', active ? 'font-medium text-foreground' : 'font-normal text-foreground/90')}>
                         {workflow.name}
                       </span>
-                      <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">v{workflow.version}</span>
+                      <span className="flex shrink-0 items-center gap-1 text-2xs text-muted-foreground tabular-nums">
+                        {workflow.paused ? <PauseIcon size={11} className="text-warning" aria-label="Paused" /> : null}
+                        <span>v{workflow.version}</span>
+                      </span>
                     </div>
                     <div className="flex min-w-0 items-center gap-1.5 text-2xs text-muted-foreground">
                       <span className="shrink-0 tabular-nums">

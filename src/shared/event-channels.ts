@@ -11,7 +11,10 @@ export const EVENT_CHANNELS = [
   // A conductor://prompt link opened: prefill a new draft for review (never sent automatically).
   'prompt.link',
   'desk.focus',
+  'desk.terminal.data',
   'chat.updated',
+  'chat.delta',
+  'threadTiers.updated',
   'task.updated',
   'task.stream',
   'task.queue.updated',

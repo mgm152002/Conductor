@@ -51,28 +51,39 @@ export default function TerminalDrawer({taskId,preview,preferred}:{preferred:str
     const fit=new FitAddon(),find=new SearchAddon();
     term.loadAddon(fit);term.loadAddon(find);finder.current=find;
     term.open(node.current);
-    let alive=true,offset=0,timer=0,previous='';
+    let alive=true,offset=0,exited=false;
     const send=(action:TerminalAction)=>window.conductor.desk.terminal(taskId,action);
     term.onData(data=>{void send({op:'write',id,data}).catch(e=>fail(errorText(e)));});
     term.onResize(({cols,rows})=>{void send({op:'size',id,cols,rows}).catch(e=>fail(errorText(e)));});
     const observer=new ResizeObserver(()=>{if(node.current?.clientWidth)fit.fit();});
     observer.observe(node.current);
     fit.fit();term.focus();
-    async function read(){
-      try{
-        const r=await send({op:'read',id,offset});
-        if(!alive)return;
-        if(r.data)term.write(r.data);
-        offset=r.offset??offset;
-        const fingerprint=JSON.stringify(r.sessions);
-        if(previous!==fingerprint){previous=fingerprint;setSessions(r.sessions);}
-        const exit=r.sessions.find(s=>s.id===id)?.exit;
-        if(exit!==undefined){term.writeln('\r\n[Process exited '+exit+']');return;}
-        timer=window.setTimeout(read,r.data?24:100);
-      }catch(e){if(alive)fail(errorText(e));}
-    }
-    void read();
-    return ()=>{alive=false;clearTimeout(timer);observer.disconnect();term.dispose();terminal.current=null;finder.current=null;};
+    const off=window.conductor.on('desk.terminal.data',(raw)=>{
+      if(!alive)return;
+      const ev=raw as {scope:string;id:string;data:string;offset:number;sessions:ShellInfo[];exit?:number};
+      if(ev.scope!==taskId||ev.id!==id)return;
+      if(ev.offset>offset&&ev.data){
+        const overlap=Math.max(0,ev.data.length-(ev.offset-offset));
+        term.write(overlap>0?ev.data.slice(overlap):ev.data);
+        offset=ev.offset;
+      }
+      setSessions(ev.sessions);
+      if(ev.exit!==undefined&&!exited){exited=true;term.writeln('\r\n[Process exited '+ev.exit+']');}
+    });
+    // Single backfill read on mount; subsequent output arrives via push events.
+    void send({op:'read',id,offset:0}).then(r=>{
+      if(!alive)return;
+      if(r.data&&(r.offset??0)>offset){
+        const nextOffset=r.offset??r.data.length;
+        const already=Math.max(0,offset-(nextOffset-r.data.length));
+        if(already<r.data.length)term.write(already>0?r.data.slice(already):r.data);
+        offset=nextOffset;
+      }
+      setSessions(r.sessions);
+      const exit=r.sessions.find(s=>s.id===id)?.exit;
+      if(exit!==undefined&&!exited){exited=true;term.writeln('\r\n[Process exited '+exit+']');}
+    }).catch(e=>{if(alive)fail(errorText(e));});
+    return ()=>{alive=false;off();observer.disconnect();term.dispose();terminal.current=null;finder.current=null;};
   },[taskId,id]);
   useEffect(()=>{
     function paint(){

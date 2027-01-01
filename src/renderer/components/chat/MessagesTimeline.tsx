@@ -1,7 +1,8 @@
 import {ScreenshotGallery} from './ScreenshotGallery';
 import {imageRuns,workImages} from '../../lib/screenshots';
 import {usePreferences} from '../../stores/preferences';
-import { Suspense, lazy, memo, useEffect, useState, type ReactNode } from 'react';
+import { Suspense, lazy, memo, useState, type ReactNode } from 'react';
+import { useSecondTick } from '../../hooks/useSecondTick';
 import { GitBranch } from 'lucide-react';
 import { isDelegationActive } from '@shared/delegation';
 import { formatWorkLabel, type TimelineItem, type WorkEntry } from '../../lib/timeline';
@@ -15,11 +16,14 @@ import { cn } from '../../lib/cn';
 // markdown when the chunk arrives (and it is cached for the session).
 const loadMarkdown = (): Promise<typeof import('./Markdown')> => import('./Markdown');
 const Markdown = lazy(() => loadMarkdown().then((m) => ({ default: m.Markdown })));
-// Fetch it as soon as a thread opens, so the first streamed reply does not
-// jump from plain text to formatted markdown mid-stream.
-void loadMarkdown();
+// Prefetch when the main thread is idle so cold startup never competes with
+// parsing the markdown + math chunks, while replies still render immediately.
+if (typeof window !== 'undefined') {
+  const idle = window.requestIdleCallback ?? ((cb: () => void) => window.setTimeout(cb, 1500));
+  idle(() => { void loadMarkdown(); });
+}
 
-function MarkdownText({ text, live = false }: { text: string; live?: boolean }): React.JSX.Element {
+const MarkdownText = memo(function MarkdownText({ text, live = false }: { text: string; live?: boolean }): React.JSX.Element {
   // Streamed replies type out smoothly instead of jumping per snapshot.
   const shown = useSmoothText(text, live);
   return (
@@ -27,7 +31,7 @@ function MarkdownText({ text, live = false }: { text: string; live?: boolean }):
       <Markdown text={shown} live={live} />
     </Suspense>
   );
-}
+});
 import { WorkIcon } from './WorkIcon';
 import {
   AlertCircleIcon, CheckIcon, ChevronRightIcon, ListChecksIcon, SparklesIcon, Spinner, TerminalIcon, XIcon,
@@ -192,15 +196,10 @@ const Diagnostics = memo(function Diagnostics({ text }: { text: string }): React
   );
 });
 
-function DelegationCard({ item }: { item: Extract<TimelineItem, { kind: 'delegation' }> }): React.JSX.Element {
+const DelegationCard = memo(function DelegationCard({ item }: { item: Extract<TimelineItem, { kind: 'delegation' }> }): React.JSX.Element {
   const live = useDelegationById(item.delegationId);
   const active = live !== undefined && isDelegationActive(live.workState);
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!active) return;
-    const timer = window.setInterval(() => { setNow(Date.now()); }, 1000);
-    return () => { window.clearInterval(timer); };
-  }, [active]);
+  const now = useSecondTick(active);
 
   const title = live?.title ?? item.title;
   const role = live?.role ?? item.role;
@@ -256,7 +255,7 @@ function DelegationCard({ item }: { item: Extract<TimelineItem, { kind: 'delegat
       <ChevronRightIcon size={14} className="shrink-0 text-muted-foreground/60 transition-transform group-hover:translate-x-0.5 group-hover:text-foreground" />
     </button>
   );
-}
+});
 
 const AgentTasksCard = memo(function AgentTasksCard({ item }: { item: Extract<TimelineItem, { kind: 'tasks' }> }): React.JSX.Element {
   const [manualOpen, setManualOpen] = useState<boolean | null>(null);

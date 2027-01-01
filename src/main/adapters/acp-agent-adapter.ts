@@ -732,7 +732,7 @@ export class AcpAgentAdapter extends GatedAgentAdapter {
           await new Promise<void>((resolve) => { setTimeout(resolve, 300); });
         }
       }
-      let before = familySnapshot(live.child?.pid);
+      let before = await familySnapshot(live.child?.pid);
       let done = await turn(objectivePrompt(data), true);
       // A declined tool is not a user cancellation: OpenCode ends the turn
       // instead of carrying on, so continue the same session and ask it to use
@@ -747,11 +747,11 @@ export class AcpAgentAdapter extends GatedAgentAdapter {
       // Keep the session open until they finish, then let it report results.
       for (let round = 0; round < BACKGROUND_ROUNDS && !live.cancelled; round += 1) {
         if ((str(done?.['stopReason']) ?? 'end_turn') !== 'end_turn') break;
-        const jobs = pendingJobs(live.child?.pid, before);
+        const jobs = await pendingJobs(live.child?.pid, before);
         if (jobs.length === 0) break;
         const waited = await waitForBackground(jobs, (entry) => { live.events.push('log', entry); }, name, live.stop.signal);
         if (waited === 'aborted' || live.cancelled) break;
-        before = familySnapshot(live.child?.pid);
+        before = await familySnapshot(live.child?.pid);
         done = await turn(jobsFinishedPrompt(jobs, waited));
       }
       const stop = str(done?.['stopReason']) ?? 'end_turn';

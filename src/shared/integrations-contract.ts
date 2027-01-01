@@ -86,6 +86,9 @@ export const INTEGRATION_SCHEMAS = {
   'flows.run': z.object({ id: uuid, input: z.string().max(10_000).optional() }),
   'flows.runs': z.object({ flowId: uuid }),
   'flows.stop': z.object({ runId: uuid }),
+  'flows.pause': z.object({ runId: uuid }),
+  'flows.resume': z.object({ runId: uuid }),
+  'flows.setPaused': z.object({ id: uuid, paused: z.boolean() }),
   'flows.history': z.void(),
   'flows.draft': z.object({ description: z.string().trim().min(3).max(4000) }),
   'flows.watcherStates': z.object({ flowId: uuid }),
@@ -264,6 +267,12 @@ export interface IntegrationsBridge {
     runs(flowId: string): Promise<FlowRun[]>;
     /** Stop a run that is going. */
     stopRun(runId: string): Promise<FlowRun>;
+    /** Pause a running flow immediately (cancels in-flight steps so they re-run on resume). */
+    pauseRun(runId: string): Promise<FlowRun>;
+    /** Resume a paused flow run from where it stopped. */
+    resumeRun(runId: string): Promise<FlowRun>;
+    /** Pause or resume automatic triggers (schedule & watchers) on this flow without clearing them. */
+    setPaused(id: string, paused: boolean): Promise<AgentFlow>;
     /** Recent runs of every flow, newest first. */
     history(): Promise<Array<FlowRun & { flowName: string; labels: Record<string, string> }>>;
     /** A flow written from a description (not saved). */

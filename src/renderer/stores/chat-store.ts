@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { ChatConversation, ChatSpace, ChatThread } from '@shared/chat-contract';
+import type { ChatConversation, ChatSpace, ChatStreamDelta, ChatThread } from '@shared/chat-contract';
 
 interface ChatState {
   threads: ChatThread[];
@@ -14,6 +14,7 @@ interface ChatState {
   setDraft: (id: string, content: string) => void;
   setThreads: (threads: ChatThread[]) => void;
   receive: (conversation: ChatConversation) => void;
+  receiveDelta: (delta: ChatStreamDelta) => void;
   setSpaces: (spaces: ChatSpace[]) => void;
   /** Insert or replace a space (create/rename/move replies). */
   upsertSpace: (space: ChatSpace) => void;
@@ -109,6 +110,26 @@ export const useChatStore = create<ChatState>((set) => ({
       ...(threadUnchanged
         ? {}
         : { threads: [...state.threads.filter((thread) => thread.id !== incoming.thread.id), incoming.thread].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)) }),
+    };
+  }); },
+  receiveDelta: (delta) => { set((state) => {
+    const previous = state.conversations[delta.threadId];
+    if (previous === undefined) return state;
+    const index = previous.messages.findIndex((m) => m.id === delta.messageId);
+    if (index === -1) return state;
+    const existing = previous.messages[index]!;
+    if (existing.status !== 'streaming') return state;
+    if (existing.content.length > delta.content.length) return state;
+    const updated = {
+      ...existing,
+      content: delta.content,
+      activity: delta.activity,
+      status: delta.status,
+    };
+    const messages = previous.messages.slice();
+    messages[index] = updated;
+    return {
+      conversations: { ...state.conversations, [delta.threadId]: { ...previous, messages } },
     };
   }); },
 }));

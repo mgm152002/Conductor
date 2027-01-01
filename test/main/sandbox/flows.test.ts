@@ -255,4 +255,77 @@ describe('AgentFlowService', () => {
     expect(started).toHaveLength(2);
     expect(started[1]!.objective).toContain('after wait');
   });
+
+  it('pauses an active flow run immediately, cancels in-flight steps, and re-runs them on resume', async () => {
+    const { service, started, cancelled, A, B } = await setup();
+    const flow = service.save({
+      name: 'Pausable',
+      input: 'hello',
+      nodes: [
+        { id: 'a', agentId: A, prompt: 'step 1', x: 0, y: 0 },
+        { id: 'b', agentId: B, prompt: 'step 2', x: 200, y: 0 },
+      ],
+      edges: [{ from: 'a', to: 'b' }],
+      schedule: null,
+    });
+    const run = await service.run(flow.id, 'manual');
+    await service.taskSettled({ id: started[0]!.id, state: 'COMPLETED' });
+    expect(started).toHaveLength(2);
+    const inFlightTaskId = started[1]!.id;
+
+    // Immediate pause cancels the in-flight step and resets it to waiting.
+    const paused = await service.pauseRun(run.id);
+    expect(paused.status).toBe('paused');
+    expect(paused.pausedAt).not.toBeNull();
+    expect(cancelled).toEqual([inFlightTaskId]);
+    expect(Object.fromEntries(paused.nodes.map((n) => [n.nodeId, n.status]))).toEqual({
+      a: 'done',
+      b: 'waiting',
+    });
+
+    // Late taskSettled from the cancelled task must be ignored while paused.
+    await service.taskSettled({ id: inFlightTaskId, state: 'CANCELLED' });
+    expect(service.runs(flow.id)[0]!.status).toBe('paused');
+
+    // Resume re-runs step b (keeping step a done) and finishes cleanly.
+    const resumed = await service.resumeRun(run.id);
+    expect(resumed.status).toBe('running');
+    expect(resumed.pausedAt).toBeNull();
+    expect(started).toHaveLength(3);
+    expect(started[2]!.objective).toContain('step 2');
+    await service.taskSettled({ id: started[2]!.id, state: 'COMPLETED' });
+    expect(service.runs(flow.id)[0]!.status).toBe('done');
+  });
+
+  it('pauses and resumes automatic schedule triggers on a flow without clearing the schedule', async () => {
+    const { service, started, A, setClock } = await setup();
+    setClock(new Date(2026, 10, 18, 8, 0, 0));
+    const flow = service.save({
+      name: 'Scheduled',
+      input: '',
+      nodes: [{ id: 'a', agentId: A, prompt: 'go', x: 0, y: 0 }],
+      edges: [],
+      schedule: { cron: '0 9 * * *', enabled: true },
+    });
+    const paused = service.setPaused(flow.id, true);
+    expect(paused.paused).toBe(true);
+    expect(paused.schedule).toEqual({ cron: '0 9 * * *', enabled: true });
+
+    // Advance past 09:00 while paused — should NOT fire.
+    setClock(new Date(2026, 10, 18, 9, 5, 0));
+    await service.tick();
+    expect(started).toHaveLength(0);
+
+    // Resuming recomputes nextRunAt for tomorrow 09:00 so it doesn't fire stale overdue runs.
+    const resumed = service.setPaused(flow.id, false);
+    expect(resumed.paused).toBe(false);
+    expect(new Date(resumed.nextRunAt!)).toEqual(new Date(2026, 10, 19, 9, 0, 0));
+    await service.tick();
+    expect(started).toHaveLength(0);
+
+    // Next day at 09:00 it fires normally.
+    setClock(new Date(2026, 10, 19, 9, 0, 0));
+    await service.tick();
+    expect(started).toHaveLength(1);
+  });
 });

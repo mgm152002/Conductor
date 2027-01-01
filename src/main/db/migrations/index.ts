@@ -1922,6 +1922,85 @@ const migration053: Migration = {
   },
 };
 
+// Migration 54 — pause/resume support for flows, flow runs, pipelines, and pipeline runs.
+const migration054: Migration = {
+  version: 54,
+  name: 'pipeline_and_flow_pause',
+  up({ db }: Tx): void {
+    db.exec(`
+      ALTER TABLE agent_flows ADD COLUMN paused INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE agent_flow_runs ADD COLUMN paused_at TEXT;
+      ALTER TABLE workflow_tasks ADD COLUMN paused INTEGER NOT NULL DEFAULT 0;
+      CREATE TABLE workflow_pause_state (
+        workflow_id TEXT PRIMARY KEY NOT NULL,
+        paused      INTEGER NOT NULL DEFAULT 0,
+        updated_at  TEXT NOT NULL
+      );
+    `);
+  },
+};
+
+// Migration 55 — Performance indexes and FTS5 search tables for fast Command
+// Palette search, background Mem0 dirty-row polling, and active agent session lookups.
+const migration055: Migration = {
+  version: 55,
+  name: 'performance_indexes_and_fts5_search',
+  up({ db }: Tx): void {
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_memories_dirty
+        ON memories(id) WHERE mem0_id IS NULL OR mem0_dirty = 1;
+      CREATE INDEX IF NOT EXISTS idx_agent_sessions_task_status
+        ON agent_sessions(task_id, status);
+      CREATE INDEX IF NOT EXISTS idx_agent_sessions_status
+        ON agent_sessions(status);
+
+      CREATE VIRTUAL TABLE IF NOT EXISTS tasks_fts USING fts5(
+        task_id UNINDEXED,
+        objective,
+        title,
+        tokenize='unicode61'
+      );
+      INSERT INTO tasks_fts (task_id, objective, title)
+        SELECT id, coalesce(objective, ''), coalesce(title, '') FROM tasks;
+
+      CREATE TRIGGER IF NOT EXISTS trg_tasks_fts_ai AFTER INSERT ON tasks BEGIN
+        INSERT INTO tasks_fts (task_id, objective, title)
+        VALUES (new.id, coalesce(new.objective, ''), coalesce(new.title, ''));
+      END;
+      CREATE TRIGGER IF NOT EXISTS trg_tasks_fts_au AFTER UPDATE OF objective, title ON tasks BEGIN
+        DELETE FROM tasks_fts WHERE task_id = old.id;
+        INSERT INTO tasks_fts (task_id, objective, title)
+        VALUES (new.id, coalesce(new.objective, ''), coalesce(new.title, ''));
+      END;
+      CREATE TRIGGER IF NOT EXISTS trg_tasks_fts_ad AFTER DELETE ON tasks BEGIN
+        DELETE FROM tasks_fts WHERE task_id = old.id;
+      END;
+
+      CREATE VIRTUAL TABLE IF NOT EXISTS chat_messages_fts USING fts5(
+        message_id UNINDEXED,
+        thread_id UNINDEXED,
+        content,
+        tokenize='unicode61'
+      );
+      INSERT INTO chat_messages_fts (message_id, thread_id, content)
+        SELECT id, thread_id, coalesce(content, '') FROM chat_messages;
+
+      CREATE TRIGGER IF NOT EXISTS trg_chat_messages_fts_ai AFTER INSERT ON chat_messages BEGIN
+        INSERT INTO chat_messages_fts (message_id, thread_id, content)
+        VALUES (new.id, new.thread_id, coalesce(new.content, ''));
+      END;
+      CREATE TRIGGER IF NOT EXISTS trg_chat_messages_fts_au AFTER UPDATE OF content ON chat_messages BEGIN
+        DELETE FROM chat_messages_fts WHERE message_id = old.id;
+        INSERT INTO chat_messages_fts (message_id, thread_id, content)
+        VALUES (new.id, new.thread_id, coalesce(new.content, ''));
+      END;
+      CREATE TRIGGER IF NOT EXISTS trg_chat_messages_fts_ad AFTER DELETE ON chat_messages BEGIN
+        DELETE FROM chat_messages_fts WHERE message_id = old.id;
+      END;
+    `);
+  },
+};
+
 /** All migrations in version order. Must be a gapless 1..N sequence. */
 export const MIGRATIONS: readonly Migration[] = [
   migration001,
@@ -1977,4 +2056,6 @@ export const MIGRATIONS: readonly Migration[] = [
   migration051,
   migration052,
   migration053,
+  migration054,
+  migration055,
 ];

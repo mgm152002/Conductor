@@ -1,21 +1,16 @@
-import { useEffect, useState } from 'react';
 import { BrainIcon } from '../ui/icons';
 import { cn } from '../../lib/cn';
 import { formatDuration } from '../../lib/time';
+import { useSecondTick } from '../../hooks/useSecondTick';
 
 // The status row shown while an agent thinks or works, modelled on T3 Code's
 // timeline: a quiet muted line ("Thinking", "Working for 12s") with a soft
 // highlight sweeping across the text. Details of what the agent is doing are
 // already listed in the work rows above it.
 
-/** Elapsed time since `since`, re-rendered once a second. */
+/** Elapsed time since `since`, re-rendered once a second via the shared clock. */
 function useElapsed(since: string | undefined): string | undefined {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (since === undefined) return;
-    const timer = window.setInterval(() => { setNow(Date.now()); }, 1000);
-    return () => { window.clearInterval(timer); };
-  }, [since]);
+  const now = useSecondTick(since !== undefined);
   if (since === undefined) return undefined;
   const start = Date.parse(since);
   return Number.isFinite(start) ? formatDuration(Math.max(0, now - start)) : undefined;

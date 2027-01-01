@@ -153,19 +153,30 @@ export class FilesConnectorLifecycle implements ConnectorLifecycle {
     }
   }
 
+  private readonly scanCache = new Map<string, { at: number; since: number; candidates: Candidate[] }>();
+
   async retrieve(cursor: string | undefined, connector?: Connector): Promise<RetrieveResult> {
     const root = await realpath(rootOf(connector));
     const since = parseFilesCursor(cursor)?.mtimeMs ?? -1;
-    const candidates = await this.scan(root, since);
+    const cached = this.scanCache.get(root);
+    let candidates: Candidate[];
+    if (cached !== undefined && Date.now() - cached.at < 15_000 && since >= cached.since) {
+      candidates = cached.candidates.filter((c) => c.mtimeMs > since);
+    } else {
+      candidates = await this.scan(root, since);
+      // Oldest first so the cursor can advance monotonically across batches.
+      candidates.sort((a, b) => a.mtimeMs - b.mtimeMs || a.relativePath.localeCompare(b.relativePath));
+    }
 
-    // Oldest first so the cursor can advance monotonically across batches.
-    candidates.sort((a, b) => a.mtimeMs - b.mtimeMs || a.relativePath.localeCompare(b.relativePath));
     let batch = candidates.slice(0, this.maxItemsPerSync);
     const last = batch.at(-1);
     if (last !== undefined && batch.length < candidates.length) {
       // Never split files sharing the boundary mtime across batches, or the
       // strict `>` cursor comparison would skip the remainder.
       batch = candidates.filter((c) => c.mtimeMs <= last.mtimeMs);
+      this.scanCache.set(root, { at: Date.now(), since, candidates: candidates.slice(batch.length) });
+    } else {
+      this.scanCache.delete(root);
     }
 
     const items: RetrievedItem[] = [];
@@ -193,13 +204,14 @@ export class FilesConnectorLifecycle implements ConnectorLifecycle {
   }
 
   async revoke(): Promise<void> {
-    // Nothing is held open between syncs; the runtime stops its watcher.
+    this.scanCache.clear();
   }
 
   private async scan(root: string, since: number): Promise<Candidate[]> {
     const found: Candidate[] = [];
     const queue: string[] = [root];
     let visited = 0;
+    const STAT_BATCH = 24;
     while (queue.length > 0 && visited < this.maxEntriesScanned) {
       const dir = queue.shift()!;
       let entries;
@@ -208,6 +220,7 @@ export class FilesConnectorLifecycle implements ConnectorLifecycle {
       } catch {
         continue;
       }
+      const filesToStat: string[] = [];
       for (const entry of entries) {
         visited += 1;
         if (visited > this.maxEntriesScanned) break;
@@ -219,20 +232,31 @@ export class FilesConnectorLifecycle implements ConnectorLifecycle {
           continue;
         }
         if (!entry.isFile() || !isIndexableFile(entry.name)) continue;
-        let info;
-        try {
-          info = await lstat(absolute);
-        } catch {
-          continue;
+        filesToStat.push(absolute);
+      }
+      for (let i = 0; i < filesToStat.length; i += STAT_BATCH) {
+        const chunk = filesToStat.slice(i, i + STAT_BATCH);
+        const results = await Promise.all(
+          chunk.map(async (absolute) => {
+            try {
+              return { absolute, info: await lstat(absolute) };
+            } catch {
+              return undefined;
+            }
+          }),
+        );
+        for (const res of results) {
+          if (res === undefined) continue;
+          const { absolute, info } = res;
+          if (!info.isFile() || info.size === 0 || info.size > this.maxFileBytes) continue;
+          if (info.mtimeMs <= since) continue;
+          found.push({
+            absolute,
+            relativePath: relative(root, absolute).split(sep).join('/'),
+            mtimeMs: info.mtimeMs,
+            size: info.size,
+          });
         }
-        if (!info.isFile() || info.size === 0 || info.size > this.maxFileBytes) continue;
-        if (info.mtimeMs <= since) continue;
-        found.push({
-          absolute,
-          relativePath: relative(root, absolute).split(sep).join('/'),
-          mtimeMs: info.mtimeMs,
-          size: info.size,
-        });
       }
     }
     return found;

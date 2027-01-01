@@ -97,6 +97,7 @@ export default defineConfig(({ mode }) => {
       },
       build: {
         outDir: 'out/renderer',
+        minify: isDev ? false : 'esbuild',
         // Local font files must stay under the self-only font policy.
         assetsInlineLimit: (file) => /\.(woff2?|ttf)$/.test(file) ? false : undefined,
         rollupOptions: {
@@ -105,7 +106,7 @@ export default defineConfig(({ mode }) => {
             // Vendor code sits in its own chunks so lazy screen chunks stay
             // small and the framework is parsed once, not per screen.
             manualChunks: {
-              'vendor-react': ['react', 'react-dom', 'react-router-dom'],
+              'vendor-react': ['react', 'react-dom', 'react-dom/client', 'scheduler', 'react-router-dom'],
               'vendor-markdown': ['react-markdown', 'remark-gfm'],
             },
           },

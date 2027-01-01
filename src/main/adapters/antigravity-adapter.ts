@@ -548,9 +548,11 @@ export class AntigravityAdapter extends GatedAgentAdapter {
       }
       if (status === 'SUCCESS') {
         if (response.trim() !== '') live.events.push('stdout', response.replace(/\n$/, ''));
-        if (this.continueAfterBackgroundJobs(live, child)) return;
-        this.forget(live);
-        this.finish(live, { status: 'succeeded', exitCode: 0 });
+        void this.continueAfterBackgroundJobs(live, child).then((continued) => {
+          if (continued) return;
+          this.forget(live);
+          this.finish(live, { status: 'succeeded', exitCode: 0 });
+        });
       } else if (live.cancelled || status === 'CANCELED' || status === 'INTERRUPTED') {
         this.forget(live);
         this.finish(live, { status: 'cancelled' });
@@ -574,13 +576,13 @@ export class AntigravityAdapter extends GatedAgentAdapter {
    * background stay in its process group after it exits: wait for them, then
    * resume the same conversation with a follow-up turn. True when carrying on.
    */
-  private continueAfterBackgroundJobs(live: GatedLive, child: ChildProcessWithoutNullStreams): boolean {
+  private async continueAfterBackgroundJobs(live: GatedLive, child: ChildProcessWithoutNullStreams): Promise<boolean> {
     const id = live.handle.sessionId;
     const rounds = this.backgroundRounds.get(id) ?? 0;
     const conversation = this.conversations.get(id);
     if (live.cancelled || rounds >= BACKGROUND_ROUNDS || conversation === undefined || live.launch === undefined) return false;
     // A fresh process per turn: everything left in its family is new.
-    const jobs = pendingJobs(child.pid, new Set());
+    const jobs = await pendingJobs(child.pid, new Set());
     if (jobs.length === 0) return false;
     this.backgroundRounds.set(id, rounds + 1);
     live.continuing = true;

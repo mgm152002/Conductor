@@ -33,6 +33,7 @@ const MAX_CACHED_TASKS = 80;
 const inFlight = new Map<string, Promise<void>>();
 const pendingRefetch = new Map<string, string | undefined>();
 const lastStreamAt = new Map<string, number>();
+const seenEventIds = new Map<string, Set<string>>();
 
 /** Timestamp of the most recent live stream event appended for `taskId`. */
 export function lastTaskStreamAt(taskId: string): number {
@@ -48,6 +49,7 @@ function trimCache(entries: Record<string, TaskDetailsEntry>, keepId?: string): 
     if (excess <= 0) break;
     if (key === keepId || inFlight.has(key)) continue;
     delete next[key];
+    seenEventIds.delete(key);
     lastStreamAt.delete(key);
     excess -= 1;
   }
@@ -130,9 +132,20 @@ export const useTaskDetailsStore = create<TaskDetailsState>((set, get) => ({
     if (entry === undefined || entry.details === null) return false;
     lastStreamAt.set(taskId, Date.now());
     const current = entry.details;
-    // Deduplicate against events already present (e.g., if a details fetch raced).
-    const seen = new Set(current.events.map((e) => e.id));
-    const additions = incoming.filter((e) => !seen.has(e.id));
+    // Maintain a persistent per-task seen-ID set instead of scanning all
+    // 500–3,000 events on every 40 ms stream flush.
+    let seen = seenEventIds.get(taskId);
+    if (seen === undefined || seen.size < current.events.length) {
+      seen = new Set(current.events.map((e) => e.id));
+      seenEventIds.set(taskId, seen);
+    }
+    const additions: TaskEvent[] = [];
+    for (const e of incoming) {
+      if (!seen.has(e.id)) {
+        seen.add(e.id);
+        additions.push(e);
+      }
+    }
     if (additions.length === 0) return true;
     const limit = current.steps.length > 1 ? 3000 : 500;
     const merged = current.events.length + additions.length > limit
@@ -159,6 +172,7 @@ export const useTaskDetailsStore = create<TaskDetailsState>((set, get) => ({
     for (const id of ids) {
       pendingRefetch.delete(id);
       lastStreamAt.delete(id);
+      seenEventIds.delete(id);
     }
     set((state) => {
       let changed = false;
@@ -177,6 +191,7 @@ export const useTaskDetailsStore = create<TaskDetailsState>((set, get) => ({
     inFlight.clear();
     pendingRefetch.clear();
     lastStreamAt.clear();
+    seenEventIds.clear();
     set({ entries: {} });
   },
 }));

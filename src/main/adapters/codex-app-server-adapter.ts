@@ -671,7 +671,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     let model = pinned;
     live.threadId = await openThread(model);
     this.emit(live, { type: 'thread.started', thread_id: live.threadId });
-    let before = familySnapshot(child.pid);
+    let before = await familySnapshot(child.pid);
     let outcome = await runTurn(live.threadId, model);
 
     // Model fallback: the configured default may not be offered to this account.
@@ -698,7 +698,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     // Background jobs: commands Codex left running when its turn ended. Keep
     // the thread open until they finish, then let Codex report their results.
     for (let round = 0; round < BACKGROUND_ROUNDS && outcome.status === 'completed' && !live.cancelled; round += 1) {
-      const jobs = pendingJobs(child.pid, before);
+      const jobs = await pendingJobs(child.pid, before);
       if (jobs.length === 0) break;
       const stop = new AbortController();
       const abort = (): void => { stop.abort(); };
@@ -706,7 +706,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       const waited = await waitForBackground(jobs, (entry) => { this.push(live, 'log', entry); }, this.config.name, stop.signal)
         .finally(() => { live.abortApprovals.delete(abort); });
       if (waited === 'aborted' || live.cancelled) break;
-      before = familySnapshot(child.pid);
+      before = await familySnapshot(child.pid);
       outcome = await runTurn(live.threadId, model, jobsFinishedPrompt(jobs, waited));
     }
 

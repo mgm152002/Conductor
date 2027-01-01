@@ -31,6 +31,7 @@ import { IpcTaskEventEmitter } from './ipc/task-event-emitter';
 import { IpcExternalFlowEmitter } from './ipc/external-flow-emitter';
 import { DiskManagedStorage } from './storage/managed-storage';
 import { CliCatalog } from './catalog/cli-catalog';
+import { warmSearchPath } from './catalog/search-path';
 import { Screenshots } from './desk/screenshots';
 import { CliRegistrar } from './catalog/registrar';
 import { ConnectorService } from './connectors/connector-service';
@@ -358,7 +359,8 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
     try { syncSkillFiles(workingStyle.listSkills()); } catch (err) { console.warn('[skills] could not write skill files', err); }
   };
   workingStyle.onSkillsChanged = writeSkillFiles;
-  writeSkillFiles();
+  // Defer initial skill-file sync so it does not block window creation.
+  setImmediate(writeSkillFiles);
   const workingStyleWriter = new WorkingStyleWriter({
     service: workingStyle, registry,
     analyzer: () => {
@@ -575,6 +577,7 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
     (snapshot) => chatEvents.emit(snapshot),
     {
       memory, catalogs: modelCatalogs, settings, attachments,
+      onDelta: (delta) => chatEvents.emitDelta(delta),
       contextWindow: (model, adapterId) => modelPricing.contextWindowFor(model, adapterId),
       mcpServers: async () => {
         const [userServers, appsServer] = await Promise.all([mcp.forAgents(), miniAppMcpForAgents()]);
@@ -1477,6 +1480,8 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
       }
       return runner.startWorkflow(workflow,input.workspaceId);
     },
+    pauseWorkflowRun: (taskId) => runner.pauseWorkflowRun(taskId),
+    resumeWorkflowRun: (taskId) => runner.resumeWorkflowRun(taskId),
     testWorkflow: async (input) => {
       const workflow = workflows.get(input.workflowId,input.version);
       if (!workspaces.get(input.workspaceId)) throw new Error('Workspace not found');
@@ -1489,17 +1494,16 @@ export async function bootstrap(host: BootstrapHost): Promise<AppServices> {
     },
   });
 
-  // Deterministic crash recovery on every launch: reconcile non-terminal tasks
-  // before the renderer drives any new work (the Resume Center UI + snapshot
-  // IPC land in task 11.2).
+  // Initial PATH scan so installed CLIs are discovered before boot reconciliation.
+  // Login-shell PATH warming runs asynchronously and triggers a background rescan
+  // if extra user directories (e.g. nvm/pyenv/conda) are discovered.
   cliCatalog.rescan();
   const bootSnapshot = await resumeCenter.onBoot();
   limitRecovery.restore();
-
-  // Initial PATH scan so installed CLIs are discovered and registered at
-  // startup (Requirement 2.5, 3.1). Runs after boot reconciliation so the
-  // Registry is ready before any adapter is registered.
-  cliCatalog.rescan();
+  void warmSearchPath().then(() => {
+    cliCatalog.rescan();
+    void modelCatalogs.warm(registry.listAdapters().map((a) => a.id)).catch(() => undefined);
+  }).catch(() => undefined);
   remoteHosts.registerAll();
   // Opt-in (Settings → Execution): continue threads this restart interrupted,
   // once their agents are registered.

@@ -6,7 +6,7 @@ import { ActionPopover } from './ui/ActionPopover';
 import { usePreferences } from '../stores/preferences';
 import { OrganizationBar,ThreadPreview,ThreadTools,moveBefore,sections,useOrganization } from './threads/Organization';
 import { droppedFiles } from './chat/drafting';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { baseAdapterId } from '@shared/agent-accounts';
 import type { ChatSpace, ChatThread } from '@shared/chat-contract';
@@ -35,7 +35,7 @@ import { HostBadge } from './ui/HostBadge';
 import { Archive, Star, CheckCircle2, FolderGit2, ListFilter, PanelsTopLeft, BookOpen } from 'lucide-react';
 import { EntityIcon } from './ui/EntityIcon';
 import { MenuSelect } from './ui/MenuSelect';
-import { IconPickerDialog } from './icons/IconPickerDialog';
+const IconPickerDialog = lazy(() => import('./icons/IconPickerDialog').then((m) => ({ default: m.IconPickerDialog })));
 import { SnoozePickerDialog } from './threads/SnoozePickerDialog';
 import { DeleteProjectDialog } from './projects/DeleteProjectDialog';
 import { ProjectPullRequestsDialog } from './projects/ProjectPullRequestsDialog';
@@ -479,7 +479,7 @@ function WorkThreads({ filtersOpen, project, projects, active, tasks, focusedKey
       </div>
       ) : null}
       {project !== null ? <DeleteProjectDialog project={project} open={deleting} onClose={() => { setDeleting(false); onClearProject(); }} /> : null}
-      {project !== null && iconOpen ? <IconPickerDialog target={{ kind: 'project', id: project.id, name: project.name, icon: project.icon ?? null }} open onClose={() => { setIconOpen(false); }} /> : null}
+      {project !== null && iconOpen ? <Suspense fallback={null}><IconPickerDialog target={{ kind: 'project', id: project.id, name: project.name, icon: project.icon ?? null }} open onClose={() => { setIconOpen(false); }} /></Suspense> : null}
       {project !== null && prsOpen ? <ProjectPullRequestsDialog project={project} open initialTab={githubTab} onClose={() => { setPrsOpen(false); void window.conductor.github.listPrs(project.id).then((list) => { setPrCount(list.filter((pr) => pr.state === 'open').length); }).catch(() => undefined); }} /> : null}
       {deletingThread !== null ? <DeleteThreadDialog thread={deletingThread} open onClose={() => { setDeletingThread(null); }} /> : null}
       {renamingThread !== null ? <RenameThreadDialog key={renamingThread.key} threadId={renamingThread.key} currentTitle={threadTitle(renamingThread.root)} open onClose={() => { setRenamingThread(null); }} /> : null}
@@ -745,7 +745,7 @@ function ChatHistory({ query = '', onNavigate }: { query?: string; onNavigate?: 
     {creatingSpace ? <SpaceNameDialog space={null} open onClose={() => { setCreatingSpace(false); }} /> : null}
     {renamingSpace !== null ? <SpaceNameDialog key={renamingSpace.id} space={renamingSpace} open onClose={() => { setRenamingSpace(null); }} /> : null}
     {deletingSpace !== null ? <DeleteSpaceDialog space={deletingSpace} open onClose={() => { setDeletingSpace(null); }} /> : null}
-    {iconSpace !== null ? <IconPickerDialog key={iconSpace.id} target={{ kind: 'space', id: iconSpace.id, name: iconSpace.name, icon: iconSpace.icon ?? null }} open onClose={() => { setIconSpace(null); }} /> : null}
+    {iconSpace !== null ? <Suspense fallback={null}><IconPickerDialog key={iconSpace.id} target={{ kind: 'space', id: iconSpace.id, name: iconSpace.name, icon: iconSpace.icon ?? null }} open onClose={() => { setIconSpace(null); }} /></Suspense> : null}
   </>;
 }
 

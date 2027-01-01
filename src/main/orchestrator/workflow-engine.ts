@@ -213,8 +213,30 @@ export class WorkflowEngine {
           workflow.createdAt,
         );
 
-      return workflow;
+      return { ...workflow, paused: this.isPaused(workflow.workflowId) };
     });
+  }
+
+  /** Whether automatic triggers for this workflow are paused. */
+  isPaused(workflowId: string): boolean {
+    const row = this.store.db
+      .prepare('SELECT paused FROM workflow_pause_state WHERE workflow_id = ?')
+      .get(workflowId) as { paused: number } | undefined;
+    return row?.paused === 1;
+  }
+
+  /** Pause or resume automatic triggers for a workflow without creating a new version. */
+  setPaused(workflowId: string, paused: boolean): DagWorkflow {
+    const latest = this.get(workflowId);
+    const now = this.clock().toISOString();
+    this.store.db
+      .prepare(
+        `INSERT INTO workflow_pause_state (workflow_id, paused, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(workflow_id) DO UPDATE SET paused = excluded.paused, updated_at = excluded.updated_at`,
+      )
+      .run(workflowId, paused ? 1 : 0, now);
+    return { ...latest, paused };
   }
 
   /** Retrieve a specific version, or the latest when `version` is omitted. */
@@ -235,7 +257,7 @@ export class WorkflowEngine {
     if (row === undefined) {
       throw new WorkflowNotFoundError(workflowId, version);
     }
-    return JSON.parse(row.definition) as DagWorkflow;
+    return { ...(JSON.parse(row.definition) as DagWorkflow), paused: this.isPaused(workflowId) };
   }
 
   /** All retained versions of a workflow, ascending by version. */
@@ -245,7 +267,8 @@ export class WorkflowEngine {
         'SELECT * FROM workflows WHERE workflow_id = ? ORDER BY version ASC',
       )
       .all(workflowId) as WorkflowRow[];
-    return rows.map((r) => JSON.parse(r.definition) as DagWorkflow);
+    const paused = this.isPaused(workflowId);
+    return rows.map((r) => ({ ...(JSON.parse(r.definition) as DagWorkflow), paused }));
   }
 
   /**

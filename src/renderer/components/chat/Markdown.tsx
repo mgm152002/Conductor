@@ -2,7 +2,7 @@ import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 // Match the markup produced by rehype-katex's locked KaTeX version.
 import '../../../../node_modules/rehype-katex/node_modules/katex/dist/katex.min.css';
-import { Suspense, lazy, memo, createContext, useContext, useState, isValidElement, type ImgHTMLAttributes, type ReactNode } from 'react';
+import { Suspense, lazy, memo, createContext, useContext, useMemo, useState, isValidElement, type ImgHTMLAttributes, type ReactNode } from 'react';
 import type { Element } from 'hast';
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
 import { LocalFileLink, isLocalFileHref } from './LocalFileLink';
@@ -585,28 +585,22 @@ export interface MarkdownProps {
  */
 function MarkdownView({ text, children, className, live = false, embeddedImages }: MarkdownProps): React.JSX.Element {
   const rawContent = typeof text === 'string' ? text : typeof children === 'string' ? children : '';
-  const stabilized = live ? stabilizeStreamingMarkdown(rawContent) : rawContent;
-  const content = normalizeCodexCitations(stabilized);
-  // ```chart blocks become in-app data charts, ```html blocks (diagrams the
-  // user asked for) become live visuals,
-  // ```mermaid blocks become rendered diagrams, and ```artifact blocks
-  // become real downloadable files (video plays inline); the prose around
-  // them stays markdown.
-  const artifactSegments = splitArtifactBlocks(content);
-  const hasArtifacts = artifactSegments.some((segment) => segment.type === 'artifact');
-  // Visuals the agent drew as separate chat blocks belong in the file too
-  // when the user asked for them there: if the artifact spec carries no
-  // diagram of its own, attach the reply's visuals to it. Skip this scan
-  // altogether when the reply has no artifact blocks (the common case).
-  const replyVisuals = hasArtifacts
-    ? artifactSegments.flatMap((segment) => segment.type === 'markdown' ? splitVisualBlocks(segment.text) : [])
-      .map((s) => s.type === 'html' && s.complete && s.code.includes('<svg')
-        ? s.code.trim()
-        : s.type === 'visual' && s.complete
-          ? visualSourceToSvg(s.code) ?? undefined
-          : s.type === 'chart' && s.complete ? chartSourceToSvg(s.code) ?? undefined : undefined)
-      .filter((svg): svg is string => svg !== undefined)
-    : [];
+  const { artifactSegments, replyVisuals } = useMemo(() => {
+    const stabilized = live ? stabilizeStreamingMarkdown(rawContent) : rawContent;
+    const content = normalizeCodexCitations(stabilized);
+    const segments = splitArtifactBlocks(content);
+    const hasArtifacts = segments.some((segment) => segment.type === 'artifact');
+    const visuals = hasArtifacts
+      ? segments.flatMap((segment) => segment.type === 'markdown' ? splitVisualBlocks(segment.text) : [])
+        .map((s) => s.type === 'html' && s.complete && s.code.includes('<svg')
+          ? s.code.trim()
+          : s.type === 'visual' && s.complete
+            ? visualSourceToSvg(s.code) ?? undefined
+            : s.type === 'chart' && s.complete ? chartSourceToSvg(s.code) ?? undefined : undefined)
+        .filter((svg): svg is string => svg !== undefined)
+      : [];
+    return { artifactSegments: segments, replyVisuals: visuals };
+  }, [rawContent, live]);
   const specHasVisual = (spec: (typeof artifactSegments)[number]): boolean =>
     spec.type === 'artifact' && spec.spec !== null
     && ((spec.spec.slides ?? []).some((s) => s.svg !== undefined) || /```(?:svg|html|visual|diagram|mermaid|chart)/i.test(spec.spec.content ?? ''));

@@ -88,7 +88,24 @@ export const useTaskStore = create<TaskState>((set) => ({
 /** The stored task when the chosen one says the same thing, so unchanged data keeps its identity. */
 function keepIfSame(previous: Task | undefined, chosen: Task): Task {
   if (previous === undefined || previous === chosen) return chosen;
-  return previous.updatedAt === chosen.updatedAt && previous.state === chosen.state && JSON.stringify(previous) === JSON.stringify(chosen) ? previous : chosen;
+  if (
+    previous.updatedAt === chosen.updatedAt &&
+    previous.state === chosen.state &&
+    previous.title === chosen.title &&
+    previous.objective === chosen.objective &&
+    previous.lastAdapterId === chosen.lastAdapterId &&
+    previous.prNumber === chosen.prNumber &&
+    previous.prUrl === chosen.prUrl &&
+    previous.prState === chosen.prState &&
+    previous.recommendedNextAction === chosen.recommendedNextAction &&
+    previous.lastVerifiedCheckpointId === chosen.lastVerifiedCheckpointId &&
+    previous.contextBoundary === chosen.contextBoundary &&
+    previous.workspaceId === chosen.workspaceId &&
+    previous.supersededBy === chosen.supersededBy
+  ) {
+    return previous;
+  }
+  return chosen;
 }
 
 function newestTask(previous: Task | undefined, incoming: Task, snapshot = false): Task {

@@ -23,23 +23,32 @@ import { redact } from './redaction';
 // The router additionally drops any channel outside the allowlist, auditing the
 // attempt, and only ever emits redacted payloads to the renderer.
 
-function byteLength(payload: unknown, seen = new Set<object>()): number {
+function byteLength(payload: unknown, limit = MAX_IPC_PAYLOAD_BYTES, seen = new Set<object>()): number {
   if (payload === undefined || payload === null) return 0;
   if (payload instanceof Uint8Array) return payload.byteLength;
   if (typeof payload === 'string') return Buffer.byteLength(payload, 'utf8');
   if (typeof payload === 'number' || typeof payload === 'boolean') return 8;
-  if (typeof payload !== 'object') return MAX_IPC_PAYLOAD_BYTES + 1;
+  if (typeof payload !== 'object') return limit + 1;
   // `seen` holds only the ancestors of this value: a true cycle is rejected,
   // but an object referenced twice (structured clone preserves shared
   // references, e.g. plan mode's runOptions.main also sitting in
   // runOptions.agents) is legitimately counted once per use.
-  if (seen.has(payload)) return MAX_IPC_PAYLOAD_BYTES + 1;
+  if (seen.has(payload)) return limit + 1;
   seen.add(payload);
   try {
-    if (Array.isArray(payload)) return payload.reduce((total, item) => total + byteLength(item, seen), 0);
-    return Object.entries(payload as Record<string, unknown>).reduce(
-      (total, [key, value]) => total + Buffer.byteLength(key, 'utf8') + byteLength(value, seen), 0,
-    );
+    let total = 0;
+    if (Array.isArray(payload)) {
+      for (const item of payload) {
+        total += byteLength(item, limit - total, seen);
+        if (total > limit) return total;
+      }
+      return total;
+    }
+    for (const [key, value] of Object.entries(payload as Record<string, unknown>)) {
+      total += Buffer.byteLength(key, 'utf8') + byteLength(value, limit - total, seen);
+      if (total > limit) return total;
+    }
+    return total;
   } finally {
     seen.delete(payload);
   }
@@ -69,7 +78,7 @@ export function withValidation<TSchema extends z.ZodTypeAny, TOut>(
   const maxPayloadBytes = options.maxPayloadBytes ?? MAX_IPC_PAYLOAD_BYTES;
 
   return async (event, payload): Promise<IpcResult<TOut>> => {
-    if (byteLength(payload) > maxPayloadBytes) {
+    if (byteLength(payload, maxPayloadBytes) > maxPayloadBytes) {
       audit.append({
         actor: 'orchestrator',
         action: 'ipc.payload_too_large',
@@ -202,6 +211,16 @@ export class IpcRouter {
     // events (except theme changes) so they don't mix into the remote view.
     if (this.remoteProxy !== undefined && channel !== 'theme.changed') return;
     target.send(channel, redact(payload));
+  }
+
+  /**
+   * Emit an already-redacted payload over an allowlisted event channel,
+   * avoiding duplicate deep-clone + regex scans on hot streaming paths or
+   * multi-window broadcasts.
+   */
+  emitPreRedacted(target: WebContents, channel: EventChannel, payload: unknown): void {
+    if (this.remoteProxy !== undefined && channel !== 'theme.changed') return;
+    target.send(channel, payload);
   }
 
   /** Emit a redacted event forwarded from a connected remote Conductor host. */

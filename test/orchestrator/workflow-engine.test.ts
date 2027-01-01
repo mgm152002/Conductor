@@ -115,6 +115,21 @@ describe('WorkflowEngine.save — versioning (Requirement 15.3)', () => {
     ).toThrow(WorkflowNotFoundError);
   });
 
+  it('pauses and resumes a workflow without creating a new version', () => {
+    const v1 = engine.save({ name: 'Pipeline', steps: [step('a')] });
+    expect(v1.paused).toBe(false);
+
+    const paused = engine.setPaused(v1.workflowId, true);
+    expect(paused.paused).toBe(true);
+    expect(paused.version).toBe(1);
+    expect(engine.get(v1.workflowId).paused).toBe(true);
+    expect(engine.listVersions(v1.workflowId).map((w) => w.paused)).toEqual([true]);
+
+    const resumed = engine.setPaused(v1.workflowId, false);
+    expect(resumed.paused).toBe(false);
+    expect(engine.get(v1.workflowId).paused).toBe(false);
+  });
+
   it('rejects a cyclic graph and persists nothing (Requirement 15.2)', () => {
     expect(() =>
       engine.save({ name: 'Flow', steps: [step('a', ['b']), step('b', ['a'])] }),

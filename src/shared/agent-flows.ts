@@ -119,6 +119,8 @@ export interface AgentFlow {
   nodes: FlowNode[];
   edges: FlowEdge[];
   schedule: FlowSchedule | null;
+  /** When true, automatic triggers (schedule & watchers) are paused without clearing them. */
+  paused: boolean;
   nextRunAt: string | null;
   lastRunAt: string | null;
   createdAt: string;
@@ -144,10 +146,11 @@ export interface FlowRun {
   id: string;
   flowId: string;
   trigger: 'manual' | 'schedule' | 'watch';
-  status: 'running' | 'done' | 'failed';
+  status: 'running' | 'paused' | 'done' | 'failed';
   /** The input this run started from. */
   input: string;
   startedAt: string;
+  pausedAt: string | null;
   finishedAt: string | null;
   nodes: FlowRunNode[];
 }

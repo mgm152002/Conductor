@@ -37,10 +37,19 @@ async function walk(root: string): Promise<string[]> {
   return files;
 }
 
+const PATH_COLLATOR = new Intl.Collator(undefined, { numeric: false, sensitivity: 'variant' });
+
 /** Relative paths of the files in a workspace, shortest first. */
 export async function listWorkspaceFiles(root: string): Promise<string[]> {
   const files = (await gitFiles(root)) ?? await walk(root);
-  return [...new Set(files)]
-    .sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b))
-    .slice(0, MAX_WORKSPACE_FILES);
+  const unique = [...new Set(files)];
+  const keyed = unique.map((path) => {
+    let depth = 0;
+    for (let i = 0; i < path.length; i += 1) {
+      if (path.charCodeAt(i) === 47) depth += 1;
+    }
+    return { path, depth };
+  });
+  keyed.sort((a, b) => a.depth - b.depth || PATH_COLLATOR.compare(a.path, b.path));
+  return keyed.slice(0, MAX_WORKSPACE_FILES).map((item) => item.path);
 }

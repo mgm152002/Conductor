@@ -764,6 +764,11 @@ export class Orchestrator {
   cancelTask(taskId: string): Promise<CancelTaskResult> {
     return this.canceller.cancelTask(taskId);
   }
+
+  /** Interrupt a non-terminal task into RECOVERABLE_INTERRUPTION so it can be resumed later. */
+  interruptTask(taskId: string, reason?: string): Promise<CancelTaskResult> {
+    return this.canceller.interruptTask(taskId, reason);
+  }
 }
 
 /**

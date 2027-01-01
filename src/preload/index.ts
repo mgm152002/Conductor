@@ -87,6 +87,9 @@ const workflows: AutomationBridge['workflows'] = {
   list:()=>invoke('workflow.list'),get:(input)=>invoke('workflow.get',input), save:(input)=>invoke('workflow.save',input),
   versions:(workflowId)=>invoke('workflow.versions',{workflowId}), history:(workflowId)=>invoke('workflow.history',{workflowId}),
   start:(input)=>invoke('workflow.start',input),test:(input)=>invoke('workflow.test',input),
+  setPaused:(input)=>invoke('workflow.setPaused',input),
+  pauseRun:(taskId)=>invoke('workflow.pauseRun',{taskId}),
+  resumeRun:(taskId)=>invoke('workflow.resumeRun',{taskId}),
 };
 const skills: AutomationBridge['skills'] = {
   list:()=>invoke('skill.list'),get:(skillId)=>invoke('skill.get',{skillId}),save:(input)=>invoke('skill.save',input),
@@ -134,6 +137,9 @@ const integrations: IntegrationsBridge = {
     run: (id, input) => invoke('flows.run', { id, ...(input !== undefined ? { input } : {}) }),
     runs: (flowId) => invoke('flows.runs', { flowId }),
     stopRun: (runId) => invoke('flows.stop', { runId }),
+    pauseRun: (runId) => invoke('flows.pause', { runId }),
+    resumeRun: (runId) => invoke('flows.resume', { runId }),
+    setPaused: (id, paused) => invoke('flows.setPaused', { id, paused }),
     history: () => invoke('flows.history'),
     draft: (description) => invoke('flows.draft', { description }),
     watcherStates: (flowId) => invoke('flows.watcherStates', { flowId }),

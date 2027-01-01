@@ -18,7 +18,7 @@ export function flowStepLabel(node: FlowNode, agents: ReadonlyMap<string, Sandbo
 export function latestAttempt(run: FlowRun | undefined, stepId: string): FlowRunNode | undefined {
   const attempts = run?.nodes.filter((item) => item.stepId === stepId) ?? [];
   const latest = attempts.at(-1);
-  if (run?.status !== 'running' || latest?.batchIndex === undefined) return latest;
+  if ((run?.status !== 'running' && run?.status !== 'paused') || latest?.batchIndex === undefined) return latest;
 
   // Batch expansion queues future copies up front. Keep them from masking live progress,
   // while still showing rewinds in the batch the step has reached.

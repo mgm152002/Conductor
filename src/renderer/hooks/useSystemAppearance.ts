@@ -1,5 +1,6 @@
 import { usePreferences } from '../stores/preferences';
 import { useEffect, useLayoutEffect } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import type { Appearance } from '@shared/ipc-contract';
 import type { ThemeColorRole } from '@shared/theme-palettes';
 import type { CustomThemeDefinition } from '@shared/theme-contract';
@@ -43,7 +44,9 @@ export function useSystemAppearance(): Appearance {
   const appearance = useThemeStore((state) => state.appearance);
   const themeId = useThemeStore((state) => state.themeId);
   const customThemes = useThemeStore((state) => state.customThemes);
-  const { width, scale, font, reduceMotion, contrast } = usePreferences();
+  const { width, scale, font, reduceMotion, contrast } = usePreferences(
+    useShallow((s) => ({ width: s.width, scale: s.scale, font: s.font, reduceMotion: s.reduceMotion, contrast: s.contrast })),
+  );
   const setAppearance = useThemeStore((state) => state.setAppearance);
 
   useEffect(() => {

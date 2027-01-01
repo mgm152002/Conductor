@@ -31,6 +31,7 @@ import {
   GlobeIcon,
   MoreIcon,
   PanelRightIcon,
+  PauseIcon,
   PlayIcon,
   Spinner,
   StopIcon,
@@ -81,7 +82,7 @@ export function FlowEditor({
   const [watcherStates, setWatcherStates] = useState<FlowWatcherState[]>([]);
   const [runs, setRuns] = useState<FlowRun[]>([]);
   const [runLoadError, setRunLoadError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<'save' | 'run' | null>(null);
+  const [busy, setBusy] = useState<'save' | 'run' | 'pause' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [mailReady, setMailReady] = useState(false);
   const [slackReady, setSlackReady] = useState(false);
@@ -124,14 +125,15 @@ export function FlowEditor({
   const saved = useMemo(() => JSON.stringify(fromFlow(flow)), [flow]);
   const dirty = JSON.stringify(draft) !== saved;
   const problem = flowProblem(draft.nodes, draft.edges);
-  const activeRun = runs.find((run) => run.status === 'running');
-  const live = activeRun !== undefined;
+  const activeRun = runs.find((run) => run.status === 'running' || run.status === 'paused');
+  const live = activeRun?.status === 'running';
   const currentRun = activeRun ?? runs[0];
   const statusOf = (nodeId: string): FlowNodeStatus | undefined => latestAttempt(currentRun, nodeId)?.status;
-  const activity = activeRun === undefined ? undefined : describeFlowActivity(activeRun, (step) => {
+  const activity = activeRun?.status === 'running' ? describeFlowActivity(activeRun, (step) => {
     const node = flow?.nodes.find((item) => item.id === step.stepId);
     return node === undefined ? 'Working on a step' : flowStepLabel(node, agentById);
-  });
+  }) : undefined;
+  const hasAutoTriggers = draft.schedule?.enabled === true || draft.nodes.some((node) => node.kind === 'watch' && node.watchEnabled !== false);
 
   const loadRuns = useCallback(async () => {
     if (flow === null) return;
@@ -431,6 +433,46 @@ export function FlowEditor({
     }
   }
 
+  async function pauseRun(runId: string): Promise<void> {
+    setBusy('pause');
+    setError(null);
+    try {
+      await window.conductor.flows.pauseRun(runId);
+      await loadRuns();
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function resumeRun(runId: string): Promise<void> {
+    setBusy('pause');
+    setError(null);
+    try {
+      await window.conductor.flows.resumeRun(runId);
+      await loadRuns();
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function toggleFlowPaused(): Promise<void> {
+    if (flow === null) return;
+    setBusy('pause');
+    setError(null);
+    try {
+      const updated = await window.conductor.flows.setPaused(flow.id, !flow.paused);
+      onSaved(updated);
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function runAgain(input: string): Promise<void> {
     if (flow === null) return;
     setBusy('run');
@@ -542,6 +584,11 @@ export function FlowEditor({
             }}
             className="min-w-0 flex-1 truncate rounded-md bg-transparent px-1.5 py-0.5 text-[13px] font-medium text-foreground outline-none transition-colors hover:bg-accent/60 focus-visible:bg-accent/70 focus-visible:ring-1 focus-visible:ring-ring"
           />
+          {flow?.paused ? (
+            <span className="hidden shrink-0 rounded-full bg-warning/15 px-2 py-0.5 text-3xs font-medium text-warning sm:inline">
+              Paused
+            </span>
+          ) : null}
           {dirty ? (
             <span className="hidden shrink-0 rounded-full bg-muted px-2 py-0.5 text-3xs font-medium text-muted-foreground sm:inline">
               Unsaved
@@ -586,18 +633,60 @@ export function FlowEditor({
             {dirty ? 'Save' : 'Saved'}
           </Button>
 
-          {activeRun !== undefined ? (
+          {flow !== null && (hasAutoTriggers || flow.paused) ? (
             <Button
               size="sm"
-              variant="outline"
+              variant={flow.paused ? 'outline' : 'ghost'}
               disabled={busy !== null}
+              title={flow.paused ? 'Resume automatic schedule and watcher triggers' : 'Pause automatic schedule and watcher triggers'}
               onClick={() => {
-                void stopRun(activeRun.id);
+                void toggleFlowPaused();
               }}
             >
-              <StopIcon size={10} />
-              Stop
+              {flow.paused ? <PlayIcon size={12} /> : <PauseIcon size={12} />}
+              {flow.paused ? 'Resume triggers' : 'Pause triggers'}
             </Button>
+          ) : null}
+
+          {activeRun !== undefined ? (
+            <>
+              {activeRun.status === 'paused' ? (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={busy !== null}
+                  onClick={() => {
+                    void resumeRun(activeRun.id);
+                  }}
+                >
+                  {busy === 'pause' ? <Spinner size={12} /> : <PlayIcon size={12} />}
+                  Resume
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy !== null}
+                  onClick={() => {
+                    void pauseRun(activeRun.id);
+                  }}
+                >
+                  {busy === 'pause' ? <Spinner size={12} /> : <PauseIcon size={12} />}
+                  Pause
+                </Button>
+              )}
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy !== null}
+                onClick={() => {
+                  void stopRun(activeRun.id);
+                }}
+              >
+                <StopIcon size={10} />
+                Stop
+              </Button>
+            </>
           ) : (
             <Button
               size="sm"
@@ -646,6 +735,19 @@ export function FlowEditor({
               <Button
                 size="sm"
                 variant="ghost"
+                disabled={busy !== null}
+                onClick={() => {
+                  void toggleFlowPaused();
+                }}
+              >
+                {flow.paused ? <PlayIcon size={14} /> : <PauseIcon size={14} />}
+                {flow.paused ? 'Resume triggers' : 'Pause triggers'}
+              </Button>
+            ) : null}
+            {flow !== null ? (
+              <Button
+                size="sm"
+                variant="ghost"
                 aria-label="Delete flow"
                 onClick={onDeleted}
                 className="hover:text-destructive-foreground"
@@ -683,6 +785,14 @@ export function FlowEditor({
               <Spinner size={12} className="shrink-0 text-info" />
               <span className="shrink-0 font-medium text-info">Running</span>
               <span className="min-w-0 truncate text-foreground" title={activity}>{activity}</span>
+            </>
+          ) : activeRun?.status === 'paused' ? (
+            <>
+              <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-warning" />
+              <span className="shrink-0 font-medium text-warning">Paused</span>
+              <span className="min-w-0 truncate text-muted-foreground">
+                Run paused — resume to continue from the interrupted step.
+              </span>
             </>
           ) : (
             <span className="text-muted-foreground">{currentRun?.status === 'done' ? 'Last run finished' : 'Last run failed or stopped'}</span>

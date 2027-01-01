@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import parse from 'parse-diff';
 import {
   ArrowDown,
@@ -53,8 +53,26 @@ function statusBadge(status: string): { label: string; cls: string } {
 function Patch({ text, review }: { text: string; review: (line: string) => void }) {
   const [split, setSplit] = useState(false);
   const [query, filter] = useState('');
+  const deferredQuery = useDeferredValue(query);
   const files = useMemo(() => parse(text), [text]);
   const colors = usePreferences((s) => s.colors);
+  const visibleFiles = useMemo(() => {
+    if (!deferredQuery) return files;
+    return files.filter((f) => {
+      const name = (f.deleted ? f.from : f.to) ?? '';
+      return (
+        name.toLowerCase().includes(deferredQuery) ||
+        f.chunks.some((c) => c.changes.some((l) => l.content.toLowerCase().includes(deferredQuery)))
+      );
+    });
+  }, [files, deferredQuery]);
+  const chunkRows = useMemo(
+    () =>
+      visibleFiles.map((f) =>
+        f.chunks.map((c) => (split ? splitRows(c.changes) : c.changes.map((l) => [l]))),
+      ),
+    [visibleFiles, split],
+  );
 
   return (
     <>
@@ -77,16 +95,10 @@ function Patch({ text, review }: { text: string; review: (line: string) => void 
             description="No diff hunks in this comparison. Switch the diff source above or make edits in the workspace."
           />
         )}
-        {files.map((f, i) => {
+        {visibleFiles.map((f, i) => {
           const name = (f.deleted ? f.from : f.to) ?? '';
-          if (
-            query &&
-            !name.toLowerCase().includes(query) &&
-            !f.chunks.some((c) => c.changes.some((l) => l.content.toLowerCase().includes(query)))
-          )
-            return null;
           return (
-            <details open key={name + i} className="group border-b border-border/70">
+            <details open key={name + i} className="group border-b border-border/70 [content-visibility:auto] [contain-intrinsic-size:auto_240px]">
               <summary className="sticky top-0 z-10 flex cursor-pointer list-none items-center gap-2 border-b border-border/70 bg-surface-raised/95 px-3 py-2 backdrop-blur-sm hover:bg-accent/50">
                 <ChevronRight size={12} className="shrink-0 text-muted-foreground transition-transform group-open:rotate-90" />
                 <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] font-medium text-foreground">{name}</span>
@@ -98,7 +110,7 @@ function Patch({ text, review }: { text: string; review: (line: string) => void 
                   <div className="border-b border-border/40 bg-muted/40 px-3 py-0.5 text-[10.5px] text-muted-foreground">
                     {c.content}
                   </div>
-                  {(split ? splitRows(c.changes) : c.changes.map((l) => [l])).map((row, k) => (
+                  {(chunkRows[i]?.[j] ?? []).map((row, k) => (
                     <div className="flex" key={k}>
                       {row.map((line, col) => {
                         if (!line) return <span key={col} className="flex-1 bg-muted/20" />;

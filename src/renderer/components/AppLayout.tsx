@@ -32,7 +32,10 @@ export function AppLayout(): React.JSX.Element {
   useSystemAppearance();
   const sidebar=useDimension('sidebar',244,220,500,'left');
   const keepAwake=usePreferences(s=>s.keepAwake);
-  const working=useTaskStore(s=>Object.values(s.tasks).some(t=>isWorkingState(t.state)));
+  const working=useTaskStore(s=>{
+    for(const id in s.tasks) if(isWorkingState(s.tasks[id]!.state)) return true;
+    return false;
+  });
   useEffect(()=>{
     if(!window.conductor.desk)return;
     void window.conductor.desk.power(keepAwake&&working).catch(()=>{});
@@ -73,7 +76,9 @@ export function AppLayout(): React.JSX.Element {
 
   useEffect(() => {
     void refreshHost();
-    const id = setInterval(() => { void refreshHost(); }, 10_000);
+    const id = setInterval(() => {
+      if (!document.hidden) void refreshHost();
+    }, 10_000);
     return () => { clearInterval(id); };
   }, [refreshHost]);
 

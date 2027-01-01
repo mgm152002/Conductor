@@ -121,7 +121,21 @@ function syncFromApp(): void {
         } else {
           void bridge.adopt(useThreadTierStore.getState().prefs).then((prefs) => { apply(prefs as ThreadTierPrefs); }).catch(() => undefined);
         }
-        setInterval(pull, 4000);
+        if (typeof window.conductor?.on === 'function') {
+          window.conductor.on('threadTiers.updated', (prefs) => {
+            apply(prefs as ThreadTierPrefs);
+          });
+        }
+        if (typeof document !== 'undefined') {
+          document.addEventListener('visibilitychange', () => {
+            if (!document.hidden) pull();
+          });
+        }
+        // Fallback sync for external edits (Phone Control / Cloud host);
+        // paused while hidden and much less aggressive than 4s polling.
+        setInterval(() => {
+          if (typeof document === 'undefined' || !document.hidden) pull();
+        }, 15_000);
       });
   }
 }

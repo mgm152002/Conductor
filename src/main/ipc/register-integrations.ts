@@ -156,6 +156,9 @@ export function registerIntegrationHandlers(deps: IntegrationDeps): void {
   });
   router.handle('flows.runs', S['flows.runs'], (_e, input) => deps.flows.runs(input.flowId));
   router.handle('flows.stop', S['flows.stop'], (_e, input) => deps.flows.stopRun(input.runId));
+  router.handle('flows.pause', S['flows.pause'], (_e, input) => deps.flows.pauseRun(input.runId));
+  router.handle('flows.resume', S['flows.resume'], (_e, input) => deps.flows.resumeRun(input.runId));
+  router.handle('flows.setPaused', S['flows.setPaused'], (_e, input) => deps.flows.setPaused(input.id, input.paused));
   router.handle('flows.history', S['flows.history'], () => deps.flows.history());
   router.handle('flows.draft', S['flows.draft'], (_e, input) => deps.flows.draft(input.description));
   router.handle('flows.watcherStates', S['flows.watcherStates'], (_e, input) => deps.flows.watcherStates(input.flowId));

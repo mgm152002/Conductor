@@ -106,7 +106,7 @@ app.whenReady().then(async () => {
     const child=createMainWindow(taskId,true);
     children.set(taskId,child);
     const stop=services.taskEvents.subscribe((channel,payload)=>{
-      if(!child.isDestroyed())services.router.emit(child.webContents,channel,payload);
+      if(!child.isDestroyed())services.router.emitPreRedacted(child.webContents,channel,payload);
     });
     child.once('closed',()=>{stop();children.delete(taskId);});
   });
@@ -131,26 +131,31 @@ app.whenReady().then(async () => {
 
   // Let the data-control service surface the external-flow indicator (Req 21.1).
   services.externalFlowEvents.setWebContentsResolver(getWebContents);
-  // Live connector state for the Connections screen, then start background
-  // indexing (watchers + scheduled sweep, gated on the sync preference).
+  // Live connector state for the Connections screen. Defer background indexing,
+  // health checks, and polling briefly so they never compete with first paint.
   services.connectorEvents.setWebContentsResolver(getWebContents);
-  services.connectorRuntime.start();
   services.suggestionEvents.setWebContentsResolver(getWebContents);
-  services.mcp.startHealthChecks();
-  // Sandbox containers left from a previous run (a crash or force quit).
-  void services.sandboxes.cleanupOrphans();
+  const deferredStartup = setTimeout(() => {
+    services.connectorRuntime.start();
+    services.mcp.startHealthChecks();
+    void services.sandboxes.cleanupOrphans();
+    services.quotaPolling.start();
+    services.modelPricing.start();
+    services.learningCron.start();
+  }, 2_500);
+  deferredStartup.unref?.();
   // When the user has turned auto-sync on, copy MCP servers installed in one
   // agent CLI into the others (add-only, respects per-CLI removals). It is off
   // by default. Delayed so it never competes with first paint.
-  setTimeout(() => {
+  const deferredMcpSync = setTimeout(() => {
     void services.cliMcp.overview({ sync: true }).catch((error: unknown) => {
       console.warn('MCP sync failed:', error instanceof Error ? error.message : 'unavailable');
     });
-  }, 8_000).unref?.();
-  services.quotaPolling.start();
-  services.modelPricing.start();
-  services.learningCron.start();
+  }, 8_000);
+  deferredMcpSync.unref?.();
   app.on('before-quit', () => {
+    clearTimeout(deferredStartup);
+    clearTimeout(deferredMcpSync);
     void services.chat.stop();
     services.connectorRuntime.stop();
     services.learningCron.stop();

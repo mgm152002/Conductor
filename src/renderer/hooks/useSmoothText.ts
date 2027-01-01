@@ -65,11 +65,19 @@ export function useSmoothText(text: string, live: boolean): string {
     // cancelling and restarting on every snapshot.
     if (frameRef.current !== 0) return;
 
+    // Commit at ~30 Hz (33 ms) instead of every 16 ms frame so Markdown
+    // re-parsing uses half the CPU while text still glides smoothly.
+    const MIN_COMMIT_MS = 33;
     lastTimeRef.current = performance.now();
     const tick = (now: number): void => {
       frameRef.current = 0;
       const targetLen = targetRef.current.length;
-      const elapsed = Math.min(Math.max(now - lastTimeRef.current, 0), 100);
+      const rawElapsed = Math.max(now - lastTimeRef.current, 0);
+      if (rawElapsed < MIN_COMMIT_MS && shownRef.current < targetLen) {
+        frameRef.current = requestAnimationFrame(tick);
+        return;
+      }
+      const elapsed = Math.min(rawElapsed, 100);
       lastTimeRef.current = now;
       const next = nextRevealLength(shownRef.current, targetLen, elapsed);
       if (next !== shownRef.current) {

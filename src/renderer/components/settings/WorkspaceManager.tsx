@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import type { Workspace } from '@shared/domain';
 import { useWorkspaces } from '../../hooks/useWorkspaces';
 import { DeleteProjectDialog } from '../projects/DeleteProjectDialog';
@@ -8,7 +8,7 @@ import { ProjectPullRequestsDialog, type ProjectGitHubTab } from '../projects/Pr
 import { SettingsGroup, SettingsRow, SettingsSection } from './SettingsLayout';
 import { EntityIcon } from '../ui/EntityIcon';
 import { cn } from '../../lib/cn';
-import { IconPickerDialog } from '../icons/IconPickerDialog';
+const IconPickerDialog = lazy(() => import('../icons/IconPickerDialog').then((m) => ({ default: m.IconPickerDialog })));
 import { Archive, ArchiveRestore, Star } from 'lucide-react';
 import { usePreferences } from '../../stores/preferences';
 import { useProjectArchiveStore } from '../../stores/project-archive-store';
@@ -68,7 +68,7 @@ export function WorkspaceManager(): React.JSX.Element {
     <div className="flex flex-col gap-8">
       {deleting !== null ? <DeleteProjectDialog project={deleting} open onClose={() => { setDeleting(null); }} /> : null}
       {github !== null ? <ProjectPullRequestsDialog key={`${github.project.id}:${github.tab}`} project={github.project} initialTab={github.tab} open onClose={() => { setGithub(null); }} /> : null}
-      {iconProject !== null ? <IconPickerDialog key={iconProject.id} target={{ kind: 'project', id: iconProject.id, name: iconProject.name, icon: iconProject.icon ?? null }} open onClose={() => { setIconProject(null); }} /> : null}
+      {iconProject !== null ? <Suspense fallback={null}><IconPickerDialog key={iconProject.id} target={{ kind: 'project', id: iconProject.id, name: iconProject.name, icon: iconProject.icon ?? null }} open onClose={() => { setIconProject(null); }} /></Suspense> : null}
       <section className="space-y-2.5">
         <p className="px-3 text-sm text-muted-foreground sm:px-4">Choose a project to make it the active one, change its icon or remove it.</p>
         {loading ? <p className="px-4 text-sm text-muted-foreground">Loading projects…</p> : visible.length === 0 ? (

@@ -1,5 +1,4 @@
-import { createElement, useMemo, useRef, useState } from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
+import { useMemo, useRef, useState } from 'react';
 import {
   Anchor, Atom, Book, BookOpen, Bot, Brain, Briefcase, Bug, Calendar, Camera, ChartColumn, Cloud, CloudCog, Code, Coffee,
   Compass, Cpu, Database, Feather, FileText, Flame, FlaskConical, FolderCode, Gamepad2, Gift, GitBranch, Globe, GraduationCap,
@@ -61,8 +60,16 @@ export function choiceSvg(choice: Exclude<IconChoice, { kind: 'image' }>): strin
     return tile(choice.color, `<text x="20" y="21" fill="${choice.color}" font-family="-apple-system, BlinkMacSystemFont, system-ui, sans-serif" font-size="${size}" font-weight="700" text-anchor="middle" dominant-baseline="central">${escapeXml(choice.text)}</text>`);
   }
   const Icon = ICONS.find(([name]) => name === choice.name)?.[1] ?? FolderCode;
-  // The icon's own paths, without its outer <svg>, centred on the tile.
-  const inner = renderToStaticMarkup(createElement(Icon)).replace(/^<svg[^>]*>/, '').replace(/<\/svg>$/, '');
+  // Serialize lucide-react's iconNode directly so we never bundle react-dom/server.
+  const renderFn = (Icon as unknown as { render?: (props: Record<string, unknown>, ref: unknown) => { props?: { iconNode?: ReadonlyArray<readonly [string, Record<string, string | number | undefined>]> } } }).render;
+  const nodes = renderFn?.({}, null)?.props?.iconNode ?? [];
+  const inner = nodes.map(([tag, attrs]) => {
+    const serialized = Object.entries(attrs)
+      .filter(([k, v]) => k !== 'key' && v !== undefined)
+      .map(([k, v]) => ` ${k}="${escapeXml(String(v))}"`)
+      .join('');
+    return `<${tag}${serialized}/>`;
+  }).join('');
   return tile(choice.color, `<g transform="translate(8 8)" fill="none" stroke="${choice.color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${inner}</g>`);
 }
 

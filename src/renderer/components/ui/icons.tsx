@@ -56,6 +56,7 @@ import {
   PanelLeftIcon as LucidePanelLeft,
   PanelRightIcon as LucidePanelRight,
   PaperclipIcon as LucidePaperclip,
+  PauseIcon as LucidePause,
   PencilIcon as LucidePencil,
   PlayIcon as LucidePlay,
   PlugIcon as LucidePlug,
@@ -123,6 +124,7 @@ export const PanelLeftIcon = make(LucidePanelLeft);
 export const AlertTriangleIcon = make(LucideTriangleAlert);
 export const AlertCircleIcon = make(LucideCircleAlert);
 export const RotateIcon = make(LucideRefreshCw);
+export const PauseIcon = make(LucidePause);
 export const PlayIcon = make(LucidePlay);
 export const FileTextIcon = make(LucideFileText);
 export const DocumentIcon = make(LucideFile);

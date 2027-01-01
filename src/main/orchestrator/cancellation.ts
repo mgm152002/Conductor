@@ -185,6 +185,43 @@ export class TaskCanceller {
     };
   }
 
+  /**
+   * Pause a non-terminal task immediately by transitioning it to
+   * RECOVERABLE_INTERRUPTION and cancelling every in-flight adapter session
+   * so it can be resumed later from the interrupted step.
+   */
+  async interruptTask(taskId: string, reason = 'user-paused'): Promise<CancelTaskResult> {
+    const task = this.stateMachine.getTask(taskId);
+    if (task === undefined) {
+      throw new Error(`Task ${taskId} not found`);
+    }
+    if (isTerminal(task.state)) {
+      return {
+        taskId,
+        state: task.state,
+        sessions: [],
+        alreadyTerminal: true,
+      };
+    }
+    const next = task.state === 'RECOVERABLE_INTERRUPTION'
+      ? task
+      : this.stateMachine.transition({
+          taskId,
+          to: 'RECOVERABLE_INTERRUPTION',
+          eventPayload: { reason },
+        }).task;
+    const sessions = this.loadInFlightSessions(taskId);
+    const outcomes: SessionCancelOutcome[] = await Promise.all(
+      sessions.map((session) => this.cancelSession(session)),
+    );
+    return {
+      taskId,
+      state: next.state,
+      sessions: outcomes,
+      alreadyTerminal: false,
+    };
+  }
+
   /** In-flight sessions for a task, oldest first. */
   private loadInFlightSessions(taskId: string): AgentSession[] {
     const rows = this.store.db

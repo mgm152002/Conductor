@@ -146,7 +146,13 @@ export class ConnectorRuntime {
   // ---- queries ----
 
   list(): ConnectorView[] {
-    return this.options.connectors.list().map((connector) => this.view(connector.id));
+    const counts = this.options.connectors.itemCounts();
+    return this.options.connectors.list().map((connector) => ({
+      ...connector,
+      itemCount: counts.get(connector.id) ?? 0,
+      syncing: this.inFlight.has(connector.id),
+      supported: this.options.worker.supports(connector.kind),
+    }));
   }
 
   view(id: string): ConnectorView {
@@ -291,8 +297,8 @@ export class ConnectorRuntime {
     const run = (async (): Promise<SyncOutcome> => {
       let cursorBefore = this.options.connectors.getOrThrow(id).syncCursor;
       let outcome = await this.options.worker.sync(id, trigger);
-      let ingested = [...outcome.ingested];
-      let data = [...outcome.data];
+      const ingested = [...outcome.ingested];
+      const data = [...outcome.data];
       let batches = 1;
       // A moved cursor means the source may hold more changes than one batch.
       while (
@@ -304,8 +310,8 @@ export class ConnectorRuntime {
         cursorBefore = outcome.connector.syncCursor;
         this.notify(id);
         outcome = await this.options.worker.sync(id, trigger);
-        ingested = [...ingested, ...outcome.ingested];
-        data = [...data, ...outcome.data];
+        ingested.push(...outcome.ingested);
+        data.push(...outcome.data);
         batches += 1;
       }
       const settled = { ...outcome, ingested, data };

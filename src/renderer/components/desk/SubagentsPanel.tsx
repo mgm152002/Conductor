@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
+import { useSecondTick } from '../../hooks/useSecondTick';
 import {
   AlertCircle,
   ArrowUp,
@@ -30,21 +31,11 @@ import { ScrollToBottomButton } from '../chat/ScrollToBottomButton';
 import { useAutoScroll } from '../../hooks/useAutoScroll';
 import { DeskAlert, DeskEmptyState } from './controls';
 
-function useTick(active: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!active) return;
-    const timer = window.setInterval(() => { setNow(Date.now()); }, 1000);
-    return () => { window.clearInterval(timer); };
-  }, [active]);
-  return now;
-}
-
-function ChildTurn({ task, live }: { task: Task; live: boolean }): React.JSX.Element {
+const ChildTurn = memo(function ChildTurn({ task, live }: { task: Task; live: boolean }): React.JSX.Element {
   const { details } = useTaskDetails(task);
   const items = useMemo(() => buildTimeline(task, details), [task, details]);
   return <MessagesTimeline items={items} live={live} taskId={task.id} />;
-}
+});
 
 /** Interactive subagent conversation inspector styled after T3 Code's AgentsPanel. */
 export default function SubagentsPanel({
@@ -79,7 +70,7 @@ export default function SubagentsPanel({
     () => subagents.reduce((n, s) => n + s.pendingApprovals + s.pendingQuestions, 0),
     [subagents],
   );
-  const now = useTick(anyActive);
+  const now = useSecondTick(anyActive);
   const autoScroll = useAutoScroll({ resetKey: selected?.id ?? null });
   const scrollRef = autoScroll.ref;
 

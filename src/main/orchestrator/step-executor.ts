@@ -179,6 +179,7 @@ export type ExecuteStepsOutcome =
   | 'waiting_for_approval' // a step gated on approval; suspended in WAITING_FOR_APPROVAL
   | 'waiting_for_limit' // an agent is out of quota until a known reset; RECOVERABLE_INTERRUPTION
   | 'failed_to_verifying' // a step failed; task moved to VERIFYING to adjudicate
+  | 'paused' // the task was paused (RECOVERABLE_INTERRUPTION) while stepping
   | 'cancelled' // the task was cancelled before/while stepping
   | 'already_terminal'; // the task was terminal when execution was asked to run
 
@@ -332,7 +333,7 @@ export class StepExecutor {
 
     while (true) {
       const current = this.stateMachine.getTask(taskId);
-      const ended = current === undefined || isTerminal(current.state);
+      const ended = current === undefined || isTerminal(current.state) || current.state === 'RECOVERABLE_INTERRUPTION';
       if (!ended && failedStepId === undefined && thrown === undefined && gated === undefined) {
         for (const step of ready()) {
           if (running.size >= this.maxParallel) break;
@@ -368,6 +369,9 @@ export class StepExecutor {
     const afterRun = this.stateMachine.getTask(taskId);
     if (afterRun === undefined || isTerminal(afterRun.state)) {
       return { outcome: 'cancelled', state: afterRun?.state ?? 'CANCELLED' };
+    }
+    if (afterRun.state === 'RECOVERABLE_INTERRUPTION') {
+      return { outcome: 'paused', state: afterRun.state };
     }
     // An unexpected error (e.g. a revoked permission) blocks the task; steps
     // that never ran stay pending so a retry can pick them up.
@@ -574,7 +578,10 @@ export class StepExecutor {
     // creating a session. Dispose on every return/retry so grants never retain
     // callbacks for completed attempts.
     for (let attempt = 0; attempt <= this.maxRetries; attempt += 1) {
-      const taskEnded = (): boolean => isTerminal(this.stateMachine.getTask(task.id)?.state ?? 'CANCELLED');
+      const taskEnded = (): boolean => {
+        const st = this.stateMachine.getTask(task.id)?.state;
+        return st === undefined || isTerminal(st) || st === 'RECOVERABLE_INTERRUPTION';
+      };
       if (taskEnded()) return 'failed';
       if (attempt > 0) await this.backoffClock.sleep(this.baseBackoffMs * 2 ** (attempt - 1));
       if (taskEnded()) return 'failed';
@@ -599,7 +606,13 @@ export class StepExecutor {
       const stopAttempt = async (): Promise<'failed'> => {
         requestAbort(); await cancelHandle();
         if (sessionId) this.markSessionExited(sessionId, 'orphaned');
-        this.markStep(step.id, 'cancelled', { endedAt: true });
+        if (this.stateMachine.getTask(task.id)?.state === 'RECOVERABLE_INTERRUPTION') {
+          this.store.db
+            .prepare("UPDATE task_steps SET status = 'pending', started_at = NULL, ended_at = NULL WHERE id = ?")
+            .run(step.id);
+        } else {
+          this.markStep(step.id, 'cancelled', { endedAt: true });
+        }
         return 'failed';
       };
       const disposers = this.stepPermissions(step).map((requirement) => this.permissions.registerInFlight({
@@ -712,89 +725,121 @@ export class StepExecutor {
     stopped: () => boolean,
     errorSink?: string[],
   ): Promise<void> {
-    for await (const ev of adapter.stream(handle)) {
-      if (stopped()) break;
-      // Retain stderr so a terminal failure can be classified (quota vs other).
-      if (errorSink !== undefined && ev.kind === 'stderr' && typeof ev.data === 'string') errorSink.push(ev.data);
-      // Persist an artifact event's blob first so the checkpoint/event can
-      // reference its managed-storage id if present.
-      const artifactId = this.persistArtifactEvent(ev);
-      const usage = this.usage !== undefined ? usageFromEvent(ev) : undefined;
-      if (usage !== undefined) {
-        try { this.usage!.record({ sessionId, taskId, stepId: step.id, adapterId: handle.adapterId, sample: usage }); }
-        catch { /* usage is informational; never fail a step over it */ }
+    const insertEventStmt = this.store.db.prepare(
+      `INSERT INTO task_events (id, task_id, step_id, kind, payload, created_at)
+       VALUES (?, ?, ?, 'stream', ?, ?)`,
+    );
+    const insertCheckpointStmt = this.store.db.prepare(
+      `INSERT INTO checkpoints (id, task_id, step_id, state, snapshot, verified, created_at)
+       VALUES (?, ?, ?, 'RUNNING', ?, 0, ?)`,
+    );
+
+    interface PendingStreamWrite {
+      eventId: string;
+      eventJson: string;
+      checkpointId: string | undefined;
+      snapshotJson: string | undefined;
+      now: string;
+    }
+    const pendingWrites: PendingStreamWrite[] = [];
+    let flushTimer: ReturnType<typeof setTimeout> | undefined;
+    let streamCount = 0;
+
+    const flushWrites = (): void => {
+      if (flushTimer !== undefined) {
+        clearTimeout(flushTimer);
+        flushTimer = undefined;
       }
-      const quota = this.quota !== undefined ? quotaFromEvent(ev) : undefined;
-      if (quota !== undefined) {
-        try { this.quota!.record({ adapterId: handle.adapterId, sample: quota }); }
-        catch { /* quota is informational; never fail a step over it */ }
-      }
-
-      const now = new Date().toISOString();
-      const eventId = randomUUID();
-      const checkpointId = randomUUID();
-      const snapshot = this.minimalResumeSnapshot(
-        sessionId,
-        handle,
-        ev,
-        artifactId,
-      );
-
-      const eventPayload = {
-        sessionId,
-        attempt,
-        kind: ev.kind,
-        sequence: ev.sequence,
-        data: redact(ev.data),
-        at: ev.at,
-        ...(artifactId !== undefined ? { artifactId } : {}),
-      };
-
-      // WRITE-AHEAD per stream event: the stream task_event and the checkpoint
-      // are committed together so a crash resumes mid-step from the last
-      // consumed event without re-running the step.
-      this.store.transaction((tx) => {
-        tx.db
-          .prepare(
-            `INSERT INTO task_events (id, task_id, step_id, kind, payload, created_at)
-             VALUES (?, ?, ?, 'stream', ?, ?)`,
-          )
-          .run(
-            eventId,
-            taskId,
-            step.id,
-            JSON.stringify(eventPayload),
-            now,
-          );
-
-        tx.db
-          .prepare(
-            `INSERT INTO checkpoints (id, task_id, step_id, state, snapshot, verified, created_at)
-             VALUES (?, ?, ?, 'RUNNING', ?, 0, ?)`,
-          )
-          .run(checkpointId, taskId, step.id, JSON.stringify(snapshot), now);
+      if (pendingWrites.length === 0) return;
+      const batch = pendingWrites.splice(0, pendingWrites.length);
+      this.store.transaction(() => {
+        for (const row of batch) {
+          insertEventStmt.run(row.eventId, taskId, step.id, row.eventJson, row.now);
+          if (row.checkpointId !== undefined && row.snapshotJson !== undefined) {
+            insertCheckpointStmt.run(row.checkpointId, taskId, step.id, row.snapshotJson, row.now);
+          }
+        }
       });
+    };
 
-      // Emit the stream event to the renderer (Requirement 5.5 — within 1s of
-      // the step state change). Include the persisted TaskEvent so the renderer
-      // can append live output incrementally without re-fetching task.details
-      // over IPC on every streamed chunk. The emitter swallows transport errors.
-      this.emitter.emit('task.stream', {
-        taskId,
-        stepId: step.id,
-        sequence: ev.sequence,
-        kind: ev.kind,
-        at: ev.at,
-        ...(artifactId !== undefined ? { artifactId } : {}),
-        event: {
-          id: eventId,
+    try {
+      for await (const ev of adapter.stream(handle)) {
+        if (stopped()) break;
+        streamCount += 1;
+        // Retain stderr so a terminal failure can be classified (quota vs other).
+        if (errorSink !== undefined && ev.kind === 'stderr' && typeof ev.data === 'string') errorSink.push(ev.data);
+        // Persist an artifact event's blob first so the checkpoint/event can
+        // reference its managed-storage id if present.
+        const artifactId = this.persistArtifactEvent(ev);
+        const usage = this.usage !== undefined ? usageFromEvent(ev) : undefined;
+        if (usage !== undefined) {
+          try { this.usage!.record({ sessionId, taskId, stepId: step.id, adapterId: handle.adapterId, sample: usage }); }
+          catch { /* usage is informational; never fail a step over it */ }
+        }
+        const quota = this.quota !== undefined ? quotaFromEvent(ev) : undefined;
+        if (quota !== undefined) {
+          try { this.quota!.record({ adapterId: handle.adapterId, sample: quota }); }
+          catch { /* quota is informational; never fail a step over it */ }
+        }
+
+        const now = new Date().toISOString();
+        const eventId = randomUUID();
+        // Checkpoint the first 10 events and every artifact; for long streams,
+        // checkpoint every 10th event to avoid bloating `checkpoints` per token.
+        const writeCheckpoint = streamCount <= 10 || ev.kind === 'artifact' || streamCount % 10 === 0;
+        const checkpointId = writeCheckpoint ? randomUUID() : undefined;
+        const snapshotJson = writeCheckpoint
+          ? JSON.stringify(this.minimalResumeSnapshot(sessionId, handle, ev, artifactId))
+          : undefined;
+
+        const eventPayload = {
+          sessionId,
+          attempt,
+          kind: ev.kind,
+          sequence: ev.sequence,
+          data: redact(ev.data),
+          at: ev.at,
+          ...(artifactId !== undefined ? { artifactId } : {}),
+        };
+
+        // Batched SQLite writes with cached prepared statements avoid opening a
+        // separate synchronous transaction on every streamed token chunk.
+        pendingWrites.push({
+          eventId,
+          eventJson: JSON.stringify(eventPayload),
+          checkpointId,
+          snapshotJson,
+          now,
+        });
+        if (ev.kind === 'artifact' || pendingWrites.length >= 25) {
+          flushWrites();
+        } else if (flushTimer === undefined) {
+          flushTimer = setTimeout(flushWrites, 120);
+        }
+
+        // Emit the stream event to the renderer (Requirement 5.5 — within 1s of
+        // the step state change). Include the persisted TaskEvent so the renderer
+        // can append live output incrementally without re-fetching task.details
+        // over IPC on every streamed chunk. The emitter swallows transport errors.
+        this.emitter.emit('task.stream', {
           taskId,
           stepId: step.id,
-          kind: 'stream' as const,
-          payload: eventPayload,
-          createdAt: now,
-        },
-      });
+          sequence: ev.sequence,
+          kind: ev.kind,
+          at: ev.at,
+          ...(artifactId !== undefined ? { artifactId } : {}),
+          event: {
+            id: eventId,
+            taskId,
+            stepId: step.id,
+            kind: 'stream' as const,
+            payload: eventPayload,
+            createdAt: now,
+          },
+        });
+      }
+    } finally {
+      flushWrites();
     }
   }
 

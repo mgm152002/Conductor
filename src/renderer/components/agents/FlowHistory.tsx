@@ -10,6 +10,7 @@ import {
   ArrowLeftIcon,
   ChevronRightIcon,
   GlobeIcon,
+  PauseIcon,
   PlayIcon,
   Spinner,
   StopIcon,
@@ -19,7 +20,7 @@ import { RunMarkdown } from './RunMarkdown';
 import { message } from './AgentDialog';
 
 type Item = FlowRun & { flowName: string; labels: Record<string, string> };
-type StatusFilter = 'all' | 'running' | 'done' | 'failed';
+type StatusFilter = 'all' | 'running' | 'paused' | 'done' | 'failed';
 
 const STATUS_TEXT: Record<FlowNodeStatus, string> = {
   waiting: 'Waiting',
@@ -32,11 +33,13 @@ const STATUS_TEXT: Record<FlowNodeStatus, string> = {
 const dotClass = (status: FlowNodeStatus | FlowRun['status']): string =>
   status === 'running'
     ? 'bg-info'
-    : status === 'done'
-      ? 'bg-success'
-      : status === 'failed'
-        ? 'bg-destructive'
-        : 'bg-muted-foreground/35';
+    : status === 'paused'
+      ? 'bg-warning'
+      : status === 'done'
+        ? 'bg-success'
+        : status === 'failed'
+          ? 'bg-destructive'
+          : 'bg-muted-foreground/35';
 
 const duration = (run: FlowRun): string => {
   const end = run.finishedAt !== null ? new Date(run.finishedAt).getTime() : Date.now();
@@ -60,6 +63,7 @@ export function FlowHistory({
   const [open, setOpen] = useState<string | null>(null);
   const [filter, setFilter] = useState<StatusFilter>('all');
   const [stopping, setStopping] = useState<string | null>(null);
+  const [pausing, setPausing] = useState<string | null>(null);
   const [rerunning, setRerunning] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const approvals = useApprovalStore((s) => s.pending);
@@ -104,6 +108,32 @@ export function FlowHistory({
     }
   }
 
+  async function pause(runId: string): Promise<void> {
+    setPausing(runId);
+    setError(null);
+    try {
+      await window.conductor.flows.pauseRun(runId);
+      await load();
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setPausing(null);
+    }
+  }
+
+  async function resume(runId: string): Promise<void> {
+    setPausing(runId);
+    setError(null);
+    try {
+      await window.conductor.flows.resumeRun(runId);
+      await load();
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setPausing(null);
+    }
+  }
+
   async function rerun(run: Item): Promise<void> {
     setRerunning(run.id);
     setError(null);
@@ -128,6 +158,7 @@ export function FlowHistory({
     return [
       { id: 'all', label: 'All', count: runs.length },
       { id: 'running', label: 'Running', count: runs.filter((r) => r.status === 'running').length },
+      { id: 'paused', label: 'Paused', count: runs.filter((r) => r.status === 'paused').length },
       { id: 'done', label: 'Finished', count: runs.filter((r) => r.status === 'done').length },
       { id: 'failed', label: 'Failed', count: runs.filter((r) => r.status === 'failed').length },
     ];
@@ -240,7 +271,7 @@ export function FlowHistory({
                       (node) => node.status === 'running' && node.taskId !== null && awaitingApproval.has(node.taskId),
                     );
                     const doneSteps = run.nodes.filter((n) => n.status === 'done').length;
-                    const anotherLive = runs.some((other) => other.flowId === run.flowId && other.status === 'running');
+                    const anotherLive = runs.some((other) => other.flowId === run.flowId && (other.status === 'running' || other.status === 'paused'));
                     const activity = run.status === 'running'
                       ? describeFlowActivity(run, (node) => run.labels[node.nodeId] ?? run.labels[node.stepId] ?? 'Working on a step')
                       : undefined;
@@ -285,9 +316,11 @@ export function FlowHistory({
                               <span className="mt-0.5 block truncate text-xs text-muted-foreground tabular-nums">
                                 {run.status === 'running'
                                   ? 'Running'
-                                  : run.status === 'done'
-                                    ? 'Finished'
-                                    : 'Failed or stopped'}
+                                  : run.status === 'paused'
+                                    ? 'Paused'
+                                    : run.status === 'done'
+                                      ? 'Finished'
+                                      : 'Failed or stopped'}
                                 {' · '}
                                 {run.trigger === 'watch' ? 'watched' : run.trigger === 'schedule' ? 'scheduled' : 'manual'}
                                 {run.nodes.length > 0 ? ` · ${doneSteps}/${run.nodes.length} steps` : ''}
@@ -321,7 +354,43 @@ export function FlowHistory({
                                 <Button
                                   size="xs"
                                   variant="outline"
-                                  disabled={stopping === run.id}
+                                  disabled={pausing === run.id || stopping === run.id}
+                                  onClick={() => {
+                                    void pause(run.id);
+                                  }}
+                                >
+                                  {pausing === run.id ? <Spinner size={11} /> : <PauseIcon size={11} />}
+                                  Pause
+                                </Button>
+                                <Button
+                                  size="xs"
+                                  variant="outline"
+                                  disabled={stopping === run.id || pausing === run.id}
+                                  onClick={() => {
+                                    void stop(run.id);
+                                  }}
+                                >
+                                  {stopping === run.id ? <Spinner size={11} /> : <StopIcon size={9} />}
+                                  Stop
+                                </Button>
+                              </>
+                            ) : run.status === 'paused' ? (
+                              <>
+                                <Button
+                                  size="xs"
+                                  variant="primary"
+                                  disabled={pausing === run.id || stopping === run.id}
+                                  onClick={() => {
+                                    void resume(run.id);
+                                  }}
+                                >
+                                  {pausing === run.id ? <Spinner size={11} /> : <PlayIcon size={11} />}
+                                  Resume
+                                </Button>
+                                <Button
+                                  size="xs"
+                                  variant="outline"
+                                  disabled={stopping === run.id || pausing === run.id}
                                   onClick={() => {
                                     void stop(run.id);
                                   }}

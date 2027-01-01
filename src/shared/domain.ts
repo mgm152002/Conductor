@@ -585,6 +585,8 @@ export interface DagWorkflow {
   validationCriteria: WorkflowValidationCriterion[];
   errorRecovery: WorkflowErrorRecovery;
   memoryUpdates: WorkflowMemoryUpdate[];
+  /** When true, automatic triggers for this pipeline are paused. */
+  paused?: boolean;
   createdAt: string;
 }
 

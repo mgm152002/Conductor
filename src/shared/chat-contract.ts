@@ -88,6 +88,15 @@ export interface ChatConversation {
   context?: ContextUsage;
 }
 
+/** Lightweight streaming update for a single in-flight chat message. */
+export interface ChatStreamDelta {
+  threadId: string;
+  messageId: string;
+  content: string;
+  activity: ChatActivity[];
+  status: ChatMessage['status'];
+}
+
 const ChatRunChoice = z.object({
   model: z.string().regex(/^[\w./:@-]{1,100}$/).optional(),
   effort: z.string().regex(/^[a-z]{2,12}$/).optional(),

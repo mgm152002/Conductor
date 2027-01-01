@@ -39,8 +39,8 @@ const FLOW_SANDBOX_PREFIX = 'group-flow-';
 /** The sandbox every step of a flow shares. */
 export const flowSandboxKey = (flowId: string): string => `${FLOW_SANDBOX_PREFIX}${flowId}`;
 
-interface FlowRow { id: string; name: string; input: string; nodes: string; edges: string; schedule: string | null; next_run_at: string | null; last_run_at: string | null; created_at: string; updated_at: string }
-interface RunRow { id: string; flow_id: string; trigger: 'manual' | 'schedule'; status: FlowRun['status']; input: string; definition: string; started_at: string; finished_at: string | null }
+interface FlowRow { id: string; name: string; input: string; nodes: string; edges: string; schedule: string | null; paused: number; next_run_at: string | null; last_run_at: string | null; created_at: string; updated_at: string }
+interface RunRow { id: string; flow_id: string; trigger: 'manual' | 'schedule'; status: 'running' | 'done' | 'failed'; input: string; definition: string; started_at: string; paused_at: string | null; finished_at: string | null }
 interface NodeRow { run_id: string; node_id: string; status: FlowNodeStatus; task_id: string | null; output: string; note: string; started_at: string | null; rounds: number; branch: string | null; pending_input: string | null }
 interface WatcherRow { flow_id: string; node_id: string; url: string; etag: string | null; last_modified: string | null; last_hash: string | null; last_snapshot: string | null; last_checked_at: string | null; last_changed_at: string | null; last_error: string | null }
 export interface RunThreadState {
@@ -195,6 +195,7 @@ export class AgentFlowService {
     return {
       id: row.id, name: row.name, input: row.input, nodes: parse<FlowNode[]>(row.nodes, []), edges: parse<FlowEdge[]>(row.edges, []),
       schedule: row.schedule === null ? null : parse<FlowSchedule | null>(row.schedule, null),
+      paused: row.paused === 1,
       nextRunAt: row.next_run_at, lastRunAt: row.last_run_at, createdAt: row.created_at, updatedAt: row.updated_at,
     };
   }
@@ -253,6 +254,20 @@ export class AgentFlowService {
     this.db.prepare('DELETE FROM agent_flows WHERE id = ?').run(id);
   }
 
+  /** Pause or resume automatic triggers (cron schedule and watchers) without clearing them. */
+  setPaused(id: string, paused: boolean): AgentFlow {
+    const flow = this.get(id);
+    if (flow === undefined) throw new Error('That flow no longer exists.');
+    const now = this.now();
+    let nextRunAt = flow.nextRunAt;
+    if (!paused && flow.schedule?.enabled === true) {
+      nextRunAt = nextCronRun(flow.schedule.cron, now)?.toISOString() ?? null;
+    }
+    this.db.prepare('UPDATE agent_flows SET paused = ?, next_run_at = ?, updated_at = ? WHERE id = ?')
+      .run(paused ? 1 : 0, nextRunAt, now.toISOString(), id);
+    return this.get(id)!;
+  }
+
   // ---- scheduling -----------------------------------------------------------
 
   /** Check for due flows now and every half minute. A flow overdue after the app was closed runs once. */
@@ -283,7 +298,7 @@ export class AgentFlowService {
     await this.checkReplies().catch(() => undefined);
     await this.checkWatchers().catch(() => undefined);
     const now = this.now();
-    const due = this.db.prepare('SELECT id FROM agent_flows WHERE next_run_at IS NOT NULL AND next_run_at <= ?').all(now.toISOString()) as Array<{ id: string }>;
+    const due = this.db.prepare('SELECT id FROM agent_flows WHERE paused = 0 AND next_run_at IS NOT NULL AND next_run_at <= ?').all(now.toISOString()) as Array<{ id: string }>;
     for (const { id } of due) {
       const flow = this.get(id);
       if (flow === undefined) continue;
@@ -365,6 +380,7 @@ export class AgentFlowService {
     const now = this.now();
     const nowMs = now.getTime();
     for (const flow of this.list()) {
+      if (flow.paused) continue;
       for (const node of flow.nodes) {
         if (node.kind !== 'watch' || node.watchEnabled === false) continue;
         const url = (node.watchUrl ?? '').trim();
@@ -478,8 +494,44 @@ export class AgentFlowService {
     const working = this.db.prepare("SELECT task_id FROM agent_flow_run_nodes WHERE run_id = ? AND status = 'running' AND task_id IS NOT NULL").all(runId) as Array<{ task_id: string }>;
     this.db.prepare("UPDATE agent_flow_run_nodes SET status = 'failed', note = 'Stopped by you.' WHERE run_id = ? AND status = 'running'").run(runId);
     this.db.prepare("UPDATE agent_flow_run_nodes SET status = 'skipped', note = 'The run was stopped before this step.' WHERE run_id = ? AND status = 'waiting'").run(runId);
-    this.db.prepare("UPDATE agent_flow_runs SET status = 'failed', finished_at = ? WHERE id = ?").run(this.now().toISOString(), runId);
+    this.db.prepare("UPDATE agent_flow_runs SET status = 'failed', paused_at = NULL, finished_at = ? WHERE id = ?").run(this.now().toISOString(), runId);
     for (const { task_id } of working) await this.canceller?.(task_id).catch(() => undefined);
+    return this.runById(runId)!;
+  }
+
+  /** Pause a running flow immediately: cancel any in-flight steps and reset them to waiting so they re-run on resume. */
+  async pauseRun(runId: string): Promise<FlowRun> {
+    let toCancel: string[] = [];
+    await this.withRunLock(runId, async () => {
+      const run = this.db.prepare('SELECT status, paused_at FROM agent_flow_runs WHERE id = ?').get(runId) as { status: string; paused_at: string | null } | undefined;
+      if (run === undefined) throw new Error('That run no longer exists.');
+      if (run.status !== 'running' || run.paused_at !== null) return;
+      const working = this.db.prepare("SELECT task_id FROM agent_flow_run_nodes WHERE run_id = ? AND status = 'running' AND task_id IS NOT NULL").all(runId) as Array<{ task_id: string }>;
+      toCancel = working.map((row) => row.task_id);
+      const pausedAt = this.now().toISOString();
+      this.deps.store.transaction(({ db }) => {
+        db.prepare('UPDATE agent_flow_runs SET paused_at = ? WHERE id = ?').run(pausedAt, runId);
+        db.prepare("UPDATE agent_flow_run_nodes SET status = 'waiting', task_id = NULL, started_at = NULL, note = 'Paused by you — will re-run when resumed.' WHERE run_id = ? AND status = 'running'").run(runId);
+      });
+    });
+    for (const taskId of toCancel) await this.canceller?.(taskId).catch(() => undefined);
+    return this.runById(runId)!;
+  }
+
+  /** Resume a paused flow run from where it left off. */
+  async resumeRun(runId: string): Promise<FlowRun> {
+    let shouldAdvance = false;
+    await this.withRunLock(runId, async () => {
+      const run = this.db.prepare('SELECT status, paused_at FROM agent_flow_runs WHERE id = ?').get(runId) as { status: string; paused_at: string | null } | undefined;
+      if (run === undefined) throw new Error('That run no longer exists.');
+      if (run.status !== 'running' || run.paused_at === null) return;
+      this.deps.store.transaction(({ db }) => {
+        db.prepare('UPDATE agent_flow_runs SET paused_at = NULL WHERE id = ?').run(runId);
+        db.prepare("UPDATE agent_flow_run_nodes SET note = '' WHERE run_id = ? AND status = 'waiting' AND note LIKE 'Paused by you%'").run(runId);
+      });
+      shouldAdvance = true;
+    });
+    if (shouldAdvance) await this.advance(runId);
     return this.runById(runId)!;
   }
 
@@ -570,7 +622,8 @@ export class AgentFlowService {
       // In the order the run added them, so a step's latest attempt comes last.
       .sort((a, b) => (steps.get(a.nodeId)?.order ?? 0) - (steps.get(b.nodeId)?.order ?? 0));
     const trigger: FlowRun['trigger'] = def.triggeredBy === 'watch' ? 'watch' : row.trigger;
-    return { id: row.id, flowId: row.flow_id, trigger, status: row.status, input: row.input, startedAt: row.started_at, finishedAt: row.finished_at, nodes };
+    const status: FlowRun['status'] = row.status === 'running' && row.paused_at !== null ? 'paused' : row.status;
+    return { id: row.id, flowId: row.flow_id, trigger, status, input: row.input, startedAt: row.started_at, pausedAt: row.paused_at, finishedAt: row.finished_at, nodes };
   }
 
   /** The most recent runs of a flow, newest first. */
@@ -601,7 +654,7 @@ export class AgentFlowService {
   private async advanceUnlocked(runId: string): Promise<void> {
     for (let guard = 0; guard < 100; guard += 1) {
       const run = this.db.prepare('SELECT * FROM agent_flow_runs WHERE id = ?').get(runId) as RunRow | undefined;
-      if (run === undefined || run.status !== 'running') return;
+      if (run === undefined || run.status !== 'running' || run.paused_at !== null) return;
       const definition = parse<Definition>(run.definition, { name: '', nodes: [], edges: [] });
       const states = new Map((this.db.prepare('SELECT * FROM agent_flow_run_nodes WHERE run_id = ?').all(runId) as NodeRow[]).map((node) => [node.node_id, node]));
       let changed = false;
@@ -914,7 +967,7 @@ export class AgentFlowService {
     slackThreadTs?: string;
   }> {
     const rows = this.db.prepare(`SELECT n.run_id, n.node_id, n.started_at, r.definition FROM agent_flow_run_nodes n JOIN agent_flow_runs r ON r.id = n.run_id
-      WHERE n.status = 'running' AND n.task_id IS NULL AND n.note LIKE 'Waiting for your reply%' AND r.status = 'running'`).all() as Array<{ run_id: string; node_id: string; started_at: string | null; definition: string }>;
+      WHERE n.status = 'running' AND n.task_id IS NULL AND n.note LIKE 'Waiting for your reply%' AND r.status = 'running' AND r.paused_at IS NULL`).all() as Array<{ run_id: string; node_id: string; started_at: string | null; definition: string }>;
     const out: ReturnType<AgentFlowService['waitingReplies']> = [];
     for (const row of rows) {
       const definition = parse<Definition>(row.definition, { name: '', nodes: [], edges: [] });
@@ -1022,7 +1075,7 @@ export class AgentFlowService {
       const definition = parse<Definition>(run.definition, { name: '', nodes: [], edges: [] });
       const node = definition.nodes.find((n) => n.id === nodeId);
       const state = this.db.prepare('SELECT * FROM agent_flow_run_nodes WHERE run_id = ? AND node_id = ?').get(runId, nodeId) as NodeRow;
-      if (run.status !== 'running' || state.status !== 'running' || state.pending_input === null || node?.cli === undefined) return;
+      if (run.status !== 'running' || run.paused_at !== null || state.status !== 'running' || state.pending_input === null || node?.cli === undefined) return;
       if (this.feedbackRouter === undefined) throw new Error('Feedback routing agent is unavailable.');
       const states = this.db.prepare('SELECT * FROM agent_flow_run_nodes WHERE run_id = ?').all(runId) as NodeRow[];
       const routerArgs = { cli: node.cli, ...(node.model !== undefined ? { model: node.model } : {}), ...(node.effort !== undefined ? { effort: node.effort } : {}) };
@@ -1044,7 +1097,7 @@ export class AgentFlowService {
         // Re-read and apply under the same lock as advance(), so an old graph
         // snapshot cannot start a consumer while its edges are being replaced.
         const current = this.db.prepare('SELECT * FROM agent_flow_runs WHERE id = ?').get(runId) as RunRow;
-        if (current.status !== 'running') return;
+        if (current.status !== 'running' || current.paused_at !== null) return;
         const currentDefinition = parse<Definition>(current.definition, definition);
         const currentNode = currentDefinition.nodes.find((n) => n.id === nodeId);
         const currentState = this.db.prepare('SELECT * FROM agent_flow_run_nodes WHERE run_id = ? AND node_id = ?').get(runId, nodeId) as NodeRow;
@@ -1238,7 +1291,7 @@ export class AgentFlowService {
   private async checkDelays(): Promise<void> {
     const rows = this.db.prepare(`SELECT n.run_id, n.node_id, n.started_at, r.definition
       FROM agent_flow_run_nodes n JOIN agent_flow_runs r ON r.id = n.run_id
-      WHERE r.status = 'running' AND n.status = 'running' AND n.task_id IS NULL AND n.note LIKE 'Waiting % before continuing.'`)
+      WHERE r.status = 'running' AND r.paused_at IS NULL AND n.status = 'running' AND n.task_id IS NULL AND n.note LIKE 'Waiting % before continuing.'`)
       .all() as Array<{ run_id: string; node_id: string; started_at: string | null; definition: string }>;
     if (rows.length === 0) return;
     const now = this.now().getTime();
@@ -1258,13 +1311,13 @@ export class AgentFlowService {
   /** After a restart: settle steps whose task ended meanwhile, fail ones that never got a task. */
   async reconcile(): Promise<void> {
     this.db.prepare(`UPDATE agent_flow_run_nodes SET status = 'failed', note = 'The app closed before this step started.'
-      WHERE status = 'running' AND task_id IS NULL AND note NOT LIKE 'Waiting for your reply%' AND note NOT LIKE 'Waiting % before continuing.' AND note <> 'Analyzing reviewer feedback.' AND run_id IN (SELECT id FROM agent_flow_runs WHERE status = 'running')`).run();
+      WHERE status = 'running' AND task_id IS NULL AND note NOT LIKE 'Waiting for your reply%' AND note NOT LIKE 'Waiting % before continuing.' AND note <> 'Analyzing reviewer feedback.' AND run_id IN (SELECT id FROM agent_flow_runs WHERE status = 'running' AND paused_at IS NULL)`).run();
     await this.checkDelays();
-    const pending = this.db.prepare("SELECT run_id, node_id FROM agent_flow_run_nodes WHERE status = 'running' AND note = 'Analyzing reviewer feedback.' AND pending_input IS NOT NULL").all() as Array<{ run_id: string; node_id: string }>;
+    const pending = this.db.prepare("SELECT n.run_id, n.node_id FROM agent_flow_run_nodes n JOIN agent_flow_runs r ON r.id = n.run_id WHERE r.status = 'running' AND r.paused_at IS NULL AND n.status = 'running' AND n.note = 'Analyzing reviewer feedback.' AND n.pending_input IS NOT NULL").all() as Array<{ run_id: string; node_id: string }>;
     for (const item of pending) await this.routeFeedback(item.run_id, item.node_id);
     const rows = this.db.prepare(`SELECT n.task_id AS id, t.state FROM agent_flow_run_nodes n JOIN tasks t ON t.id = n.task_id WHERE n.status = 'running'`).all() as Array<{ id: string; state: string }>;
     for (const row of rows) await this.taskSettled({ id: row.id, state: row.state as Task['state'] });
-    const open = this.db.prepare("SELECT id FROM agent_flow_runs WHERE status = 'running'").all() as Array<{ id: string }>;
+    const open = this.db.prepare("SELECT id FROM agent_flow_runs WHERE status = 'running' AND paused_at IS NULL").all() as Array<{ id: string }>;
     for (const { id } of open) await this.advance(id);
   }
 }

@@ -26,9 +26,10 @@ mac:
   # the UI). With an ad-hoc signature it's a normal Gatekeeper
   # "unidentified developer" warning (right-click > Open).
   identity: "-"
-  # Dictation records from the microphone; macOS shows this when asking.
+  # Dictation and window capture ask macOS for microphone / screen access.
   extendInfo:
     NSMicrophoneUsageDescription: Conductor uses the microphone when you dictate a message.
+    NSScreenCaptureUsageDescription: Conductor uses Screen Recording when you capture a window to attach to your draft.
   target:
     - target: dmg
       arch:

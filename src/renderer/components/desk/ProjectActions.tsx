@@ -7,13 +7,14 @@ import {MenuSelect} from '../ui/MenuSelect';
 import {Tool} from './controls';
 import {fromRepo,useProjectActions,useRepoConfig} from './repo-actions';
 
+const EMPTY_ACTIONS: ProjectAction[] = [];
 const hint=(i:number,hotkey?:string)=>hotkey?' · '+hotkey.replace(/Mod\+/g,'⌘').replace(/Shift\+/g,'⇧').replace(/Alt\+/g,'⌥').replace(/Ctrl\+/g,'⌃').replace(/Meta\+/g,'⌘'):i<9?' · ⌘⇧'+(i+1):'';
 
 export function ProjectActions({project,inline=false}:{project:string;inline?:boolean}){
  const actions=useProjectActions(project);
  const launch=(index:number)=>document.dispatchEvent(new CustomEvent('conductor:action',{detail:index}));
  const repo=useRepoConfig(project);
- const local=usePreferences(s=>s.actions[project])??[];
+ const local=usePreferences(s=>s.actions[project])??EMPTY_ACTIONS;
  const [rows,edit]=useState<ProjectAction[]|null>(null);
  function save(){
    if(!rows)return;

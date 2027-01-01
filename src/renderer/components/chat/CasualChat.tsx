@@ -170,11 +170,14 @@ export function CasualChat(): React.JSX.Element {
     const insert=(event:Event)=>{
       const {file,text:label}=(event as CustomEvent<{file?:File;text:string}>).detail;
       if(file)void attachmentDraft.addFiles([file]);
-      if(label)useChatStore.getState().setDraft(draftKey,[text,label].filter(Boolean).join('\n'));
+      if(label){
+        const current = useChatStore.getState().drafts[draftKey] ?? '';
+        useChatStore.getState().setDraft(draftKey,[current,label].filter(Boolean).join('\n'));
+      }
     };
     document.addEventListener('conductor:insert',insert);
     return ()=>document.removeEventListener('conductor:insert',insert);
-  },[draftKey,text,attachmentDraft]);
+  },[draftKey,attachmentDraft]);
   const autoScroll = useAutoScroll({ resetKey: selectedId });
   const scroller = autoScroll.ref;
   const followScroll = autoScroll.follow;

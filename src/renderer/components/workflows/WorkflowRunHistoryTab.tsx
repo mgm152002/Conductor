@@ -13,6 +13,7 @@ import {
   ExternalLinkIcon,
   HistoryIcon,
   ListChecksIcon,
+  PauseIcon,
   PlayIcon,
   RotateIcon,
 } from '../ui/icons';
@@ -29,6 +30,8 @@ interface WorkflowRunHistoryTabProps {
   onWorkspaceChange: (workspaceId: string) => void;
   onRun: () => void;
   onValidate: () => void;
+  onPauseRun?: (taskId: string) => void;
+  onResumeRun?: (taskId: string) => void;
   onRefreshHistory: () => void;
   onGoToSteps: () => void;
 }
@@ -38,6 +41,7 @@ const RUN_STATUS_META: Record<WorkflowHistoryRun['status'], { label: string; dot
   failed: { label: 'Failed', dot: 'bg-destructive', tone: 'destructive' },
   aborted: { label: 'Aborted', dot: 'bg-destructive', tone: 'destructive' },
   running: { label: 'Running', dot: 'bg-info animate-status-pulse', tone: 'info' },
+  paused: { label: 'Paused', dot: 'bg-warning', tone: 'warning' },
   waiting_for_approval: { label: 'Approval needed', dot: 'bg-warning', tone: 'warning' },
   blocked: { label: 'Blocked', dot: 'bg-warning', tone: 'warning' },
 };
@@ -79,6 +83,8 @@ export function WorkflowRunHistoryTab({
   onWorkspaceChange,
   onRun,
   onValidate,
+  onPauseRun,
+  onResumeRun,
   onRefreshHistory,
   onGoToSteps,
 }: WorkflowRunHistoryTabProps): React.JSX.Element {
@@ -248,6 +254,28 @@ export function WorkflowRunHistoryTab({
                         {formatTime(run.startedAt)}
                       </span>
                     </button>
+                    {run.taskId && (run.status === 'running' || run.status === 'waiting_for_approval') && onPauseRun ? (
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        disabled={busy}
+                        onClick={() => onPauseRun(run.taskId!)}
+                      >
+                        <PauseIcon size={11} />
+                        Pause
+                      </Button>
+                    ) : null}
+                    {run.taskId && run.status === 'paused' && onResumeRun ? (
+                      <Button
+                        variant="primary"
+                        size="xs"
+                        disabled={busy}
+                        onClick={() => onResumeRun(run.taskId!)}
+                      >
+                        <PlayIcon size={11} />
+                        Resume
+                      </Button>
+                    ) : null}
                     {run.taskId ? (
                       <Link
                         to="/active-tasks"

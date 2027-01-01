@@ -1,6 +1,9 @@
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
 
 // Background jobs for every agent CLI. An agent may start a command in the
 // background and end its turn, expecting to be told when it finishes. In
@@ -31,10 +34,11 @@ export function parsePs(output: string): ProcessInfo[] {
 }
 
 /** Every process on this machine (empty where `ps` is unavailable). */
-export function listProcesses(): ProcessInfo[] {
+export async function listProcesses(): Promise<ProcessInfo[]> {
   if (process.platform === 'win32') return [];
   try {
-    return parsePs(execFileSync('ps', ['-axo', 'pid=,ppid=,pgid=,command='], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }));
+    const { stdout } = await execFileAsync('ps', ['-axo', 'pid=,ppid=,pgid=,command='], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+    return parsePs(stdout);
   } catch {
     return [];
   }
@@ -117,14 +121,14 @@ export function backgroundJobs(rootPid: number, table: readonly ProcessInfo[], b
 }
 
 /** Process ids in the CLI's family right now (the "before" for the next turn). */
-export function familySnapshot(rootPid: number | undefined): Set<number> {
-  return rootPid === undefined ? new Set() : processFamily(rootPid, listProcesses());
+export async function familySnapshot(rootPid: number | undefined): Promise<Set<number>> {
+  return rootPid === undefined ? new Set() : processFamily(rootPid, await listProcesses());
 }
 
 /** Background jobs left running by the turn that just ended. */
-export function pendingJobs(rootPid: number | undefined, before: ReadonlySet<number>): BackgroundJob[] {
+export async function pendingJobs(rootPid: number | undefined, before: ReadonlySet<number>): Promise<BackgroundJob[]> {
   if (rootPid === undefined) return [];
-  const table = listProcesses();
+  const table = await listProcesses();
   const binDir = cliBinDir(table.find((row) => row.pid === rootPid)?.command);
   return backgroundJobs(rootPid, table, before, binDir);
 }

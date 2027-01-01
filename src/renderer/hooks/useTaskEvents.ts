@@ -18,7 +18,10 @@ export function useTaskEvents(): { errors: string[]; retry: () => void } {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [attempt, setAttempt] = useState(0);
   const workspaceId = useWorkspaceStore((state) => state.activeWorkspaceId);
-  const hasActiveTasks = useTaskStore((state) => Object.values(state.tasks).some((task) => !isTerminalTask(task)));
+  const hasActiveTasks = useTaskStore((state) => {
+    for (const id in state.tasks) if (!isTerminalTask(state.tasks[id]!)) return true;
+    return false;
+  });
   const mounted = useRef(false);
   const approvalRequest = useRef(0);
 
@@ -189,7 +192,7 @@ export function useTaskEvents(): { errors: string[]; retry: () => void } {
     if (!hasActiveTasks) return;
     let polling = false;
     const timer = window.setInterval(() => {
-      if (polling) return;
+      if (polling || document.hidden) return;
       polling = true;
       void Promise.allSettled([refreshTasks(), refreshApprovals()]).finally(() => {
         polling = false;
